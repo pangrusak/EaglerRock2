@@ -5,33 +5,79 @@ import os from "node:os";
 import path from "node:path";
 import { assembleHarnessPayload } from "../scripts/assemble-harness-payload.mjs";
 
-test("assembles only translator-emitted modules, relocated ELF images and APK assets", async () => {
+function uleb(value) {
+  const bytes = [];
+  do { let byte = value % 128; value = Math.floor(value / 128); if (value) byte |= 0x80; bytes.push(byte); } while (value);
+  return bytes;
+}
+function sleb(input) {
+  let value = BigInt(input); const bytes = [];
+  for (;;) { let byte = Number(value & 0x7fn); value >>= 7n;
+    const done = (value === 0n && (byte & 0x40) === 0) || (value === -1n && (byte & 0x40) !== 0);
+    if (!done) byte |= 0x80; bytes.push(byte); if (done) return bytes; }
+}
+function name(value) { const bytes = [...new TextEncoder().encode(value)]; return [...uleb(bytes.length), ...bytes]; }
+function section(id, payload) { return [id, ...uleb(payload.length), ...payload]; }
+function functionModule(value, entryAddress) {
+  const module = [0,97,115,109,1,0,0,0];
+  module.push(...section(1,[1,0x60,1,0x7f,0]));
+  module.push(...section(2,[1,...name("env"),...name("memory"),2,3,16,0x80,0x80,4]));
+  module.push(...section(3,[1,0]));
+  module.push(...section(7,[2,...name("memory"),2,0,...name("run"),0,0]));
+  const body=[0,0x20,0,0x41,...sleb(256),0x6a,0x29,3,0,0x50,0x04,0x40,
+    0x20,0,0x41,...sleb(256),0x6a,0x42,...sleb(entryAddress),0x37,3,0,0x0b,
+    0x20,0,0x41,...sleb(512),0x6a,0x42,...sleb(value),0x37,3,0,0x0b];
+  module.push(...section(10,[1,...uleb(body.length),...body]));
+  return Uint8Array.from(module);
+}
+
+test("bundles translated functions, relocates ELF inputs, and preserves APK assets", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "eaglerrock-assemble-"));
   try {
-    const translated = path.join(root, "translated");
-    const extracted = path.join(root, "extracted");
-    const payload = path.join(root, "payload");
-    await mkdir(path.join(translated, "libminecraftpe", "wasm", "wasm-batches"), { recursive: true });
-    await mkdir(path.join(translated, "libminecraftpe"), { recursive: true });
+    const translated = path.join(root, "translated"), extracted = path.join(root, "extracted"), payload = path.join(root, "payload");
+    await mkdir(path.join(translated, "000-libminecraftpe.so", "wasm"), { recursive: true });
     await mkdir(path.join(extracted, "assets", "assets"), { recursive: true });
-    await writeFile(path.join(translated, "libminecraftpe", "wasm", "wasm-batches", "batch-000001.wasm"), "wasm");
-    await writeFile(path.join(translated, "libminecraftpe", "relocated.so"), "relocated-elf");
+    await writeFile(path.join(translated, "000-libminecraftpe.so", "relocated.so"), "relocated-elf");
+    await writeFile(path.join(translated, "000-libminecraftpe.so", "wasm", "f1.wasm"), functionModule(11, 0x7000001000n));
+    await writeFile(path.join(translated, "000-libminecraftpe.so", "wasm", "f2.wasm"), functionModule(22, 0x7000002000n));
     await writeFile(path.join(extracted, "assets", "assets", "manifest.json"), "{}");
     await writeFile(path.join(translated, "wasm-functions-manifest.json"), JSON.stringify({
-      format: "eaglerrock-function-modules-v1",
-      functions: [{ file: "libminecraftpe/wasm/wasm-batches/batch-000001.wasm" }]
+      format: "eaglerrock-function-modules-v1", sharedMemory: true, translated: 2, skipped: 0,
+      functions: [
+        { name: "first", runtimeAddress: "0x7000001000", size: 4, file: "000-libminecraftpe.so/wasm/f1.wasm", failure: null },
+        { name: "second", runtimeAddress: "0x7000002000", size: 4, file: "000-libminecraftpe.so/wasm/f2.wasm", failure: null }
+      ]
     }));
     await writeFile(path.join(translated, "apk-link-plan.json"), JSON.stringify({
-      format: "eaglerrock-apk-link-plan-v1",
-      libraries: [{ apkEntry: "lib/arm64-v8a/libminecraftpe.so", relocatedElf: "libminecraftpe/relocated.so" }]
+      format: "eaglerrock-apk-link-plan-v1", root: "lib/arm64-v8a/libminecraftpe.so", guestMemoryBase: "0x7000000000",
+      libraries: [{ apkEntry: "lib/arm64-v8a/libminecraftpe.so", linkerName: "libminecraftpe.so",
+        loadBias: "0x7000000000", runtimeStart: "0x7000000000", runtimeEnd: "0x7000003000",
+        mappedBytes: 12288, relocationsApplied: 0, relocatedElf: "000-libminecraftpe.so/relocated.so" }],
+      unresolvedImports: [], externalDependencies: [], importStubs: []
     }));
     const result = await assembleHarnessPayload(translated, extracted, payload);
     assert.equal(result.copiedModules, 1);
+    assert.equal(result.translatedFunctions, 2);
     assert.equal(result.copiedLibraries, 1);
     assert.equal(result.bootable, false);
-    assert.equal((await readFile(path.join(payload, "code", "libminecraftpe", "wasm", "wasm-batches", "batch-000001.wasm"))).toString(), "wasm");
+    const bundled = await readFile(path.join(payload, "code", "wasm", "wasm-batches", "batch-000000.wasm"));
+    const memory = new WebAssembly.Memory({ initial: 16, maximum: 65536, shared: true });
+    const { instance } = await WebAssembly.instantiate(bundled, { env: { memory } });
+    const view = new DataView(memory.buffer);
+    view.setBigUint64(256, 0x7000002000n, true);
+    instance.exports.run(0);
+    assert.equal(view.getBigUint64(512, true), 22n);
+    view.setBigUint64(512, 0n, true);
+    view.setBigUint64(256, 0x7000001000n, true);
+    instance.exports.run(0);
+    assert.equal(view.getBigUint64(512, true), 11n);
     assert.equal((await readFile(path.join(payload, "lib", "libminecraftpe.so"))).toString(), "relocated-elf");
     assert.equal((await readFile(path.join(payload, "assets", "assets", "manifest.json"))).toString(), "{}");
+    const dispatch = JSON.parse(await readFile(path.join(payload, "code", "eaglerrock-dispatch-manifest.json"), "utf8"));
+    assert.equal(dispatch.moduleCount, 1);
+    assert.equal(dispatch.translatedFunctions, 2);
+    const runtime = JSON.parse(await readFile(path.join(payload, "code", "eaglerrock-runtime-manifest.json"), "utf8"));
+    assert.equal(runtime.libraries[0].packagedPath, "lib/libminecraftpe.so");
     const status = JSON.parse(await readFile(path.join(payload, "code", "eaglerrock-boot-status.json"), "utf8"));
     assert.equal(status.bootable, false);
   } finally {

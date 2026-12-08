@@ -31,7 +31,7 @@ The PAK writer uses Brotli compression kind 1 (no shared dictionary), matching t
 
 ## Boot status
 
-The generated PAK contains only EaglerRock-translated modules, relocated ELF images, and assets extracted from the supplied APK. The payload includes `eaglerrock-boot-status.json` with `bootable: false`. The browser boot glue and complete Android/JNI/platform adapters are not yet connected, so the PAK is structurally compatible but not a playable game build.
+The generated PAK contains only EaglerRock-translated functions bundled into address-dispatched shared-memory WASM batches, relocated ELF images, and assets extracted from the supplied APK. The payload includes `eaglerrock-boot-status.json` with `bootable: false`. The browser boot glue and complete Android/JNI/platform adapters are not yet connected, so the PAK is structurally compatible but not a playable game build.
 
 The translator is a partial AArch64 lifter. Unsupported functions, unresolved imports, and runtime dependencies remain blockers and are recorded in the manifests. A successful Maven build or translator process is not proof that Bedrock starts.
 

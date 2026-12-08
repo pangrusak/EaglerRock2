@@ -66,7 +66,8 @@ if (!apkArg || !rootEntry || !firstAddress || !gapBytes || !stubBase || !stubStr
     const packaged = await buildHarnessPackages(payload, packageDirectory);
 
     process.stdout.write(JSON.stringify({
-      translatedModules: assembled.copiedModules,
+      wasmBatches: assembled.copiedModules,
+      translatedFunctions: assembled.translatedFunctions,
       relocatedLibraries: assembled.copiedLibraries,
       package: packaged,
       bootable: assembled.bootable,

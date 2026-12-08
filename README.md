@@ -7,12 +7,12 @@ A test-first AArch64 Android runtime targeting WebAssembly, with an offline brow
 Implemented:
 - Bounded ELF64 little-endian parsing with AArch64 and PT_LOAD validation.
 - Static Bionic TLS foundation and import resolvers.
-- Tested WASM function-module combiner.
+- Tested WASM function-module combiner, now used to bundle translated functions into address-dispatched shared-memory modules.
 - Deterministic ERPAK001 development package builder and browser reader.
 - Browser harness-compatible raw PAK writer with Brotli entries, group offsets, cache versions, extra-package stamping, and path-hash collision checks.
 - Safe local APK staging with ZIP safety checks, CRC-32 validation, and SHA-256 inventory.
 - Pinned source integration with the EaglerRock AArch64 translator.
-- APK build orchestration that translates supported functions, assembles translator outputs and APK assets, then writes harness-compatible PAK files.
+- APK build orchestration that translates supported functions, bundles them into 1,024-function address-dispatched WASM modules, assembles relocated ELF images and APK assets, then writes harness-compatible PAK files.
 
 Not implemented: complete dynamic linking, guest execution, Android APIs, graphics/audio integration, Bedrock game boot, complete AArch64 instruction/relocation coverage, or the browser boot glue that connects translated functions to the platform runtime.
 

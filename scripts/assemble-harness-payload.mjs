@@ -1,5 +1,8 @@
 import { mkdir, readFile, copyFile, readdir, lstat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { combineWasmFunctionModules } from "../src/wasm/function-module-bundler.mjs";
+
+const WASM_BATCH_SIZE = 1024;
 
 function relativeFile(value, label) {
   if (typeof value !== "string" || !value || path.isAbsolute(value)
@@ -24,6 +27,80 @@ async function copyTree(source, destination) {
   }
 }
 
+async function bundleFunctions(translated, code, functions) {
+  if (functions.sharedMemory !== true) {
+    throw new TypeError("APK translation must emit shared-memory WASM modules for the browser runtime");
+  }
+  const entries = [];
+  const seenFiles = new Set();
+  for (const fn of functions.functions) {
+    if (typeof fn.file !== "string" || fn.failure) continue;
+    const file = relativeFile(fn.file, "WASM module");
+    if (seenFiles.has(file)) throw new TypeError("Translator manifest repeats a function module path: " + file);
+    seenFiles.add(file);
+    const start = BigInt(fn.runtimeAddress);
+    const size = BigInt(fn.size);
+    const end = start + size;
+    if (start < 0n || size <= 0n || (start & 3n) !== 0n || end <= start) {
+      throw new RangeError("Invalid translated function range: " + fn.name);
+    }
+    const source = path.resolve(translated, ...file.split("/"));
+    if (!source.startsWith(translated + path.sep)) throw new TypeError("WASM module escapes translation directory");
+    const sourceStat = await lstat(source);
+    if (sourceStat.isSymbolicLink() || !sourceStat.isFile()) throw new TypeError("WASM module is not a regular file: " + source);
+    entries.push({ fn, file, source, start, end });
+  }
+  entries.sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
+  for (let i = 1; i < entries.length; i++) {
+    if (entries[i].start < entries[i - 1].end) {
+      throw new RangeError("Translated WASM function ranges overlap: "
+        + entries[i - 1].fn.name + " and " + entries[i].fn.name);
+    }
+  }
+  if (entries.length === 0) throw new Error("No successful WASM functions were emitted; refusing to package an empty code group");
+
+  const batchDirectory = path.join(code, "wasm", "wasm-batches");
+  await mkdir(batchDirectory, { recursive: true });
+  const batches = [];
+  let bytesWritten = 0;
+  for (let offset = 0, batchIndex = 0; offset < entries.length; offset += WASM_BATCH_SIZE, batchIndex++) {
+    const slice = entries.slice(offset, offset + WASM_BATCH_SIZE);
+    const modules = [];
+    for (const entry of slice) {
+      modules.push({
+        bytes: new Uint8Array(await readFile(entry.source)),
+        start: entry.start,
+        end: entry.end
+      });
+    }
+    const combined = combineWasmFunctionModules(modules);
+    const file = "wasm/wasm-batches/batch-" + String(batchIndex).padStart(6, "0") + ".wasm";
+    const target = path.join(code, ...file.split("/"));
+    await writeFile(target, combined, { flag: "wx", mode: 0o600 });
+    bytesWritten += combined.byteLength;
+    batches.push({
+      file,
+      start: "0x" + slice[0].start.toString(16),
+      end: "0x" + slice[slice.length - 1].end.toString(16),
+      functions: slice.length,
+      bytes: combined.byteLength
+    });
+  }
+
+  const manifest = {
+    format: "eaglerrock-wasm-dispatch-v1",
+    sharedMemory: true,
+    batchSize: WASM_BATCH_SIZE,
+    translatedFunctions: entries.length,
+    skippedFunctions: functions.functions.length - entries.length,
+    moduleCount: batches.length,
+    bytes: bytesWritten,
+    batches
+  };
+  await writeFile(path.join(code, "eaglerrock-dispatch-manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  return manifest;
+}
+
 export async function assembleHarnessPayload(translatedDirectory, extractedDirectory, payloadDirectory) {
   const translated = path.resolve(translatedDirectory);
   const extracted = path.resolve(extractedDirectory);
@@ -44,26 +121,11 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     throw new TypeError("Translator emitted an unsupported APK link plan");
   }
 
-  const copiedModuleFiles = new Set();
-  for (const fn of functions.functions) {
-    if (typeof fn.file !== "string") continue;
-    const relative = relativeFile(fn.file, "WASM module");
-    if (copiedModuleFiles.has(relative)) continue;
-    const source = path.resolve(translated, ...relative.split("/"));
-    if (!source.startsWith(translated + path.sep)) throw new TypeError("WASM module escapes translation directory");
-    const sourceStat = await lstat(source);
-    if (sourceStat.isSymbolicLink() || !sourceStat.isFile()) throw new TypeError("WASM module is not a regular file: " + source);
-    const target = path.resolve(code, ...relative.split("/"));
-    if (!target.startsWith(code + path.sep)) throw new TypeError("WASM module escapes payload code directory");
-    await mkdir(path.dirname(target), { recursive: true });
-    await copyFile(source, target);
-    copiedModuleFiles.add(relative);
-  }
-  const copiedModules = copiedModuleFiles.size;
-  if (copiedModules === 0) throw new Error("No translated WASM modules were emitted; refusing to package an empty code group");
+  const dispatch = await bundleFunctions(translated, code, functions);
 
   let copiedLibraries = 0;
   const seenLibraries = new Set();
+  const runtimeLibraries = [];
   for (const library of plan.libraries) {
     const relative = relativeFile(library.relocatedElf, "relocated ELF");
     const source = path.resolve(translated, ...relative.split("/"));
@@ -73,39 +135,74 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
       throw new TypeError("Translator link plan has an invalid APK library path");
     }
     if (seenLibraries.has(originalName)) throw new TypeError("Duplicate relocated library basename: " + originalName);
-    seenLibraries.add(originalName);
-    const target = path.join(lib, originalName);
     const sourceStat = await lstat(source);
     if (sourceStat.isSymbolicLink() || !sourceStat.isFile()) throw new TypeError("Relocated ELF is not a regular file: " + source);
+    seenLibraries.add(originalName);
+    const target = path.join(lib, originalName);
     await copyFile(source, target);
     copiedLibraries++;
+    runtimeLibraries.push({
+      apkEntry: library.apkEntry,
+      linkerName: library.linkerName,
+      loadBias: library.loadBias,
+      runtimeStart: library.runtimeStart,
+      runtimeEnd: library.runtimeEnd,
+      mappedBytes: library.mappedBytes,
+      relocationsApplied: library.relocationsApplied,
+      packagedPath: "lib/" + originalName
+    });
   }
   if (copiedLibraries === 0) throw new Error("Translator link plan contains no relocated libraries");
 
   const apkAssets = path.join(extracted, "assets");
   await copyTree(apkAssets, assets);
 
-  for (const name of ["wasm-functions-manifest.json", "apk-link-plan.json", "call-graph-summary.json", "apk-assets-manifest.json"]) {
+  for (const name of ["call-graph-summary.json", "apk-assets-manifest.json"]) {
     const source = path.join(translated, name);
     try {
-      await lstat(source);
+      const stat = await lstat(source);
+      if (stat.isSymbolicLink() || !stat.isFile()) throw new TypeError("Translator report is not a regular file: " + source);
       await copyFile(source, path.join(code, name));
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
   }
 
+  const runtimeManifest = {
+    format: "eaglerrock-runtime-inputs-v1",
+    root: plan.root,
+    guestMemoryBase: plan.guestMemoryBase,
+    sharedMemory: true,
+    libraries: runtimeLibraries,
+    dispatchManifest: "eaglerrock-dispatch-manifest.json",
+    translatedFunctions: dispatch.translatedFunctions,
+    skippedFunctions: dispatch.skippedFunctions,
+    unresolvedImports: plan.unresolvedImports || [],
+    externalDependencies: plan.externalDependencies || [],
+    importStubs: plan.importStubs || []
+  };
+  await writeFile(path.join(code, "eaglerrock-runtime-manifest.json"), JSON.stringify(runtimeManifest, null, 2) + "\n");
+
   const bootStatus = {
     format: "eaglerrock-boot-readiness-v1",
     bootable: false,
-    translatedModules: copiedModules,
+    translatedFunctions: dispatch.translatedFunctions,
+    wasmBatches: dispatch.moduleCount,
     relocatedLibraries: copiedLibraries,
     blockers: [
-      "EaglerRock browser boot glue is not yet implemented.",
-      "JNI, Android/Bionic, graphics, audio, input, storage, and networking imports are not yet fully wired to the generated function modules.",
-      "No end-to-end browser boot has been demonstrated."
+      "The browser guest runtime does not yet instantiate the generated WASM dispatch batches against the shared guest memory.",
+      "AArch64 register-state execution, dynamic linking, and host syscall dispatch are not yet connected end-to-end.",
+      "Android, JNI, graphics, audio, input, storage, and Bedrock startup adapters are not yet complete."
     ]
   };
   await writeFile(path.join(code, "eaglerrock-boot-status.json"), JSON.stringify(bootStatus, null, 2) + "\n");
-  return { payload, copiedModules, copiedLibraries, assetRoot: apkAssets, bootable: false, blockers: bootStatus.blockers };
+  return {
+    payload,
+    copiedModules: dispatch.moduleCount,
+    translatedFunctions: dispatch.translatedFunctions,
+    copiedLibraries,
+    assetRoot: apkAssets,
+    bootable: false,
+    blockers: bootStatus.blockers
+  };
 }
