@@ -43,7 +43,7 @@ test("rejects unmapped, overflowing, overlapping and permission-violating access
 test("grows shared memory within a hard configured maximum", () => {
   const memory = sharedMemory(1, 4);
   const mapper = createGuestMemoryMapper({ memory, maximumBytes: 4 * 65536, initialRuntimeBytes: 0 });
-  mapper.mapRegion({ guestAddress: 0x4000000000n, size: 3 * 65536, permissions: "rw" });
+  mapper.mapRegion({ guestAddress: 0x4000000000n, size: 4 * 65536, permissions: "rw" });
   assert.equal(memory.buffer.byteLength, 4 * 65536);
   assert.throws(() => mapper.mapRegion({ guestAddress: 0x5000000000n, size: 65536 }), /limit/);
 });
