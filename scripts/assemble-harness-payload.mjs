@@ -213,7 +213,8 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     [new URL("../src/runtime/wasm-function-dispatcher.mjs", import.meta.url), path.join(runtimeDirectory, "wasm-function-dispatcher.mjs")],
     [new URL("../src/runtime/guest-memory.mjs", import.meta.url), path.join(runtimeDirectory, "guest-memory.mjs")],
     [new URL("../src/elf/reader.mjs", import.meta.url), path.join(elfDirectory, "reader.mjs")],
-    [new URL("../src/elf/constants.mjs", import.meta.url), path.join(elfDirectory, "constants.mjs")]
+    [new URL("../src/elf/constants.mjs", import.meta.url), path.join(elfDirectory, "constants.mjs")],
+    [new URL("../src/elf/dynamic-linker.mjs", import.meta.url), path.join(elfDirectory, "dynamic-linker.mjs")]
   ]) {
     const source = fileURLToPath(sourceUrl);
     const stat = await lstat(source);
@@ -228,6 +229,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     dispatcherModule: "runtime/wasm-function-dispatcher.mjs",
     guestMemoryModule: "runtime/guest-memory.mjs",
     elfReaderModule: "elf/reader.mjs",
+    elfDynamicLinkerModule: "elf/dynamic-linker.mjs",
     apkManifest: apkManifestCopied ? "eaglerrock-apk-manifest.json" : null,
     androidResourcesRoot: copiedAndroidResources ? "assets/android-resources/" : null,
     root: plan.root,
