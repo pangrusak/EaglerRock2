@@ -72,7 +72,7 @@ test("applies RELATIVE, ABS64, PREL64 and PLT relocations", () => {
   assert.equal(writes.length, 4);
   const read = item => new DataView(item.bytes.buffer).getBigUint64(0, true);
   assert.deepEqual(writes.map(x => x.address), [0x100010n, 0x100018n, 0x100020n, 0x100028n]);
-  assert.deepEqual(writes.map(read), [0x100020n, 0x200004n, 0xffffffffff000088n, 0x200000n]);
+  assert.deepEqual(writes.map(read), [0x100020n, 0x200004n, 0x68n, 0x200000n]);
 });
 
 test("applies TLS module and offset relocations", () => {
