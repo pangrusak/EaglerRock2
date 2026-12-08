@@ -240,8 +240,8 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     wasmBatches: dispatch.moduleCount,
     relocatedLibraries: copiedLibraries,
     blockers: [
-      "The browser guest runtime does not yet instantiate the generated WASM dispatch batches against the shared guest memory.",
-      "AArch64 register-state execution, dynamic linking, and host syscall dispatch are not yet connected end-to-end.",
+      "Browser boot glue does not yet invoke the guest-memory mapper, initialize thread state, and drive the generated WASM dispatch loop.",
+      "Dynamic linking, host syscall dispatch, and the Android/JNI platform lifecycle are not yet connected end-to-end.",
       "Android, JNI, graphics, audio, input, storage, and Bedrock startup adapters are not yet complete."
     ]
   };
