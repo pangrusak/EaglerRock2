@@ -168,8 +168,17 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     }
   }
 
+  const dispatcherSource = path.resolve("src/runtime/wasm-function-dispatcher.mjs");
+  const dispatcherStat = await lstat(dispatcherSource);
+  if (dispatcherStat.isSymbolicLink() || !dispatcherStat.isFile()) {
+    throw new TypeError("EaglerRock WASM dispatcher source is not a regular file");
+  }
+  await mkdir(path.join(code, "runtime"), { recursive: true });
+  await copyFile(dispatcherSource, path.join(code, "runtime", "wasm-function-dispatcher.mjs"));
+
   const runtimeManifest = {
     format: "eaglerrock-runtime-inputs-v1",
+    dispatcherModule: "runtime/wasm-function-dispatcher.mjs",
     root: plan.root,
     guestMemoryBase: plan.guestMemoryBase,
     sharedMemory: true,
