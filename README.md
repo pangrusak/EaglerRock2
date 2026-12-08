@@ -7,7 +7,7 @@ A test-first AArch64 Android runtime targeting WebAssembly, with an offline brow
 Implemented:
 - Bounded ELF64 little-endian parsing with AArch64 and PT_LOAD validation.
 - Sparse 64-bit guest-address mapping into bounded, growable shared WebAssembly memory, including ELF PT_LOAD image staging and runtime allocations.
-- PT_DYNAMIC dependency/string metadata parsing, a breadth-first DT_NEEDED dependency scope with ELF symbol visibility/weak-vs-strong lookup, and a tested AArch64 RELA relocation core (RELATIVE, ABS32/64, PREL64, GLOB_DAT, JUMP_SLOT, and initial TLS forms).
+- PT_DYNAMIC dependency/string metadata parsing, a breadth-first DT_NEEDED lookup scope, dependency-first initializer ordering, ELF symbol visibility/weak-vs-strong lookup, and a tested AArch64 RELA relocation core (RELATIVE, ABS32/64, PREL64, GLOB_DAT, JUMP_SLOT, and initial TLS forms).
 - Static Bionic TLS foundation and import resolvers.
 - Lazy shared-memory WASM function dispatcher with bounded module caching, PC range lookup, and runtime ABI checks.
 - Tested WASM function-module combiner, now used to bundle translated functions into address-dispatched shared-memory modules.
