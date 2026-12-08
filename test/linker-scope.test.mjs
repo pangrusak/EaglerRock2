@@ -14,6 +14,7 @@ test("builds breadth-first dependency search order and resolves first strong def
     { name: "libc.so", needed: [], loadBias: 0x4000n, symbols: [symbol("target", { value: 0x40n })] }
   ], "libroot.so");
   assert.deepEqual(scope.order, ["libroot.so", "liba.so", "libb.so", "libc.so"]);
+  assert.deepEqual(scope.initializationOrder, ["libc.so", "liba.so", "libb.so", "libroot.so"]);
   assert.equal(scope.resolve("target").address, 0x2010n);
   assert.equal(scope.resolve("other").library, "libb.so");
   assert.equal(scope.resolve("absent"), null);
@@ -53,6 +54,7 @@ test("accepts dependency cycles without duplicate initialization order entries",
     { name: "b.so", needed: ["a.so"], symbols: [] }
   ], "a.so");
   assert.deepEqual(scope.order, ["a.so", "b.so"]);
+  assert.deepEqual(scope.initializationOrder, ["b.so", "a.so"]);
 });
 
 test("refuses incomplete dynamic symbol tables", () => {
