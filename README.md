@@ -57,7 +57,7 @@ The writer uses the imported harness loader's raw group offsets, Brotli kind-1 e
 npm run serve:web
 ```
 
-The ERPAK001 development shell is separate from the imported harness PAK format. Use generated PAKs with a launcher build configured to consume the generated index and package metadata.
+The ERPAK001 development shell is separate from the imported harness PAK format. After a successful APK build, run `npm run serve:harness` from the repository root and open `http://localhost:8000/?proxy=`. The launcher defaults to EaglerRock artifact mode, loads the generated index, package metadata, and PAK files from `/artifacts/`, downloads and caches the PAK, then stops with the exact boot blockers recorded by the build instead of pretending the game started.
 
 ## Tests
 
