@@ -18,7 +18,7 @@ function elfFixture() {
   view.setBigUint64(72, 0n, true); view.setBigUint64(80, 0x1000n, true);
   view.setBigUint64(96, 128n, true); view.setBigUint64(104, 192n, true);
   view.setBigUint64(112, 0x1000n, true);
-  bytes[0x40] = 0xaa;
+  bytes[0x7f] = 0xaa;
   return bytes;
 }
 
@@ -64,7 +64,7 @@ test("maps ELF PT_LOAD bytes and zero-fills BSS", () => {
   const mapper = createGuestMemoryMapper({ memory: sharedMemory() });
   const mapping = mapper.mapElfImage(elf, bytes, { loadBias: 0x7000000000n, name: "libfixture.so" });
   assert.equal(mapping.guestStart, 0x7000001000n);
-  assert.equal(mapper.readGuest(0x7000001040n, 1)[0], 0xaa);
+  assert.equal(mapper.readGuest(0x700000107fn, 1)[0], 0xaa);
   assert.deepEqual([...mapper.readGuest(0x7000001080n, 8)], [0, 0, 0, 0, 0, 0, 0, 0]);
 });
 
