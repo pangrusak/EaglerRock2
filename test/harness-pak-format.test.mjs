@@ -15,10 +15,11 @@ test("writes loader-compatible main and stamped extra package metadata", async (
   await temp(async root => {
     const payload = path.join(root, "payload"), output = path.join(root, "out");
     for (const group of ["code", "lib", "assets", "extra"]) await mkdir(path.join(payload, group), { recursive: true });
+    await mkdir(path.join(payload, "extra", "assets"), { recursive: true });
     await writeFile(path.join(payload, "code", "boot.js"), "boot");
     await writeFile(path.join(payload, "lib", "libgame.so"), "native");
     await writeFile(path.join(payload, "assets", "assets.index"), "index");
-    await writeFile(path.join(payload, "extra", "assets", "optional.bin").replace(/\\/g, path.sep), "extra");
+    await writeFile(path.join(payload, "extra", "assets", "optional.bin"), "extra");
     const result = await buildHarnessPackages(payload, output);
     const metadata = JSON.parse(await readFile(path.join(output, "eaglerrock-package.json"), "utf8"));
     const index = JSON.parse(await readFile(path.join(output, "eaglerrock-index.json"), "utf8"));
@@ -41,7 +42,7 @@ test("writes loader-compatible main and stamped extra package metadata", async (
   });
 });
 
-test("rejects missing required groups and symlinks", async () => {
+test("rejects empty required package groups", async () => {
   await temp(async root => {
     const payload = path.join(root, "payload");
     await mkdir(path.join(payload, "code"), { recursive: true });
