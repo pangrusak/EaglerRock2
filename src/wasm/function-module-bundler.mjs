@@ -1,0 +1,377 @@
+/**
+ * Migrated from pangrusak/EaglerRock runtime/wasm-module-bundler.mjs.
+ * Combines compatible single-function AArch64 translation modules into one
+ * address-dispatched WASM module. Original function bodies remain intact.
+ * See docs/migration.md for the migration policy.
+ */
+/**
+ * Combines the single-function modules emitted by Aarch64WasmEmitter into one
+ * address-dispatched module. This keeps the original function bodies intact
+ * while removing hundreds of thousands of WebAssembly.Instance objects.
+ */
+
+function readUleb(bytes, cursor) {
+  let value = 0;
+  let shift = 0;
+  while (cursor.offset < bytes.length) {
+    const byte = bytes[cursor.offset++];
+    value |= (byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return value >>> 0;
+    shift += 7;
+    if (shift > 35) throw new RangeError("WASM unsigned LEB128 is too large");
+  }
+  throw new RangeError("Truncated WASM unsigned LEB128");
+}
+
+function writeUleb(out, value) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError("WASM vector or section length is invalid");
+  }
+  do {
+    let byte = value % 128;
+    value = Math.floor(value / 128);
+    if (value !== 0) byte |= 0x80;
+    out.push(byte);
+  } while (value !== 0);
+}
+
+function writeSleb(out, input) {
+  let value = BigInt(input);
+  for (;;) {
+    let byte = Number(value & 0x7fn);
+    value >>= 7n;
+    const done = (value === 0n && (byte & 0x40) === 0)
+      || (value === -1n && (byte & 0x40) !== 0);
+    if (!done) byte |= 0x80;
+    out.push(byte);
+    if (done) return;
+  }
+}
+
+function appendBytes(out, bytes) {
+  for (let index = 0; index < bytes.length; index++) out.push(bytes[index]);
+}
+
+function writeName(out, value) {
+  const bytes = new TextEncoder().encode(value);
+  writeUleb(out, bytes.length);
+  appendBytes(out, bytes);
+}
+
+function readName(bytes, cursor) {
+  const length = readUleb(bytes, cursor);
+  if (cursor.offset + length > bytes.length) throw new RangeError("Truncated WASM name");
+  const value = new TextDecoder().decode(bytes.subarray(cursor.offset, cursor.offset + length));
+  cursor.offset += length;
+  return value;
+}
+
+function section(out, id, payload) {
+  out.push(id);
+  writeUleb(out, payload.length);
+  appendBytes(out, payload);
+}
+
+function readSignedLeb(bytes, cursor) {
+  while (cursor.offset < bytes.length) {
+    const byte = bytes[cursor.offset++];
+    if ((byte & 0x80) === 0) return;
+  }
+  throw new RangeError("Truncated signed LEB128");
+}
+
+function remapWrapperCalls(body, functionOffset) {
+  const output = [];
+  const cursor = { offset: 0 };
+  const localGroups = readUleb(body, cursor);
+  writeUleb(output, localGroups);
+  for (let index = 0; index < localGroups; index++) {
+    const count = readUleb(body, cursor);
+    const type = body[cursor.offset++];
+    if (type === undefined) throw new RangeError("Truncated WASM local declaration");
+    writeUleb(output, count);
+    output.push(type);
+  }
+
+  while (cursor.offset < body.length) {
+    const opcode = body[cursor.offset++];
+    output.push(opcode);
+    switch (opcode) {
+      case 0x10: { // call
+        const localIndex = readUleb(body, cursor);
+        writeUleb(output, localIndex + functionOffset);
+        break;
+      }
+      case 0x20: case 0x21: case 0x22: case 0x0c: case 0x0d:
+        writeUleb(output, readUleb(body, cursor));
+        break;
+      case 0x41: case 0x42:
+        {
+          const start = cursor.offset;
+          readSignedLeb(body, cursor);
+          appendBytes(output, body.subarray(start, cursor.offset));
+        }
+        break;
+      case 0x28: case 0x29: case 0x2a: case 0x2b: case 0x2c: case 0x2d:
+      case 0x2e: case 0x2f: case 0x30: case 0x31: case 0x32: case 0x33:
+      case 0x34: case 0x35: case 0x36: case 0x37: case 0x38: case 0x39:
+      case 0x3a: case 0x3b: case 0x3c: case 0x3d: case 0x3e:
+        writeUleb(output, readUleb(body, cursor));
+        writeUleb(output, readUleb(body, cursor));
+        break;
+      case 0x02: case 0x03: case 0x04: { // block / loop / if
+        const blockType = body[cursor.offset++];
+        if (blockType === undefined) throw new RangeError("Truncated WASM block type");
+        output.push(blockType);
+        break;
+      }
+      case 0x05: case 0x0b: case 0x0f: case 0x1a:
+      case 0x45: case 0x50: case 0x51: case 0x54: case 0x5a:
+      case 0x6a: case 0x71:
+        break;
+      default:
+        throw new TypeError("Unexpected opcode in split-function run wrapper: 0x"
+          + opcode.toString(16));
+    }
+  }
+  return Uint8Array.from(output);
+}
+
+function parseFunctionModule(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.length < 8 || bytes[0] !== 0 || bytes[1] !== 0x61
+      || bytes[2] !== 0x73 || bytes[3] !== 0x6d
+      || bytes[4] !== 1 || bytes[5] !== 0 || bytes[6] !== 0 || bytes[7] !== 0) {
+    throw new TypeError("Invalid EaglerRock WASM module header");
+  }
+  const sections = new Map();
+  const cursor = { offset: 8 };
+  while (cursor.offset < bytes.length) {
+    const id = bytes[cursor.offset++];
+    const size = readUleb(bytes, cursor);
+    const end = cursor.offset + size;
+    if (end > bytes.length) throw new RangeError("Truncated WASM section");
+    if (id !== 0) {
+      if (sections.has(id)) throw new TypeError("Duplicate WASM section " + id);
+      sections.set(id, bytes.slice(cursor.offset, end));
+    }
+    cursor.offset = end;
+  }
+  for (const id of [1, 2, 3, 7, 10]) {
+    if (!sections.has(id)) throw new TypeError("Missing WASM section " + id);
+  }
+  const type = sections.get(1);
+  const typeCursor = { offset: 0 };
+  if (readUleb(type, typeCursor) !== 1 || type[typeCursor.offset++] !== 0x60
+      || readUleb(type, typeCursor) !== 1 || type[typeCursor.offset++] !== 0x7f
+      || readUleb(type, typeCursor) !== 0 || typeCursor.offset !== type.length) {
+    throw new TypeError("WASM functions must use the EaglerRock (i32) -> () ABI");
+  }
+
+  const imports = sections.get(2);
+  const importCursor = { offset: 0 };
+  if (readUleb(imports, importCursor) !== 1
+      || readName(imports, importCursor) !== "env"
+      || readName(imports, importCursor) !== "memory"
+      || imports[importCursor.offset++] !== 0x02) {
+    throw new TypeError("WASM module must import only env.memory");
+  }
+  const memoryFlags = readUleb(imports, importCursor);
+  if (memoryFlags !== 0 && memoryFlags !== 3) {
+    throw new TypeError("Unsupported EaglerRock WASM memory limits");
+  }
+  readUleb(imports, importCursor);
+  if ((memoryFlags & 1) !== 0) readUleb(imports, importCursor);
+  if (importCursor.offset !== imports.length) {
+    throw new TypeError("Unexpected WASM imports");
+  }
+
+  const functions = sections.get(3);
+  const functionCursor = { offset: 0 };
+  const functionCount = readUleb(functions, functionCursor);
+  if (functionCount < 1) throw new TypeError("WASM module must declare at least one run function");
+  for (let index = 0; index < functionCount; index++) {
+    if (readUleb(functions, functionCursor) !== 0) {
+      throw new TypeError("WASM helper functions must use function type zero");
+    }
+  }
+  if (functionCursor.offset !== functions.length) {
+    throw new TypeError("Malformed WASM function section");
+  }
+
+  const exports = sections.get(7);
+  const exportCursor = { offset: 0 };
+  if (readUleb(exports, exportCursor) !== 2
+      || readName(exports, exportCursor) !== "memory"
+      || exports[exportCursor.offset++] !== 0x02
+      || readUleb(exports, exportCursor) !== 0
+      || readName(exports, exportCursor) !== "run"
+      || exports[exportCursor.offset++] !== 0x00) {
+    throw new TypeError("WASM module must export memory and run");
+  }
+  const runIndex = readUleb(exports, exportCursor);
+  if (runIndex >= functionCount || exportCursor.offset !== exports.length) {
+    throw new TypeError("WASM run export references an invalid function");
+  }
+
+  const code = sections.get(10);
+  const codeCursor = { offset: 0 };
+  const bodyCount = readUleb(code, codeCursor);
+  if (bodyCount !== functionCount) {
+    throw new RangeError("WASM function and code section counts do not match");
+  }
+  const bodies = [];
+  for (let index = 0; index < bodyCount; index++) {
+    const bodySize = readUleb(code, codeCursor);
+    const bodyEnd = codeCursor.offset + bodySize;
+    if (bodyEnd > code.length) throw new RangeError("Truncated WASM function body");
+    bodies.push(code.slice(codeCursor.offset, bodyEnd));
+    codeCursor.offset = bodyEnd;
+  }
+  if (codeCursor.offset !== code.length) throw new RangeError("Trailing bytes in WASM code section");
+  return { type, imports, memoryFlags, bodies, runIndex };
+}
+
+function emitDispatchTree(out, ranges, start, end) {
+  if (end - start === 1) {
+    const range = ranges[start];
+    out.push(0x20, 0x01); // local.get pc
+    out.push(0x42); writeSleb(out, range.start);
+    out.push(0x5a); // i64.ge_u
+    out.push(0x20, 0x01);
+    out.push(0x42); writeSleb(out, range.end);
+    out.push(0x54); // i64.lt_u
+    out.push(0x71); // i32.and
+    out.push(0x04, 0x40); // if
+    out.push(0x20, 0x00); // local.get state pointer
+    out.push(0x10); writeUleb(out, range.functionIndex); // call exported run function
+    out.push(0x0b); // end if
+    return;
+  }
+  const middle = (start + end) >>> 1;
+  out.push(0x20, 0x01); // local.get pc
+  out.push(0x42); writeSleb(out, ranges[middle].start);
+  out.push(0x54); // i64.lt_u
+  out.push(0x04, 0x40); // if
+  emitDispatchTree(out, ranges, start, middle);
+  out.push(0x05); // else
+  emitDispatchTree(out, ranges, middle, end);
+  out.push(0x0b); // end if
+}
+
+function makeDispatcherBody(ranges) {
+  const out = [];
+  writeUleb(out, 1); // one local declaration group
+  writeUleb(out, 1);
+  out.push(0x7e); // i64 pc local
+
+  out.push(0x20, 0x00); // local.get state pointer
+  out.push(0x41); writeSleb(out, 256);
+  out.push(0x6a); // i32.add
+  out.push(0x29, 0x03, 0x00); // i64.load align=8 offset=0
+  out.push(0x21, 0x01); // local.set pc
+
+  // Preserve the original run() convention: when PC is zero, let the first
+  // function body initialize PC to its first decoded instruction address.
+  out.push(0x20, 0x01, 0x50); // local.get pc; i64.eqz
+  out.push(0x04, 0x40); // if
+  out.push(0x20, 0x00); // local.get state pointer
+  out.push(0x10); writeUleb(out, ranges[0].functionIndex); // call first function
+  out.push(0x0f); // return from dispatcher
+  out.push(0x0b);
+
+  emitDispatchTree(out, ranges, 0, ranges.length);
+  out.push(0x0b); // end function
+  return out;
+}
+
+/**
+ * Combine compatible one-function EaglerRock modules.
+ * @param {{bytes: Uint8Array, start: bigint|string|number, end: bigint|string|number}[]} modules
+ */
+export function combineWasmFunctionModules(modules) {
+  if (!Array.isArray(modules) || modules.length === 0) {
+    throw new TypeError("At least one WASM function module is required");
+  }
+  const parsed = [];
+  const ranges = [];
+  let previousEnd = null;
+  let helperFunctionCount = 0;
+  for (const item of modules) {
+    const module = parseFunctionModule(item.bytes);
+    if (parsed.length > 0
+        && (!module.type.every((byte, index) => byte === parsed[0].type[index])
+          || !module.imports.every((byte, index) => byte === parsed[0].imports[index])
+          || module.type.length !== parsed[0].type.length
+          || module.imports.length !== parsed[0].imports.length)) {
+      throw new TypeError("WASM function modules do not share the same type and memory ABI");
+    }
+    if (module.bodies.length > 1 && module.runIndex !== module.bodies.length - 1) {
+      throw new TypeError("Split function module must export its final function as run");
+    }
+    const start = BigInt(item.start);
+    const end = BigInt(item.end);
+    if (start < 0n || end <= start || (start & 3n) !== 0n
+        || (previousEnd !== null && start < previousEnd)) {
+      throw new RangeError("Combined WASM function ranges must be ordered and non-overlapping");
+    }
+    previousEnd = end;
+    ranges.push({ start, end, functionIndex: parsed.length });
+    parsed.push(module);
+    helperFunctionCount += module.bodies.length - 1;
+  }
+
+  // Keep one run wrapper per native function at the front of the function
+  // index space. Besides preserving the historical range->function mapping,
+  // this lets repair tooling replace a native function without needing to
+  // understand its private helper functions.
+  const runBodies = [];
+  let helperOffset = 0;
+  for (const module of parsed) {
+    const helperCount = module.bodies.length - 1;
+    const wrapper = helperCount > 0
+      ? remapWrapperCalls(module.bodies[module.runIndex], modules.length + helperOffset)
+      : module.bodies[module.runIndex];
+    runBodies.push(wrapper);
+    helperOffset += helperCount;
+  }
+  const helperBodies = [];
+  for (const module of parsed) {
+    for (let index = 0; index < module.bodies.length; index++) {
+      if (index !== module.runIndex) helperBodies.push(module.bodies[index]);
+    }
+  }
+
+  const totalFunctions = modules.length + helperFunctionCount;
+  const output = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+  section(output, 1, parsed[0].type);
+  section(output, 2, parsed[0].imports);
+
+  const functionSection = [];
+  writeUleb(functionSection, totalFunctions + 1);
+  for (let index = 0; index <= totalFunctions; index++) writeUleb(functionSection, 0);
+  section(output, 3, functionSection);
+
+  const exportSection = [];
+  writeUleb(exportSection, 2);
+  writeName(exportSection, "memory");
+  exportSection.push(0x02);
+  writeUleb(exportSection, 0);
+  writeName(exportSection, "run");
+  exportSection.push(0x00);
+  writeUleb(exportSection, totalFunctions);
+  section(output, 7, exportSection);
+
+  const codeSection = [];
+  writeUleb(codeSection, totalFunctions + 1);
+  for (const body of [...runBodies, ...helperBodies]) {
+    writeUleb(codeSection, body.length);
+    appendBytes(codeSection, body);
+  }
+  const dispatcher = makeDispatcherBody(ranges);
+  writeUleb(codeSection, dispatcher.length);
+  appendBytes(codeSection, dispatcher);
+  section(output, 10, codeSection);
+
+  return Uint8Array.from(output);
+}

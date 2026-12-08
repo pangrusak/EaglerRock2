@@ -56,3 +56,8 @@ No subsystem may silently convert an unsupported feature into success. Errors mu
 ## Legacy implementation policy
 
 The original EaglerRock repository is a reference for observed behavior, test assets, and proven algorithms. Components are ported individually only after their contracts are documented and isolated tests pass. The old runtime is not copied wholesale.
+
+
+## Browser delivery pipeline
+
+The target is a reproducible offline build that emits a versioned browser-consumable .pak artifact, followed by a thin browser loader. The WASM function-module combiner is a reusable build-stage component, not the final package format. The package format, manifest, integrity checks, and browser loader must be designed and tested together before claiming .pak compatibility. Keep the build pipeline deterministic and keep expensive translation/packing out of browser startup.

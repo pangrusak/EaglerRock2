@@ -1,14 +1,9 @@
-# EaglerRock migration provenance
 
-This repository may reuse implementation code from the user's private
-`pangrusak/EaglerRock` repository. Each migrated file records its source path.
-Migration is selective: code is ported with independent tests and explicit
-host contracts. Third-party dependencies retain their original licenses.
 
-## Initial migration
+### WASM function-module bundler
 
-- `src/android/bionic-tls.mjs`: migrated from `runtime/bionic-tls.mjs`.
-  Static TLS module layout, per-thread storage initialization, AArch64
-  `__tls_get_addr`, and TLSDESC resolver behavior.
-- `test/bionic-tls.test.mjs`: independent contract-level tests using a
-  minimal fake guest host rather than importing the legacy host runtime.
+- Source: pangrusak/EaglerRock/runtime/wasm-module-bundler.mjs and its test.
+- Destination: src/wasm/function-module-bundler.mjs and test/function-module-bundler.test.mjs.
+- Reuse rationale: this is a self-contained build-stage algorithm that combines compatible split-function WASM modules into one dispatcher module. It does not import the legacy host or depend on its runtime state.
+- Preserved checks: module header/section validation, ABI compatibility, ordered non-overlapping address ranges, helper-call remapping, and WebAssembly instantiation tests.
+- Scope: this is not a .pak container and does not establish compatibility with 98ping's package format. It is one component of the offline artifact pipeline.
