@@ -31,7 +31,7 @@ test("writes loader-compatible main and stamped extra package metadata", async (
     assert.equal(metadata.groups.assets[0], metadata.groups.code[1] + metadata.groups.lib[1]);
     assert.equal(extra.subarray(0, 16).toString("ascii"), metadata.extra.version);
     assert.equal(metadata.extra.groups.extra[0], 16);
-    assert.deepEqual([...index["code/boot.js"].slice(0, 1)], ["code"]);
+    assert.deepEqual([...index["boot.js"].slice(0, 1)], ["code"]);
     const [group, offset, length, kind, original] = index["assets/assets.index"];
     assert.equal(group, "assets");
     assert.equal(kind, 1);
