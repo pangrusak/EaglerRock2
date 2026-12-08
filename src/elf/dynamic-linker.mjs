@@ -1,7 +1,7 @@
 import { ELF, ElfFormatError } from "./constants.mjs";
 
 const DT = Object.freeze({
-  NULL: 0, NEEDED: 1, PLTRELSZ: 2, HASH: 4, STRTAB: 5, SYMTAB: 6,
+  NULL: 0, NEEDED: 1, PLTRELSZ: 2, HASH: 4, STRTAB: 5, SYMTAB: 6, GNU_HASH: 0x6ffffef5,
   RELA: 7, RELASZ: 8, RELAENT: 9, STRSZ: 10, SYMENT: 11,
   SONAME: 14, REL: 17, RELSZ: 18, RELENT: 19, PLTREL: 20,
   JMPREL: 23, INIT_ARRAY: 25, FINI_ARRAY: 26, INIT_ARRAYSZ: 27,
@@ -145,17 +145,64 @@ export function parseElfDynamic(bytes, elf) {
   }
 
   const symtab = one(DT.SYMTAB), syment = one(DT.SYMENT);
-  const symbolIndices = [...new Set(relocations.filter(r => r.symbolIndex !== 0).map(r => r.symbolIndex))];
-  const symbols = [];
-  if (symbolIndices.length) {
-    if (symtab === null || syment !== 24n || strtab === null) {
-      throw new ElfFormatError("Relocations require DT_SYMTAB, DT_SYMENT=24, and DT_STRTAB");
+  const maxDynamicSymbols = 1_000_000;
+  let symbolCount = 0;
+  let symbolTableComplete = false;
+  const sysvHash = one(DT.HASH);
+  const gnuHash = one(DT.GNU_HASH);
+  if (sysvHash !== null) {
+    const hashOffset = vaddrToOffset(sysvHash, 8, "DT_HASH header");
+    const bucketCount = view.getUint32(hashOffset, true);
+    symbolCount = view.getUint32(hashOffset + 4, true);
+    if (bucketCount > maxDynamicSymbols || symbolCount > maxDynamicSymbols) {
+      throw new ElfFormatError("DT_HASH table exceeds the dynamic symbol limit");
     }
-    const maxIndex = Math.max(...symbolIndices);
-    const tableSize = (maxIndex + 1) * 24;
+    vaddrToOffset(sysvHash, 8 + (bucketCount + symbolCount) * 4, "DT_HASH table");
+    symbolTableComplete = true;
+  } else if (gnuHash !== null) {
+    const hashOffset = vaddrToOffset(gnuHash, 16, "DT_GNU_HASH header");
+    const bucketCount = view.getUint32(hashOffset, true);
+    const symbolOffset = view.getUint32(hashOffset + 4, true);
+    const bloomCount = view.getUint32(hashOffset + 8, true);
+    if (bucketCount > maxDynamicSymbols || symbolOffset > maxDynamicSymbols
+        || bloomCount === 0 || bloomCount > maxDynamicSymbols) {
+      throw new ElfFormatError("Invalid DT_GNU_HASH dimensions");
+    }
+    const bucketsAddress = gnuHash + 16n + BigInt(bloomCount) * 8n;
+    const bucketsFileOffset = vaddrToOffset(bucketsAddress, bucketCount * 4, "DT_GNU_HASH buckets");
+    const chainsAddress = bucketsAddress + BigInt(bucketCount) * 4n;
+    let highestSymbol = symbolOffset === 0 ? -1 : symbolOffset - 1;
+    for (let bucket = 0; bucket < bucketCount; bucket++) {
+      let index = view.getUint32(bucketsFileOffset + bucket * 4, true);
+      if (index === 0) continue;
+      if (index < symbolOffset || index >= maxDynamicSymbols) {
+        throw new ElfFormatError("DT_GNU_HASH bucket references an invalid symbol index", { bucket, index });
+      }
+      for (;;) {
+        if (index >= maxDynamicSymbols) throw new ElfFormatError("DT_GNU_HASH chain exceeds the symbol limit");
+        const chainAddress = chainsAddress + BigInt(index - symbolOffset) * 4n;
+        const chainFileOffset = vaddrToOffset(chainAddress, 4, "DT_GNU_HASH chain");
+        const chain = view.getUint32(chainFileOffset, true);
+        highestSymbol = Math.max(highestSymbol, index);
+        if ((chain & 1) !== 0) break;
+        index++;
+      }
+    }
+    symbolCount = highestSymbol + 1;
+    symbolTableComplete = true;
+  } else {
+    const referenced = relocations.filter(item => item.symbolIndex !== 0).map(item => item.symbolIndex);
+    symbolCount = referenced.length ? Math.max(...referenced) + 1 : 0;
+  }
+  if (symbolCount > 0 && (symtab === null || syment !== 24n || strtab === null)) {
+    throw new ElfFormatError("Dynamic symbols require DT_SYMTAB, DT_SYMENT=24, and DT_STRTAB");
+  }
+  const symbols = [];
+  if (symbolCount > 0) {
+    const tableSize = symbolCount * 24;
     const symbolOffset = vaddrToOffset(symtab, tableSize, "DT_SYMTAB");
     const strSize = strings.length;
-    for (const index of symbolIndices) {
+    for (let index = 0; index < symbolCount; index++) {
       const at = symbolOffset + index * 24;
       const nameIndex = view.getUint32(at, true);
       const info = view.getUint8(at + 4);
@@ -177,7 +224,7 @@ export function parseElfDynamic(bytes, elf) {
   };
   return Object.freeze({
     needed: Object.freeze(needed), soname, relocations: Object.freeze(relocations),
-    symbols: Object.freeze(symbols), initArray: array(DT.INIT_ARRAY, DT.INIT_ARRAYSZ, "DT_INIT_ARRAY"),
+    symbols: Object.freeze(symbols), symbolTableComplete, initArray: array(DT.INIT_ARRAY, DT.INIT_ARRAYSZ, "DT_INIT_ARRAY"),
     finiArray: array(DT.FINI_ARRAY, DT.FINI_ARRAYSZ, "DT_FINI_ARRAY"),
     flags: one(DT.FLAGS), flags1: one(DT.FLAGS_1)
   });
