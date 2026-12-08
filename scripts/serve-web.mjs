@@ -1,0 +1,45 @@
+import { createServer } from "node:http";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import path from "node:path";
+
+const root = path.resolve("web");
+const port = Number(process.env.PORT ?? 8080);
+const types = new Map([
+  [".html", "text/html; charset=utf-8"], [".mjs", "text/javascript; charset=utf-8"],
+  [".js", "text/javascript; charset=utf-8"], [".css", "text/css; charset=utf-8"],
+  [".webmanifest", "application/manifest+json"], [".pak", "application/octet-stream"]
+]);
+
+createServer(async (request, response) => {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    response.writeHead(405, { Allow: "GET, HEAD" }).end();
+    return;
+  }
+  try {
+    const pathname = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
+    const relative = pathname === "/" ? "/index.html" : pathname;
+    const filename = path.resolve(root, "." + relative);
+    if (filename !== root && !filename.startsWith(root + path.sep)) {
+      response.writeHead(403).end("Forbidden");
+      return;
+    }
+    const metadata = await stat(filename);
+    if (!metadata.isFile()) throw Object.assign(new Error("Not found"), { code: "ENOENT" });
+    response.writeHead(200, {
+      "Content-Type": types.get(path.extname(filename)) ?? "application/octet-stream",
+      "Content-Length": metadata.size,
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Cross-Origin-Embedder-Policy": "require-corp",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": filename.endsWith(".pak") ? "public, max-age=31536000, immutable" : "no-cache"
+    });
+    if (request.method === "HEAD") response.end();
+    else createReadStream(filename).pipe(response);
+  } catch (error) {
+    response.writeHead(error.code === "ENOENT" ? 404 : 400).end("Not found");
+  }
+}).listen(port, "0.0.0.0", () => {
+  process.stdout.write("EaglerRock 2 web launcher: http://localhost:" + port + "\n");
+});

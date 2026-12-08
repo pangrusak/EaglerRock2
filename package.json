@@ -3,10 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "A clean AArch64 Android runtime foundation targeting WebAssembly.",
+  "description": "A test-first AArch64 Android runtime and browser artifact pipeline targeting WebAssembly.",
   "scripts": {
     "test": "node --test",
-    "test:elf": "node --test test/elf.test.mjs"
+    "test:elf": "node --test test/elf.test.mjs",
+    "build:pak": "node scripts/build-pak.mjs",
+    "serve:web": "node scripts/serve-web.mjs"
   },
   "engines": {
     "node": ">=22"
