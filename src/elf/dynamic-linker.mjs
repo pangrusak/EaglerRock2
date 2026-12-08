@@ -7,7 +7,11 @@ const DT = Object.freeze({
   JMPREL: 23, INIT_ARRAY: 25, FINI_ARRAY: 26, INIT_ARRAYSZ: 27,
   FINI_ARRAYSZ: 28, FLAGS: 30, RELACOUNT: 0x6ffffff9,
   FLAGS_1: 0x6ffffffb, VERSYM: 0x6ffffff0, VERNEED: 0x6ffffffe,
-  VERNEEDNUM: 0x6fffffff
+  VERNEEDNUM: 0x6fffffff, RELR: 36, RELRSZ: 35, RELRENT: 37,
+  ANDROID_REL: 0x6000000f, ANDROID_RELSZ: 0x60000010,
+  ANDROID_RELA: 0x60000011, ANDROID_RELASZ: 0x60000012,
+  ANDROID_RELR: 0x6fffe000, ANDROID_RELRSZ: 0x6fffe001,
+  ANDROID_RELRENT: 0x6fffe003
 });
 
 export const AARCH64_RELOCATION = Object.freeze({
@@ -60,6 +64,7 @@ export function parseElfDynamic(bytes, elf) {
   if (!elf.dynamicSegments?.length) {
     return Object.freeze({ needed: Object.freeze([]), soname: null, symbols: Object.freeze([]), relocations: Object.freeze([]), initArray: null, finiArray: null });
   }
+  if (elf.dynamicSegments.length !== 1) throw new ElfFormatError("ELF must contain exactly one PT_DYNAMIC segment");
   const vaddrToOffset = makeVaddrReader(bytes, elf);
   const dynamic = elf.dynamicSegments[0];
   if (dynamic.fileSize % 16 !== 0) throw new ElfFormatError("PT_DYNAMIC size is not a multiple of ELF64_Dyn");
@@ -102,6 +107,11 @@ export function parseElfDynamic(bytes, elf) {
   const sonameOffset = one(DT.SONAME);
   const soname = sonameOffset === null ? null : stringAt(sonameOffset);
 
+  for (const tag of [DT.REL, DT.RELSZ, DT.RELENT, DT.RELR, DT.RELRSZ, DT.RELRENT,
+    DT.ANDROID_REL, DT.ANDROID_RELSZ, DT.ANDROID_RELA, DT.ANDROID_RELASZ,
+    DT.ANDROID_RELR, DT.ANDROID_RELRSZ, DT.ANDROID_RELRENT]) {
+    if (tags.has(tag)) throw new ElfFormatError("Unsupported packed or REL relocation metadata tag " + tag);
+  }
   const rela = one(DT.RELA), relaSizeValue = one(DT.RELASZ);
   const relaEntValue = one(DT.RELAENT);
   const relocations = [];
