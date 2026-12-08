@@ -11,9 +11,10 @@ Implemented:
 - Deterministic ERPAK001 development package builder and browser reader.
 - Browser harness-compatible raw PAK writer with Brotli entries, group offsets, cache versions, extra-package stamping, and path-hash collision checks.
 - Safe local APK staging with ZIP safety checks, CRC-32 validation, and SHA-256 inventory.
-- Pinned source integration with the EaglerRock AArch64 translator and shared-memory APK-to-WASM build orchestration.
+- Pinned source integration with the EaglerRock AArch64 translator.
+- APK build orchestration that translates supported functions, assembles translator outputs and APK assets, then writes harness-compatible PAK files.
 
-Not implemented: complete dynamic linking, guest execution, Android APIs, graphics/audio integration, Bedrock game boot, complete AArch64 instruction/relocation coverage, or automatic assembly of a complete harness boot payload.
+Not implemented: complete dynamic linking, guest execution, Android APIs, graphics/audio integration, Bedrock game boot, complete AArch64 instruction/relocation coverage, or the browser boot glue that connects translated functions to the platform runtime.
 
 ## First-time setup
 
@@ -29,19 +30,26 @@ Requirements: Node.js 22+, JDK 21+, and Maven 3.9+.
 npm run build:android -- ./game-files/minecraft.apk lib/arm64-v8a/libminecraftpe.so 0x7000000000 0x10000 0x7010000000 0x10
 ```
 
-This validates/stages APK inputs, builds the pinned EaglerRock translator, and emits supported shared-memory WASM function modules and manifests under `build/android/translated/`. Unsupported functions and unresolved dependencies remain explicit. It does not claim the full game can boot.
+The command:
+1. Validates and stages Android manifest/resources/assets/ARM64 libraries.
+2. Builds the pinned EaglerRock translator with Maven.
+3. Emits supported shared-memory WASM function modules and the APK link plan.
+4. Assembles only those generated modules, relocated ELF images, and APK assets into a payload.
+5. Writes `eaglerrock.pak`, optional `eaglerrock-extra.pak`, `eaglerrock-index.json`, and `eaglerrock-package.json` under `build/android/package/`.
 
-## Generate harness-compatible PAK files
+Unsupported functions and unresolved dependencies remain explicit in the translator manifests. The package includes an `eaglerrock-boot-status.json` file marking it non-bootable until the browser boot glue and required Android/JNI/platform adapters are implemented. **PAK generation is real; playable Bedrock boot is not claimed.**
 
-Assemble EaglerRock's own runtime payload into `code/`, `lib/`, `assets/`, and optional `extra/` groups, then run:
+All compiled modules and packages are generated from EaglerRock's own translator and your local APK. No 98ping game binaries are copied. APK contents and generated artifacts are ignored by Git; keep proprietary game data local unless redistribution is independently authorized.
+
+## Manual harness PAK generation
+
+For an already assembled payload:
 
 ```sh
 npm run build:harness-pak -- ./payload ./build/package
 ```
 
-Outputs: `eaglerrock.pak`, optional `eaglerrock-extra.pak`, `eaglerrock-index.json`, and `eaglerrock-package.json`. The PAK layout follows the imported harness loader's verified raw-group offsets, Brotli kind-1 entries, extra-package version stamp, and hash-table path index. This proves container-format compatibility, not game boot. The translation output is not yet automatically assembled into a complete bootable payload. Do not use the reference package's precompiled boot JS/WASM or game binaries.
-
-APK contents and generated artifacts are ignored by Git. Keep proprietary game data local unless redistribution is independently authorized.
+The writer uses the imported harness loader's raw group offsets, Brotli kind-1 entries, extra-package version stamp, and two-word path-hash collision checks. This is container compatibility, not proof of game boot.
 
 ## Browser shell
 
@@ -49,7 +57,7 @@ APK contents and generated artifacts are ignored by Git. Keep proprietary game d
 npm run serve:web
 ```
 
-The ERPAK001 development shell is separate from the imported harness PAK format. Use the harness PAK outputs with a launcher build configured to consume their generated index and package metadata.
+The ERPAK001 development shell is separate from the imported harness PAK format. Use generated PAKs with a launcher build configured to consume the generated index and package metadata.
 
 ## Tests
 
