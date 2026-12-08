@@ -114,6 +114,9 @@ export function parseElfDynamic(bytes, elf) {
   }
   const rela = one(DT.RELA), relaSizeValue = one(DT.RELASZ);
   const relaEntValue = one(DT.RELAENT);
+  if ((rela === null) !== (relaSizeValue === null)) {
+    throw new ElfFormatError("DT_RELA and DT_RELASZ must appear together");
+  }
   const relocations = [];
   const readRela = (address, size, label) => {
     if (size % 24 !== 0) throw new ElfFormatError(label + " size is not a multiple of ELF64_Rela");
@@ -133,6 +136,9 @@ export function parseElfDynamic(bytes, elf) {
   };
   if (relaSizeValue !== null) readRela(rela, checkedNumber(relaSizeValue, "DT_RELASZ"), "DT_RELA");
   const jumpRel = one(DT.JMPREL), pltSizeValue = one(DT.PLTRELSZ), pltRel = one(DT.PLTREL);
+  if ((jumpRel === null) !== (pltSizeValue === null)) {
+    throw new ElfFormatError("DT_JMPREL and DT_PLTRELSZ must appear together");
+  }
   if (pltSizeValue !== null && checkedNumber(pltSizeValue, "DT_PLTRELSZ") > 0) {
     if (pltRel !== 7n) throw new ElfFormatError("PLT relocations are not RELA (DT_PLTREL != DT_RELA)");
     readRela(jumpRel, checkedNumber(pltSizeValue, "DT_PLTRELSZ"), "DT_JMPREL");
@@ -142,7 +148,9 @@ export function parseElfDynamic(bytes, elf) {
   const symbolIndices = [...new Set(relocations.filter(r => r.symbolIndex !== 0).map(r => r.symbolIndex))];
   const symbols = [];
   if (symbolIndices.length) {
-    if (symtab === null || syment !== 24n) throw new ElfFormatError("Relocations require DT_SYMTAB with DT_SYMENT=24");
+    if (symtab === null || syment !== 24n || strtab === null) {
+      throw new ElfFormatError("Relocations require DT_SYMTAB, DT_SYMENT=24, and DT_STRTAB");
+    }
     const maxIndex = Math.max(...symbolIndices);
     const tableSize = (maxIndex + 1) * 24;
     const symbolOffset = vaddrToOffset(symtab, tableSize, "DT_SYMTAB");
@@ -231,12 +239,18 @@ export function applyAarch64Relocations(host, elf, dynamic, {
       case AARCH64_RELOCATION.TLS_DTPMOD64:
         if (moduleId === 0n) throw new ElfFormatError("TLS relocation requires a nonzero module ID");
         value = moduleId; break;
-      case AARCH64_RELOCATION.TLS_DTPREL64:
+      case AARCH64_RELOCATION.TLS_DTPREL64: {
+        const symbol = symbols.get(relocation.symbolIndex);
+        if (!symbol) throw new ElfFormatError("TLS relocation references a missing symbol");
+        value = symbol.value + addend; break;
+      }
       case AARCH64_RELOCATION.TLS_TPREL64: {
         const symbol = symbols.get(relocation.symbolIndex);
         if (!symbol) throw new ElfFormatError("TLS relocation references a missing symbol");
-        const offset = resolveTlsOffset ? resolveTlsOffset(symbol) : symbol.value;
-        value = BigInt(offset) + addend; break;
+        if (typeof resolveTlsOffset !== "function") {
+          throw new ElfFormatError("R_AARCH64_TLS_TPREL64 requires a static TLS offset resolver");
+        }
+        value = BigInt(resolveTlsOffset(symbol)) + addend; break;
       }
       case AARCH64_RELOCATION.TLSDESC:
         throw new ElfFormatError("R_AARCH64_TLSDESC requires a descriptor resolver and is not yet supported");
