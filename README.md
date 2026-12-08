@@ -6,6 +6,8 @@ A test-first AArch64 Android runtime targeting WebAssembly, with an offline brow
 
 Implemented:
 - Bounded ELF64 little-endian parsing with AArch64 and PT_LOAD validation.
+- Sparse 64-bit guest-address mapping into bounded, growable shared WebAssembly memory, including ELF PT_LOAD image staging and runtime allocations.
+- PT_DYNAMIC dependency/string metadata parsing and a tested AArch64 RELA relocation core (RELATIVE, ABS32/64, PREL64, GLOB_DAT, JUMP_SLOT, and initial TLS forms).
 - Static Bionic TLS foundation and import resolvers.
 - Lazy shared-memory WASM function dispatcher with bounded module caching, PC range lookup, and runtime ABI checks.
 - Tested WASM function-module combiner, now used to bundle translated functions into address-dispatched shared-memory modules.
@@ -15,7 +17,7 @@ Implemented:
 - Pinned source integration with the EaglerRock AArch64 translator.
 - APK build orchestration that translates supported functions, bundles them into 1,024-function address-dispatched WASM modules, packages the dispatcher source and runtime manifest, assembles relocated ELF images and APK assets, then writes harness-compatible PAK files.
 
-Not implemented: complete dynamic linking, guest execution, Android APIs, graphics/audio integration, Bedrock game boot, complete AArch64 instruction/relocation coverage, or the browser boot glue that connects translated functions to the platform runtime.
+Not implemented: dependency-ordered library loading and symbol scopes, full relocation coverage (including TLSDESC/IFUNC and Android packed relocations), per-segment memory protection, guest execution, Android APIs, graphics/audio integration, Bedrock game boot, or the browser boot glue that connects translated functions to the platform runtime.
 
 ## First-time setup
 
