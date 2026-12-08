@@ -196,12 +196,12 @@ playing.</p></div></div>
     const lines = [];
     if (!("caches" in window)) return ["Cache Storage is not available in this browser."];
     try {
-      const cache = await caches.open("cronus-package");
+      const cache = await caches.open("eaglerrock-package");
       let main = null, extra = null;
       for (const key of await cache.keys()) {
         const path = new URL(key.url).pathname;
-        if (path.endsWith("/cronus-extra.pak")) extra = key;
-        else if (path.endsWith("/cronus.pak")) main = key;
+        if (path.endsWith("/eaglerrock-extra.pak")) extra = key;
+        else if (path.endsWith("/eaglerrock.pak")) main = key;
       }
       const measure = async (key) => {
         if (!key) return null;
@@ -1187,9 +1187,9 @@ window.cronusProgram = (async () => {
   };
   const packageUrl = async (url, layout) => {
     if (/^blob:/i.test(url) || typeof caches === "undefined" || q.get("pakcache") === "0") { bootMetrics.cache.main = 'bypass'; return url; }
-    const key = `${url.replace(/[?#].*$/s, "")}?cronus=${layout.version}`;
+    const key = `${url.replace(/[?#].*$/s, "")}?eaglerrock=${layout.version}`;
     markBoot('package_lookup_start');
-    const cache = await caches.open("cronus-package");
+    const cache = await caches.open("eaglerrock-package");
     let hit = await cache.match(key);
     markBoot('package_lookup_end');
     const mb = Math.round(layout.size / 1e6);
@@ -1263,8 +1263,8 @@ window.cronusProgram = (async () => {
   };
   const extraPackageUrl = async (url, layout) => {
     if (/^blob:/i.test(url) || typeof caches === "undefined" || q.get("pakcache") === "0") return url;
-    const plain = url.replace(/[?#].*$/s, ""), key = `${plain}?cronus=${layout.version}`;
-    const cache = await caches.open("cronus-package");
+    const plain = url.replace(/[?#].*$/s, ""), key = `${plain}?eaglerrock=${layout.version}`;
+    const cache = await caches.open("eaglerrock-package");
     const mb = Math.round(layout.size / 1e6);
     const stored = async () => {
       const hit = await cache.match(key);
@@ -1323,18 +1323,34 @@ window.cronusProgram = (async () => {
   };
   if (!crossOriginIsolated) throw new Error("this page needs to be served with cross-origin isolation (COOP and COEP)");
   const q = new URLSearchParams(window.__EAGLER_PAGE_QUERY ?? (location.search || "?music=0&proxy=&warm=0"));
-  const meta = document.getElementById("cronus-index"), program = meta.dataset.program;
-  let index = JSON.parse(take(meta));
+  const artifactMode = q.get("artifact") !== "0";
+  const meta = document.getElementById("cronus-index");
+  const program = artifactMode ? (q.get("program") || "eaglerrock_boot") : meta.dataset.program;
+  const fetchJson = async (url, label) => {
+    const response = await fetch(new URL(url, location.href), { cache: "no-store", credentials: "same-origin" });
+    if (!response.ok) throw new Error(`Could not load ${label} ${url}: HTTP ${response.status}`);
+    return response.json();
+  };
+  let index = artifactMode
+    ? await fetchJson(q.get("index") || "artifacts/eaglerrock-index.json", "EaglerRock package index")
+    : JSON.parse(take(meta));
+  if (!index || typeof index !== "object" || Array.isArray(index)) throw new Error("Package index must be a JSON object");
   const groups = {};
   const decoder = Uint8Array.fromBase64(take(document.getElementById("cronus-decoder")));
   const pak = document.getElementById("cronus-package");
   let extraWarm = null;
-  if (pak) {
-    const layout = JSON.parse(take(pak));
-    const url = await packageUrl(new URL(q.get("pak") || "cronus.pak", location.href).href, layout);
+  if (pak || artifactMode) {
+    const layout = artifactMode
+      ? await fetchJson(q.get("layout") || "artifacts/eaglerrock-package.json", "EaglerRock package metadata")
+      : JSON.parse(take(pak));
+    if (!Number.isSafeInteger(layout.size) || layout.size <= 0 || typeof layout.version !== "string"
+        || !layout.groups || typeof layout.groups !== "object") {
+      throw new Error("EaglerRock package metadata is incomplete or invalid");
+    }
+    const url = await packageUrl(new URL(q.get("pak") || (artifactMode ? "artifacts/eaglerrock.pak" : "eaglerrock.pak"), location.href).href, layout);
     for (const [name, [base]] of Object.entries(layout.groups)) groups[name] = [url, base];
     if (layout.extra) {
-      const extra = new URL(q.get("extra") || "cronus-extra.pak", location.href).href;
+      const extra = new URL(q.get("extra") || (artifactMode ? "artifacts/eaglerrock-extra.pak" : "eaglerrock-extra.pak"), location.href).href;
       const mb = Math.round(layout.extra.size / 1e6);
       let extraUrl = extra;
       ui("stage", "Checking the rarely used game files", "Checked the rarely used game files");
@@ -1344,8 +1360,8 @@ window.cronusProgram = (async () => {
         if (extraUrl !== extra) {
           say(`stored the ${mb} MB of rarely used files for offline use`);
           extraWarm = null;
-          if (typeof caches !== "undefined" && await caches.has("cronus-warm")) {
-            await caches.delete("cronus-warm");
+          if (typeof caches !== "undefined" && await caches.has("eaglerrock-warm")) {
+            await caches.delete("eaglerrock-warm");
             say("removed the old partial warm copy of the rarely used files");
           }
         } else {
@@ -1387,8 +1403,8 @@ window.cronusProgram = (async () => {
   }
   const warmExtra = async (url, extra) => {
     if (!extra.warm || typeof caches === "undefined" || q.get("warm") === "0") return;
-    const key = `${url.replace(/[?#].*$/s, "")}?cronus-warm=${extra.version}`, [lo, hi] = extra.warm;
-    const cache = await caches.open("cronus-warm");
+    const key = `${url.replace(/[?#].*$/s, "")}?eaglerrock-warm=${extra.version}`, [lo, hi] = extra.warm;
+    const cache = await caches.open("eaglerrock-warm");
     let hit = await cache.match(key);
     if (!hit) {
       for (let wait = 0; !window.cronusFrames || wait < 20; wait++) await new Promise((ok) => setTimeout(ok, 1000));

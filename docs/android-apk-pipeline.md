@@ -35,4 +35,6 @@ The generated PAK contains only EaglerRock-translated modules, relocated ELF ima
 
 The translator is a partial AArch64 lifter. Unsupported functions, unresolved imports, and runtime dependencies remain blockers and are recorded in the manifests. A successful Maven build or translator process is not proof that Bedrock starts.
 
+Run the harness against these outputs with `npm run serve:harness`, then open `http://localhost:8000/?proxy=`. The launcher now defaults to EaglerRock artifact mode and fetches the generated index and package metadata from `/artifacts/`. The local server exposes only `build/android/package/` at that path, preserving byte-range requests and refusing paths outside that directory. Use `?artifact=0` only to opt into the old embedded reference metadata. This loads the generated package through the real harness pipeline, but it does not supply the still-missing game boot glue.
+
 Do not commit `build/android/`, APKs, proprietary assets, translated game modules, or generated PAKs. Keep those local unless redistribution is independently authorized.

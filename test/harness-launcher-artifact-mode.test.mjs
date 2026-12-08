@@ -1,0 +1,30 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+const html = await readFile(new URL("../harness/eaglerrock/index.html", import.meta.url), "utf8");
+const worker = await readFile(new URL("../harness/eaglerrock/sw.js", import.meta.url), "utf8");
+const server = await readFile(new URL("../harness/eaglerrock/server.py", import.meta.url), "utf8");
+
+test("launcher defaults to generated EaglerRock package metadata and index", () => {
+  assert.match(html, /const artifactMode = q\.get\("artifact"\) !== "0"/);
+  assert.match(html, /artifacts\/eaglerrock-index\.json/);
+  assert.match(html, /artifacts\/eaglerrock-package\.json/);
+  assert.match(html, /artifacts\/eaglerrock\.pak/);
+  assert.match(html, /q\.get\("program"\) \|\| "eaglerrock_boot"/);
+  assert.match(html, /caches\.open\("eaglerrock-package"\)/);
+  assert.doesNotMatch(html, /caches\.open\("cronus-package"\)/);
+});
+
+test("service worker caches and serves EaglerRock PAK byte ranges", () => {
+  assert.match(worker, /const PACKAGE_CACHE = "eaglerrock-package"/);
+  assert.match(worker, /eaglerrock\(\?:-extra\)\?\.pak/);
+  assert.match(worker, /key === "cronus-package"/);
+});
+
+test("local harness server exposes only the generated package directory", () => {
+  assert.match(server, /ARTIFACT_ROOT = REPO_ROOT \/ "build" \/ "android" \/ "package"/);
+  assert.match(server, /candidate\.relative_to\(ARTIFACT_ROOT\.resolve\(\)\)/);
+  assert.match(server, /Content-Range/);
+  assert.match(server, /Cross-Origin-Embedder-Policy/);
+});
