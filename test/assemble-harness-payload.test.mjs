@@ -37,10 +37,15 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     const translated = path.join(root, "translated"), extracted = path.join(root, "extracted"), payload = path.join(root, "payload");
     await mkdir(path.join(translated, "000-libminecraftpe.so", "wasm"), { recursive: true });
     await mkdir(path.join(extracted, "assets", "assets"), { recursive: true });
+    await mkdir(path.join(extracted, "res", "values"), { recursive: true });
     await writeFile(path.join(translated, "000-libminecraftpe.so", "relocated.so"), "relocated-elf");
     await writeFile(path.join(translated, "000-libminecraftpe.so", "wasm", "f1.wasm"), functionModule(11, 0x7000001000n));
     await writeFile(path.join(translated, "000-libminecraftpe.so", "wasm", "f2.wasm"), functionModule(22, 0x7000002000n));
     await writeFile(path.join(extracted, "assets", "assets", "manifest.json"), "{}");
+    await writeFile(path.join(extracted, "AndroidManifest.xml"), "binary-xml");
+    await writeFile(path.join(extracted, "resources.arsc"), "resource-table");
+    await writeFile(path.join(extracted, "res", "values", "strings.xml"), "<resources/>");
+    await writeFile(path.join(extracted, "eaglerrock-apk-manifest.json"), JSON.stringify({ format: "eaglerrock-apk-extraction" }));
     await writeFile(path.join(translated, "wasm-functions-manifest.json"), JSON.stringify({
       format: "eaglerrock-function-modules-v1", sharedMemory: true, translated: 2, skipped: 0,
       functions: [
@@ -73,6 +78,10 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.equal(view.getBigUint64(512, true), 11n);
     assert.equal((await readFile(path.join(payload, "lib", "libminecraftpe.so"))).toString(), "relocated-elf");
     assert.equal((await readFile(path.join(payload, "assets", "assets", "manifest.json"))).toString(), "{}");
+    assert.equal((await readFile(path.join(payload, "assets", "android-resources", "AndroidManifest.xml"))).toString(), "binary-xml");
+    assert.equal((await readFile(path.join(payload, "assets", "android-resources", "resources.arsc"))).toString(), "resource-table");
+    assert.equal((await readFile(path.join(payload, "assets", "android-resources", "res", "values", "strings.xml"))).toString(), "<resources/>");
+    assert.ok(await readFile(path.join(payload, "code", "eaglerrock-apk-manifest.json")));
     const dispatch = JSON.parse(await readFile(path.join(payload, "code", "eaglerrock-dispatch-manifest.json"), "utf8"));
     assert.equal(dispatch.moduleCount, 1);
     assert.equal(dispatch.translatedFunctions, 2);
