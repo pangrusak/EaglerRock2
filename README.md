@@ -11,7 +11,7 @@ Implemented:
 - Tested WASM function-module combiner, now used to bundle translated functions into address-dispatched shared-memory modules.
 - Deterministic ERPAK001 development package builder and browser reader.
 - Browser harness-compatible raw PAK writer with Brotli entries, group offsets, cache versions, extra-package stamping, and path-hash collision checks.
-- Safe local APK staging with ZIP safety checks, CRC-32 validation, and SHA-256 inventory.
+- Safe local APK staging with ZIP safety checks, CRC-32 validation, and SHA-256 inventory, preserving Android manifest/resources separately from Bedrock assets.
 - Pinned source integration with the EaglerRock AArch64 translator.
 - APK build orchestration that translates supported functions, bundles them into 1,024-function address-dispatched WASM modules, packages the dispatcher source and runtime manifest, assembles relocated ELF images and APK assets, then writes harness-compatible PAK files.
 

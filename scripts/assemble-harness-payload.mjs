@@ -1,5 +1,6 @@
 import { mkdir, readFile, copyFile, readdir, lstat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { combineWasmFunctionModules } from "../src/wasm/function-module-bundler.mjs";
 
 const WASM_BATCH_SIZE = 1024;
@@ -24,6 +25,31 @@ async function copyTree(source, destination) {
     if (entry.isDirectory()) await copyTree(from, to);
     else if (entry.isFile()) await copyFile(from, to);
     else throw new TypeError("Unsupported APK asset entry: " + from);
+  }
+}
+
+async function copyOptionalFile(source, destination) {
+  try {
+    const stat = await lstat(source);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new TypeError("Expected a regular APK resource file: " + source);
+    await mkdir(path.dirname(destination), { recursive: true });
+    await copyFile(source, destination);
+    return true;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function copyOptionalTree(source, destination) {
+  try {
+    const stat = await lstat(source);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new TypeError("Expected a real APK resource directory: " + source);
+    await copyTree(source, destination);
+    return true;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
   }
 }
 
@@ -157,6 +183,17 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
   const apkAssets = path.join(extracted, "assets");
   await copyTree(apkAssets, assets);
 
+  // Preserve Android-side metadata/resources separately from Bedrock's own
+  // assets namespace so the future Android resource adapter has the originals.
+  const androidResources = path.join(assets, "android-resources");
+  const copiedAndroidManifest = await copyOptionalFile(
+    path.join(extracted, "AndroidManifest.xml"), path.join(androidResources, "AndroidManifest.xml"));
+  const copiedResourceTable = await copyOptionalFile(
+    path.join(extracted, "resources.arsc"), path.join(androidResources, "resources.arsc"));
+  const copiedResourceDirectory = await copyOptionalTree(
+    path.join(extracted, "res"), path.join(androidResources, "res"));
+  const copiedAndroidResources = copiedAndroidManifest || copiedResourceTable || copiedResourceDirectory;
+
   for (const name of ["call-graph-summary.json", "apk-assets-manifest.json"]) {
     const source = path.join(translated, name);
     try {
@@ -168,7 +205,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     }
   }
 
-  const dispatcherSource = path.resolve("src/runtime/wasm-function-dispatcher.mjs");
+  const dispatcherSource = fileURLToPath(new URL("../src/runtime/wasm-function-dispatcher.mjs", import.meta.url));
   const dispatcherStat = await lstat(dispatcherSource);
   if (dispatcherStat.isSymbolicLink() || !dispatcherStat.isFile()) {
     throw new TypeError("EaglerRock WASM dispatcher source is not a regular file");
@@ -176,9 +213,13 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
   await mkdir(path.join(code, "runtime"), { recursive: true });
   await copyFile(dispatcherSource, path.join(code, "runtime", "wasm-function-dispatcher.mjs"));
 
+  const apkManifestCopied = await copyOptionalFile(
+    path.join(extracted, "eaglerrock-apk-manifest.json"), path.join(code, "eaglerrock-apk-manifest.json"));
   const runtimeManifest = {
     format: "eaglerrock-runtime-inputs-v1",
     dispatcherModule: "runtime/wasm-function-dispatcher.mjs",
+    apkManifest: apkManifestCopied ? "eaglerrock-apk-manifest.json" : null,
+    androidResourcesRoot: copiedAndroidResources ? "assets/android-resources/" : null,
     root: plan.root,
     guestMemoryBase: plan.guestMemoryBase,
     sharedMemory: true,
@@ -210,6 +251,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     copiedModules: dispatch.moduleCount,
     translatedFunctions: dispatch.translatedFunctions,
     copiedLibraries,
+    copiedAndroidResources,
     assetRoot: apkAssets,
     bootable: false,
     blockers: bootStatus.blockers

@@ -78,6 +78,8 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.equal(dispatch.translatedFunctions, 2);
     const runtime = JSON.parse(await readFile(path.join(payload, "code", "eaglerrock-runtime-manifest.json"), "utf8"));
     assert.equal(runtime.libraries[0].packagedPath, "lib/libminecraftpe.so");
+    assert.equal(runtime.androidResourcesRoot, "assets/android-resources/");
+    assert.equal(runtime.apkManifest, "eaglerrock-apk-manifest.json");
     const status = JSON.parse(await readFile(path.join(payload, "code", "eaglerrock-boot-status.json"), "utf8"));
     assert.equal(status.bootable, false);
   } finally {
