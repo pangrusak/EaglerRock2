@@ -30,7 +30,7 @@ test("prefers a later strong definition over an earlier weak definition", () => 
   assert.equal(resolved.weak, false);
 });
 
-test("keeps local, hidden and protected definitions scoped to their requester", () => {
+test("keeps local and hidden definitions scoped while exporting protected definitions", () => {
   const scope = createElfLinkScope([
     { name: "root.so", needed: ["dep.so"], loadBias: 0x1000n, symbols: [
       symbol("local", { binding: 0, value: 1n }),
@@ -44,7 +44,7 @@ test("keeps local, hidden and protected definitions scoped to their requester", 
   assert.equal(scope.resolve("local").library, "dep.so");
   assert.equal(scope.resolve("hidden").library, "dep.so");
   assert.equal(scope.resolve("protected", "root.so").address, 0x1003n);
-  assert.equal(scope.resolve("protected").library, "dep.so");
+  assert.equal(scope.resolve("protected").library, "root.so");
 });
 
 test("accepts dependency cycles without duplicate initialization order entries", () => {
