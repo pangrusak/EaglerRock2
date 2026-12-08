@@ -26,6 +26,9 @@ export function createElfLinkScope(libraries, rootName) {
     if (!Array.isArray(library.needed ?? []) || !Array.isArray(library.symbols ?? [])) {
       throw new TypeError("ELF library dependencies and symbols must be arrays: " + name);
     }
+    if (library.symbolTableComplete === false) {
+      throw new ElfFormatError("ELF dynamic symbol table is incomplete; a supported DT_HASH or DT_GNU_HASH is required", { library: name });
+    }
     byName.set(name, library);
   }
   if (!byName.has(rootName)) throw new ElfFormatError("Root ELF library is missing: " + rootName);
