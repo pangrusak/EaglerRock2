@@ -67,6 +67,17 @@ export function createElfLinkScope(libraries, rootName) {
     }
   }
 
+  const initializationOrder = [];
+  const initialized = new Set();
+  const visitDependencies = name => {
+    if (initialized.has(name)) return;
+    initialized.add(name);
+    const library = byName.get(name);
+    for (const dependency of library.needed ?? []) visitDependencies(dependency);
+    initializationOrder.push(name);
+  };
+  visitDependencies(rootName);
+
   function localDefinition(library, name) {
     const symbol = (library?.symbols ?? []).find(item => item?.name === name && item.sectionIndex !== 0);
     if (!symbol) return null;
@@ -105,6 +116,7 @@ export function createElfLinkScope(libraries, rootName) {
 
   return Object.freeze({
     order: Object.freeze(ordered.map(library => library.soname ?? library.name)),
+    initializationOrder: Object.freeze(initializationOrder),
     resolve,
     getLibrary(name) { return byName.get(name) ?? null; },
     get libraries() { return ordered.slice(); }
