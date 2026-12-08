@@ -162,8 +162,10 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
-    for (const key of await caches.keys())
-      if (key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME) await caches.delete(key);
+    for (const key of await caches.keys()) {
+      if ((key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME) ||
+          key === "cronus-package" || key === "cronus-warm") await caches.delete(key);
+    }
     await self.clients.claim();
   })());
 });
