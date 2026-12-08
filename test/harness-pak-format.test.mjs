@@ -42,7 +42,7 @@ test("writes loader-compatible main and stamped extra package metadata", async (
     assert.equal(original, 5);
     const assetStart = metadata.groups.assets[0] + offset;
     assert.equal(brotliDecompressSync(main.subarray(assetStart, assetStart + length)).toString(), "index");
-    assert.equal(result.entries, 4);
+    assert.equal(result.entries, 5);
   });
 });
 
