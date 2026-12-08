@@ -47,7 +47,7 @@ No subsystem may silently convert an unsupported feature into success. Errors mu
 
 ### M2: Dynamic metadata
 - Parse PT_DYNAMIC with bounded iteration.
-- Decode dynamic strings, DT_NEEDED/DT_SONAME, symbol records referenced by RELA entries, RELA tables, and PLT RELA tables.
+- Decode dynamic strings, DT_NEEDED/DT_SONAME, complete DT_HASH/DT_GNU_HASH symbol tables, RELA tables, and PLT RELA tables.
 - Reject missing terminators and out-of-range references.
 - Remaining: symbol version negotiation, REL/Android-packed relocation decoding, and broader dynamic-tag coverage.
 
