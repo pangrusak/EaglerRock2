@@ -5,8 +5,9 @@
   "type": "module",
   "description": "A test-first AArch64 Android runtime and browser artifact pipeline targeting WebAssembly.",
   "scripts": {
-    "test": "node --test",
+    "test": "node --test test/*.test.mjs",
     "test:elf": "node --test test/elf.test.mjs",
+    "test:relay": "npm --prefix harness/cronus/relay test",
     "build:pak": "node scripts/build-pak.mjs",
     "serve:web": "node scripts/serve-web.mjs"
   },
