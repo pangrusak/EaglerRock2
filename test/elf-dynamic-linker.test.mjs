@@ -33,12 +33,58 @@ function dynamicElf() {
   return bytes;
 }
 
+
+function dynamicElfWithGnuHash() {
+  const bytes = dynamicElf();
+  const view = new DataView(bytes.buffer);
+  // Extend PT_DYNAMIC with GNU hash, dynamic symbol table, and a new terminator.
+  const entries = [
+    [0x6ffffef5n, 0x1190n], // DT_GNU_HASH
+    [6n, 0x11c0n],          // DT_SYMTAB
+    [11n, 24n],             // DT_SYMENT
+    [0n, 0n]
+  ];
+  for (let i = 0; i < entries.length; i++) {
+    view.setBigInt64(240 + i * 16, entries[i][0], true);
+    view.setBigUint64(248 + i * 16, entries[i][1], true);
+  }
+  view.setBigUint64(160, 128n, true);
+  view.setBigUint64(152, 128n, true);
+  view.setBigUint64(200, 32n, true); // DT_STRSZ
+  bytes.set(new TextEncoder().encode("exported\\0"), 340);
+  // GNU hash: one bucket, first hashed symbol index 1, one bloom word.
+  view.setUint32(400, 1, true);
+  view.setUint32(404, 1, true);
+  view.setUint32(408, 1, true);
+  view.setUint32(412, 5, true);
+  view.setBigUint64(416, 0n, true);
+  view.setUint32(424, 1, true);
+  view.setUint32(428, 1, true); // low bit terminates the chain
+  // Two ELF64_Sym entries; index 0 is null and index 1 is exported.
+  view.setUint32(472, 20, true);
+  view.setUint8(476, 0x10);
+  view.setUint16(478, 1, true);
+  view.setBigUint64(480, 0x2000n, true);
+  view.setBigUint64(488, 4n, true);
+  return bytes;
+}
+
 test("parses DT_NEEDED, DT_SONAME and dynamic strings", () => {
   const bytes = dynamicElf();
   const parsed = parseElfDynamic(bytes, parseElf64(bytes));
   assert.deepEqual(parsed.needed, ["libc.so"]);
   assert.equal(parsed.soname, "libgame.so");
   assert.deepEqual(parsed.relocations, []);
+});
+
+
+test("uses DT_GNU_HASH to enumerate the complete dynamic symbol table", () => {
+  const bytes = dynamicElfWithGnuHash();
+  const parsed = parseElfDynamic(bytes, parseElf64(bytes));
+  assert.equal(parsed.symbolTableComplete, true);
+  assert.equal(parsed.symbols.length, 2);
+  assert.equal(parsed.symbols[1].name, "exported");
+  assert.equal(parsed.symbols[1].value, 0x2000n);
 });
 
 test("rejects a dynamic string table outside file-backed PT_LOAD data", () => {
