@@ -47,6 +47,25 @@ test("rejects a dynamic string table outside file-backed PT_LOAD data", () => {
   assert.throws(() => parseElfDynamic(bytes, parseElf64(bytes)), ElfFormatError);
 });
 
+
+test("rejects PT_DYNAMIC ranges outside the ELF file", () => {
+  const bytes = dynamicElf();
+  new DataView(bytes.buffer).setBigUint64(128, 0xffffn, true);
+  assert.throws(() => parseElf64(bytes), /PT_DYNAMIC data/);
+});
+
+test("rejects REL tables instead of silently omitting relocations", () => {
+  const bytes = dynamicElf();
+  const view = new DataView(bytes.buffer);
+  view.setBigInt64(240, 17n, true); // DT_REL
+  view.setBigUint64(248, 0x1120n, true);
+  view.setBigInt64(256, 0n, true); // DT_NULL
+  view.setBigUint64(264, 0n, true);
+  view.setBigUint64(152, 96n, true);
+  view.setBigUint64(160, 96n, true);
+  assert.throws(() => parseElfDynamic(bytes, parseElf64(bytes)), /Unsupported packed or REL relocation/);
+});
+
 test("applies RELATIVE, ABS64, PREL64 and PLT relocations", () => {
   const writes = [];
   const host = {
