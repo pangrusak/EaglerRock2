@@ -33,7 +33,7 @@ function normalizePermissions(value = "rw") {
  */
 export function createGuestMemoryMapper({
   memory,
-  initialRuntimeBytes = 16 * 1024 * 1024,
+  initialRuntimeBytes = 0,
   maximumBytes = 1024 * 1024 * 1024,
   shared = true
 } = {}) {
