@@ -16,7 +16,7 @@ const CACHE_PREFIX = "eaglerock-app-";
 const PACKAGE_CACHE = "eaglerrock-package";
 
 const INDEX_URL = new URL("./index.html", SCOPE).href;
-const INDEX_BYTES = 1883073;
+const INDEX_BYTES = 1884272;
 const INDEX_SHA256 = "b1f59d646ce5a21355db5c5760ce323a21c4163f5a73f0a17bb1ebdc8e2049b9";
 
 // The cache name follows the launcher build, so an updated hash also retires
@@ -181,7 +181,7 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(shellResponse(request));
     return;
   }
-  if (request.headers.has("Range") && /\/cronus(?:-extra)?\.pak$/.test(url.pathname)) {
+  if (request.headers.has("Range") && /\/eaglerrock(?:-extra)?\.pak$/.test(url.pathname)) {
     event.respondWith(packageRange(event));
   }
 });
