@@ -1348,6 +1348,13 @@ window.cronusProgram = (async () => {
       throw new Error("EaglerRock package metadata is incomplete or invalid");
     }
     const url = await packageUrl(new URL(q.get("pak") || (artifactMode ? "artifacts/eaglerrock.pak" : "eaglerrock.pak"), location.href).href, layout);
+    if (artifactMode && layout.boot?.bootable === false) {
+      say("downloaded and verified the EaglerRock package, but this build is not bootable yet");
+      for (const blocker of layout.boot.blockers || []) say(`boot blocker: ${blocker}`);
+      ui("stage", "EaglerRock package ready, runtime incomplete", "Package ready");
+      ui("detail", "The generated PAK is cached. Game startup is blocked by the missing runtime integration listed above.");
+      return;
+    }
     for (const [name, [base]] of Object.entries(layout.groups)) groups[name] = [url, base];
     if (layout.extra) {
       const extra = new URL(q.get("extra") || (artifactMode ? "artifacts/eaglerrock-extra.pak" : "eaglerrock-extra.pak"), location.href).href;

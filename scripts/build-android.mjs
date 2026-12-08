@@ -1,6 +1,6 @@
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { access, mkdir, readFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm } from "node:fs/promises";
 import { constants } from "node:fs";
 import { extractAndroidApk } from "./extract-apk.mjs";
 import { assembleHarnessPayload } from "./assemble-harness-payload.mjs";
@@ -37,6 +37,11 @@ if (!apkArg || !rootEntry || !firstAddress || !gapBytes || !stubBase || !stubStr
       + staged.extractedBytes + " bytes).\n");
 
     await access(path.join(engine, "pom.xml"), constants.R_OK);
+    // A rebuild must never inherit stale translated modules or package entries
+    // from a previous APK or a failed translator run.
+    await rm(output, { recursive: true, force: true });
+    await rm(payload, { recursive: true, force: true });
+    await rm(packageDirectory, { recursive: true, force: true });
     await mkdir(output, { recursive: true });
 
     process.stdout.write("\n[1/4] Building the EaglerRock AArch64 translator (Maven verify)\n");

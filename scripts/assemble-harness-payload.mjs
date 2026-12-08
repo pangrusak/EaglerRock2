@@ -44,18 +44,22 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     throw new TypeError("Translator emitted an unsupported APK link plan");
   }
 
-  let copiedModules = 0;
+  const copiedModuleFiles = new Set();
   for (const fn of functions.functions) {
     if (typeof fn.file !== "string") continue;
     const relative = relativeFile(fn.file, "WASM module");
+    if (copiedModuleFiles.has(relative)) continue;
     const source = path.resolve(translated, ...relative.split("/"));
     if (!source.startsWith(translated + path.sep)) throw new TypeError("WASM module escapes translation directory");
+    const sourceStat = await lstat(source);
+    if (sourceStat.isSymbolicLink() || !sourceStat.isFile()) throw new TypeError("WASM module is not a regular file: " + source);
     const target = path.resolve(code, ...relative.split("/"));
     if (!target.startsWith(code + path.sep)) throw new TypeError("WASM module escapes payload code directory");
     await mkdir(path.dirname(target), { recursive: true });
     await copyFile(source, target);
-    copiedModules++;
+    copiedModuleFiles.add(relative);
   }
+  const copiedModules = copiedModuleFiles.size;
   if (copiedModules === 0) throw new Error("No translated WASM modules were emitted; refusing to package an empty code group");
 
   let copiedLibraries = 0;
@@ -71,6 +75,8 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     if (seenLibraries.has(originalName)) throw new TypeError("Duplicate relocated library basename: " + originalName);
     seenLibraries.add(originalName);
     const target = path.join(lib, originalName);
+    const sourceStat = await lstat(source);
+    if (sourceStat.isSymbolicLink() || !sourceStat.isFile()) throw new TypeError("Relocated ELF is not a regular file: " + source);
     await copyFile(source, target);
     copiedLibraries++;
   }

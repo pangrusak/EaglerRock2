@@ -117,10 +117,22 @@ export async function buildHarnessPackages(inputRoot, outputDirectory) {
 
   const main = Buffer.concat(["code", "lib", "assets"].map(group => groupData.get(group) ?? Buffer.alloc(0)), mainCursor);
   const mainVersion = hex(createHash("sha256").update(main).digest()).slice(0, 16);
+  let boot = null;
+  try {
+    const status = JSON.parse(await readFile(path.join(root, "code", "eaglerrock-boot-status.json"), "utf8"));
+    if (status?.format !== "eaglerrock-boot-readiness-v1" || typeof status.bootable !== "boolean"
+        || !Array.isArray(status.blockers) || status.blockers.some(item => typeof item !== "string")) {
+      throw new TypeError("Invalid EaglerRock boot-readiness manifest");
+    }
+    boot = { bootable: status.bootable, blockers: status.blockers };
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   const packageInfo = {
     size: main.length,
     version: mainVersion,
-    groups: mainGroups
+    groups: mainGroups,
+    boot
   };
   const outputs = [
     ["eaglerrock.pak", main],

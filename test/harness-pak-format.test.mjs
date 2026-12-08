@@ -17,6 +17,9 @@ test("writes loader-compatible main and stamped extra package metadata", async (
     for (const group of ["code", "lib", "assets", "extra"]) await mkdir(path.join(payload, group), { recursive: true });
     await mkdir(path.join(payload, "extra", "assets"), { recursive: true });
     await writeFile(path.join(payload, "code", "boot.js"), "boot");
+    await writeFile(path.join(payload, "code", "eaglerrock-boot-status.json"), JSON.stringify({
+      format: "eaglerrock-boot-readiness-v1", bootable: false, blockers: ["missing runtime glue"]
+    }));
     await writeFile(path.join(payload, "lib", "libgame.so"), "native");
     await writeFile(path.join(payload, "assets", "assets.index"), "index");
     await writeFile(path.join(payload, "extra", "assets", "optional.bin"), "extra");
@@ -26,6 +29,7 @@ test("writes loader-compatible main and stamped extra package metadata", async (
     const main = await readFile(path.join(output, "eaglerrock.pak"));
     const extra = await readFile(path.join(output, "eaglerrock-extra.pak"));
     assert.equal(metadata.size, main.length);
+    assert.deepEqual(metadata.boot, { bootable: false, blockers: ["missing runtime glue"] });
     assert.equal(metadata.groups.code[0], 0);
     assert.equal(metadata.groups.lib[0], metadata.groups.code[1]);
     assert.equal(metadata.groups.assets[0], metadata.groups.code[1] + metadata.groups.lib[1]);
