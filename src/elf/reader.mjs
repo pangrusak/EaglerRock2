@@ -45,6 +45,9 @@ export function parseElf64(bytes, { requireAarch64 = true } = {}) {
       requireRange(bytes, fileOffset, fileSize, 'PT_LOAD[' + i + '] data');
       if (alignment > 1 && (alignment & (alignment - 1)) !== 0) throw new ElfFormatError('PT_LOAD alignment is not a power of two', { index: i, alignment });
       if (alignment > 1 && virtualAddress % alignment !== fileOffset % alignment) throw new ElfFormatError('PT_LOAD address and file offset are incongruent', { index: i });
+    } else if (pType === ELF.PT_DYNAMIC) {
+      requireRange(bytes, fileOffset, fileSize, 'PT_DYNAMIC data');
+      if (fileSize % 16 !== 0) throw new ElfFormatError('PT_DYNAMIC size is not a multiple of ELF64_Dyn', { index: i, fileSize });
     }
     programHeaders.push(Object.freeze({ index: i, type: pType, flags, fileOffset, virtualAddress, fileSize, memorySize, alignment }));
   }
