@@ -205,19 +205,29 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     }
   }
 
-  const dispatcherSource = fileURLToPath(new URL("../src/runtime/wasm-function-dispatcher.mjs", import.meta.url));
-  const dispatcherStat = await lstat(dispatcherSource);
-  if (dispatcherStat.isSymbolicLink() || !dispatcherStat.isFile()) {
-    throw new TypeError("EaglerRock WASM dispatcher source is not a regular file");
+  const runtimeDirectory = path.join(code, "runtime");
+  const elfDirectory = path.join(code, "elf");
+  await mkdir(runtimeDirectory, { recursive: true });
+  await mkdir(elfDirectory, { recursive: true });
+  for (const [sourceUrl, target] of [
+    [new URL("../src/runtime/wasm-function-dispatcher.mjs", import.meta.url), path.join(runtimeDirectory, "wasm-function-dispatcher.mjs")],
+    [new URL("../src/runtime/guest-memory.mjs", import.meta.url), path.join(runtimeDirectory, "guest-memory.mjs")],
+    [new URL("../src/elf/reader.mjs", import.meta.url), path.join(elfDirectory, "reader.mjs")],
+    [new URL("../src/elf/constants.mjs", import.meta.url), path.join(elfDirectory, "constants.mjs")]
+  ]) {
+    const source = fileURLToPath(sourceUrl);
+    const stat = await lstat(source);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new TypeError("EaglerRock runtime source is not a regular file: " + source);
+    await copyFile(source, target);
   }
-  await mkdir(path.join(code, "runtime"), { recursive: true });
-  await copyFile(dispatcherSource, path.join(code, "runtime", "wasm-function-dispatcher.mjs"));
 
   const apkManifestCopied = await copyOptionalFile(
     path.join(extracted, "eaglerrock-apk-manifest.json"), path.join(code, "eaglerrock-apk-manifest.json"));
   const runtimeManifest = {
     format: "eaglerrock-runtime-inputs-v1",
     dispatcherModule: "runtime/wasm-function-dispatcher.mjs",
+    guestMemoryModule: "runtime/guest-memory.mjs",
+    elfReaderModule: "elf/reader.mjs",
     apkManifest: apkManifestCopied ? "eaglerrock-apk-manifest.json" : null,
     androidResourcesRoot: copiedAndroidResources ? "assets/android-resources/" : null,
     root: plan.root,
