@@ -10,6 +10,7 @@
     "test:relay": "npm --prefix harness/eaglerrock/relay test",
     "extract:apk": "node scripts/extract-apk.mjs",
     "build:android": "node scripts/build-android.mjs",
+    "build:harness-pak": "node scripts/build-harness-pak.mjs",
     "build:pak": "node scripts/build-pak.mjs",
     "serve:web": "node scripts/serve-web.mjs",
     "serve:harness": "python harness/eaglerrock/server.py"

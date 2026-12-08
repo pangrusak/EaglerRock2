@@ -8,18 +8,14 @@ Implemented:
 - Bounded ELF64 little-endian parsing with AArch64 and PT_LOAD validation.
 - Static Bionic TLS foundation and import resolvers.
 - Tested WASM function-module combiner.
-- Deterministic ERPAK001 artifact builder with per-entry SHA-256 integrity metadata.
-- Browser package reader with full bounds/path/digest validation.
-- IndexedDB package persistence and a service-worker-cached PWA shell.
-- Cross-origin-isolated local web server for future shared-memory WASM.
-- Safe local APK staging for AndroidManifest.xml, resources, assets, and ARM64 native libraries, with CRC-32 and SHA-256 verification.
-- A pinned source integration with the EaglerRock AArch64 translator. The build orchestrator runs its Maven verification and shared-memory APK-to-WASM function translation.
+- Deterministic ERPAK001 development package builder and browser reader.
+- Browser harness-compatible raw PAK writer with Brotli entries, group offsets, cache versions, extra-package stamping, and path-hash collision checks.
+- Safe local APK staging with ZIP safety checks, CRC-32 validation, and SHA-256 inventory.
+- Pinned source integration with the EaglerRock AArch64 translator and shared-memory APK-to-WASM build orchestration.
 
-Not implemented: complete dynamic linking, guest execution, Android APIs, graphics/audio integration, Bedrock game boot, complete AArch64 instruction/relocation coverage, or compatibility with the imported harness's original package format.
+Not implemented: complete dynamic linking, guest execution, Android APIs, graphics/audio integration, Bedrock game boot, complete AArch64 instruction/relocation coverage, or automatic assembly of a complete harness boot payload.
 
 ## First-time setup
-
-Initialize the translator source dependency:
 
 ```sh
 git submodule update --init engine
@@ -29,50 +25,34 @@ Requirements: Node.js 22+, JDK 21+, and Maven 3.9+.
 
 ## Build from an APK
 
-Keep your APK in a local, ignored directory such as `game-files/`. First identify the root native library and choose non-overlapping guest-memory addresses for the image range and import stubs. Then run:
-
 ```sh
 npm run build:android -- ./game-files/minecraft.apk lib/arm64-v8a/libminecraftpe.so 0x7000000000 0x10000 0x7010000000 0x10
 ```
 
-The command:
-1. Safely stages AndroidManifest.xml, resources, assets, and ARM64 native libraries into `build/android/extracted/`.
-2. Runs `mvn verify` against the pinned EaglerRock translator source.
-3. Runs `emit-wasm-apk-all-shared` against the original APK, writing translated function modules, the link plan, and `wasm-functions-manifest.json` into `build/android/translated/`.
+This validates/stages APK inputs, builds the pinned EaglerRock translator, and emits supported shared-memory WASM function modules and manifests under `build/android/translated/`. Unsupported functions and unresolved dependencies remain explicit. It does not claim the full game can boot.
 
-The translator emits function-level modules only for code it can prove it supports. Unsupported functions and unresolved dependencies remain explicit in its manifests; a successful process exit does not prove the full game can boot.
+## Generate harness-compatible PAK files
 
-**PAK generation is a separate next stage.** ERPAK001 is EaglerRock2's own development container and is not compatible by assumption with the imported browser harness package layout. We will only emit a harness-consumable PAK after the index, compression, and package-offset rules have been verified and implemented. This command does not pretend otherwise.
-
-APK contents and generated game artifacts are excluded from Git. Keep proprietary game data local unless redistribution is independently authorized.
-
-## Build the current development package
-
-For synthetic or already-translated runtime inputs:
+Assemble EaglerRock's own runtime payload into `code/`, `lib/`, `assets/`, and optional `extra/` groups, then run:
 
 ```sh
-npm run build:pak -- ./dist/runtime ./web/artifacts/game.pak
+npm run build:harness-pak -- ./payload ./build/package
 ```
 
-## Run the browser shell
+Outputs: `eaglerrock.pak`, optional `eaglerrock-extra.pak`, `eaglerrock-index.json`, and `eaglerrock-package.json`. The PAK layout follows the imported harness loader's verified raw-group offsets, Brotli kind-1 entries, extra-package version stamp, and hash-table path index. This proves container-format compatibility, not game boot. The translation output is not yet automatically assembled into a complete bootable payload. Do not use the reference package's precompiled boot JS/WASM or game binaries.
+
+APK contents and generated artifacts are ignored by Git. Keep proprietary game data local unless redistribution is independently authorized.
+
+## Browser shell
 
 ```sh
 npm run serve:web
 ```
 
-Open http://localhost:8080. The shell loads `web/artifacts/game.pak`, validates every entry, and stores a verified copy in IndexedDB for offline reloads.
+The ERPAK001 development shell is separate from the imported harness PAK format. Use the harness PAK outputs with a launcher build configured to consume their generated index and package metadata.
 
 ## Tests
 
 ```sh
 npm test
 ```
-
-## Engineering rules
-
-- Reject malformed or unsupported inputs explicitly.
-- Never treat skipped initializers or unresolved symbols as success.
-- Keep parsing, loading, linking, execution, and platform compatibility separate.
-- Every milestone needs executable fixtures and negative tests.
-- Preserve source provenance and licensing when adapting existing work.
-- Generate all game binaries and packages from EaglerRock's own source inputs.
