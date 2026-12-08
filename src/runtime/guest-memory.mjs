@@ -1,0 +1,183 @@
+const PAGE_SIZE = 65536;
+const MAX_GUEST_BYTES = 0x7fffffff;
+
+function asAddress(value, label) {
+  let address;
+  try { address = BigInt(value); } catch { throw new TypeError("Invalid " + label + " address"); }
+  if (address < 0n || address > 0xffffffffffffffffn) throw new RangeError(label + " address is outside uint64");
+  return address;
+}
+function asSize(value, label) {
+  if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_GUEST_BYTES) {
+    throw new RangeError(label + " must be a positive safe integer no larger than 2 GiB");
+  }
+  return value;
+}
+function alignUp(value, alignment) {
+  if (!Number.isSafeInteger(alignment) || alignment < 1 || (alignment & (alignment - 1)) !== 0) {
+    throw new RangeError("Alignment must be a positive power of two");
+  }
+  return Math.ceil(value / alignment) * alignment;
+}
+function normalizePermissions(value = "rw") {
+  if (typeof value !== "string" || !/^(?=.[rwx]*$)(?!.*(.).*\1)[rwx]*$/.test(value)) {
+    throw new TypeError("Permissions must contain unique r, w, and/or x characters");
+  }
+  return value;
+}
+
+/**
+ * Sparse AArch64 guest-address mapper backed by a growable WebAssembly.Memory.
+ * Guest virtual addresses are uint64 values; host offsets are bounded JS numbers.
+ * The mapper never assumes that a guest pointer can be used as a linear-memory offset.
+ */
+export function createGuestMemoryMapper({
+  memory,
+  initialRuntimeBytes = 16 * 1024 * 1024,
+  maximumBytes = 1024 * 1024 * 1024,
+  shared = true
+} = {}) {
+  if (!(memory instanceof WebAssembly.Memory)) throw new TypeError("A WebAssembly.Memory is required");
+  if (shared && !(memory.buffer instanceof SharedArrayBuffer)) {
+    throw new TypeError("Shared WebAssembly.Memory is required by the translated WASM dispatcher");
+  }
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < PAGE_SIZE
+      || maximumBytes > MAX_GUEST_BYTES || maximumBytes % PAGE_SIZE !== 0) {
+    throw new RangeError("maximumBytes must be page-aligned and between 64 KiB and 2 GiB");
+  }
+  if (!Number.isSafeInteger(initialRuntimeBytes) || initialRuntimeBytes < 0
+      || initialRuntimeBytes > maximumBytes) {
+    throw new RangeError("initialRuntimeBytes is outside the configured memory limit");
+  }
+  if (memory.buffer.byteLength > maximumBytes) throw new RangeError("Existing WebAssembly.Memory exceeds maximumBytes");
+
+  const mappings = [];
+  let cursor = 0;
+  let runtimeCursor = 0;
+  let tpidrEl0 = 0n;
+
+  const ensureCapacity = end => {
+    if (!Number.isSafeInteger(end) || end < 0 || end > maximumBytes) {
+      throw new RangeError("Guest mapping exceeds the configured linear-memory limit");
+    }
+    const current = memory.buffer.byteLength;
+    if (end <= current) return;
+    const pages = Math.ceil((end - current) / PAGE_SIZE);
+    try { memory.grow(pages); }
+    catch (error) { throw new RangeError("Unable to grow guest WebAssembly memory to " + end + " bytes: " + error.message); }
+    if (memory.buffer.byteLength < end) throw new RangeError("WebAssembly memory growth did not provide the requested range");
+  };
+
+  const findMapping = (address, size) => {
+    const start = asAddress(address, "Guest");
+    const length = BigInt(size);
+    const end = start + length;
+    if (end > 0x10000000000000000n) throw new RangeError("Guest memory access wraps uint64");
+    const mapping = mappings.find(item => start >= item.guestStart && end <= item.guestEnd);
+    if (!mapping) throw new RangeError("Guest address range is not mapped: 0x" + start.toString(16) + " + " + size);
+    return { mapping, offset: mapping.hostOffset + Number(start - mapping.guestStart) };
+  };
+
+  function mapRegion({ guestAddress, size, permissions = "rw", bytes = null, zeroFill = true, alignment = 16, name = "region" }) {
+    const guestStart = asAddress(guestAddress, name);
+    const length = asSize(size, name + " size");
+    const guestEnd = guestStart + BigInt(length);
+    if (guestEnd > 0x10000000000000000n) throw new RangeError(name + " wraps the guest uint64 address space");
+    const access = normalizePermissions(permissions);
+    if (bytes !== null && !(bytes instanceof Uint8Array)) throw new TypeError(name + " initial bytes must be Uint8Array");
+    if (bytes && bytes.byteLength > length) throw new RangeError(name + " initial bytes exceed mapping size");
+    for (const current of mappings) {
+      if (guestStart < current.guestEnd && guestEnd > current.guestStart) {
+        throw new RangeError(name + " overlaps mapped region " + current.name);
+      }
+    }
+    const hostOffset = alignUp(cursor, alignment);
+    const hostEnd = hostOffset + length;
+    ensureCapacity(hostEnd);
+    if (zeroFill) new Uint8Array(memory.buffer, hostOffset, length).fill(0);
+    if (bytes?.byteLength) new Uint8Array(memory.buffer, hostOffset, bytes.byteLength).set(bytes);
+    const mapping = Object.freeze({ name, guestStart, guestEnd, hostOffset, size: length, permissions: access });
+    mappings.push(mapping);
+    mappings.sort((a, b) => a.guestStart < b.guestStart ? -1 : a.guestStart > b.guestStart ? 1 : 0);
+    cursor = hostEnd;
+    return mapping;
+  }
+
+  function allocateRuntime(size, alignment = 16, name = "runtime") {
+    const length = asSize(size, "Runtime allocation size");
+    const hostOffset = alignUp(cursor, alignment);
+    ensureCapacity(hostOffset + length);
+    const guestAddress = 0xffff000000000000n + BigInt(hostOffset);
+    const mapping = mapRegion({ guestAddress, size: length, permissions: "rw", zeroFill: true, alignment, name });
+    runtimeCursor = Math.max(runtimeCursor, hostOffset + length);
+    return mapping.guestStart;
+  }
+
+  function readGuest(address, size) {
+    const length = asSize(size, "Read size");
+    const { mapping, offset } = findMapping(address, length);
+    if (!mapping.permissions.includes("r")) throw new RangeError("Guest mapping is not readable: " + mapping.name);
+    return new Uint8Array(memory.buffer, offset, length).slice();
+  }
+  function writeGuest(address, bytes) {
+    if (!(bytes instanceof Uint8Array)) throw new TypeError("Guest writes require Uint8Array data");
+    const length = asSize(bytes.byteLength, "Write size");
+    const { mapping, offset } = findMapping(address, length);
+    if (!mapping.permissions.includes("w")) throw new RangeError("Guest mapping is not writable: " + mapping.name);
+    new Uint8Array(memory.buffer, offset, length).set(bytes);
+  }
+  function guestToOffset(address, size = 1) {
+    const { offset } = findMapping(address, asSize(size, "Address translation size"));
+    return offset;
+  }
+
+  function mapElfImage(elf, fileBytes, { loadBias = 0n, name = "elf-image" } = {}) {
+    if (!elf || !Array.isArray(elf.loadSegments) || !(fileBytes instanceof Uint8Array)) {
+      throw new TypeError("mapElfImage requires parseElf64 metadata and ELF file bytes");
+    }
+    if (elf.loadSegments.length === 0) throw new RangeError("ELF contains no PT_LOAD segments");
+    const bias = asAddress(loadBias, "ELF load bias");
+    const first = Math.min(...elf.loadSegments.map(segment => segment.virtualAddress));
+    const last = Math.max(...elf.loadSegments.map(segment => segment.virtualAddress + segment.memorySize));
+    if (!Number.isSafeInteger(last) || last <= first) throw new RangeError("ELF PT_LOAD address span is invalid");
+    const image = new Uint8Array(last - first);
+    const segmentPermissions = [];
+    for (const segment of elf.loadSegments) {
+      const start = segment.virtualAddress - first;
+      const fileEnd = segment.fileOffset + segment.fileSize;
+      if (fileEnd > fileBytes.byteLength) throw new RangeError("ELF PT_LOAD bytes exceed the source file");
+      image.set(fileBytes.subarray(segment.fileOffset, fileEnd), start);
+      segmentPermissions.push({ start, end: start + segment.memorySize, flags: segment.flags });
+    }
+    // The image is mapped with the union of PT_LOAD permissions. Segment-specific
+    // permission enforcement is exposed separately for the future mprotect adapter.
+    const flags = elf.loadSegments.reduce((value, segment) => value | segment.flags, 0);
+    const permissions = (flags & 4 ? "r" : "") + (flags & 2 ? "w" : "") + (flags & 1 ? "x" : "");
+    const mapping = mapRegion({
+      guestAddress: bias + BigInt(first), size: image.byteLength,
+      permissions: permissions || "r", bytes: image, zeroFill: true, name
+    });
+    return Object.freeze({ ...mapping, loadBias: bias, virtualStart: BigInt(first), virtualEnd: BigInt(last), segments: Object.freeze(segmentPermissions) });
+  }
+
+  if (initialRuntimeBytes > 0) {
+    ensureCapacity(alignUp(initialRuntimeBytes, PAGE_SIZE));
+    runtimeCursor = 0;
+  }
+
+  return Object.freeze({
+    memory,
+    mapRegion,
+    mapElfImage,
+    allocateRuntime,
+    readGuest,
+    writeGuest,
+    guestToOffset,
+    setTpidrEl0(value) { tpidrEl0 = asAddress(value, "TPIDR_EL0"); },
+    getTpidrEl0() { return tpidrEl0; },
+    get mappings() { return mappings.slice(); },
+    get usedBytes() { return cursor; },
+    get runtimeBytes() { return runtimeCursor; },
+    get capacityBytes() { return memory.buffer.byteLength }
+  });
+}
