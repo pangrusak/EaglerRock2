@@ -110,6 +110,27 @@ test("applies TLS module and offset relocations", () => {
   assert.equal(new DataView(writes[1].bytes.buffer).getBigUint64(0, true), 0x34n);
 });
 
+
+test("rejects incomplete dynamic relocation pointer/size pairs", () => {
+  const bytes = dynamicElf();
+  const view = new DataView(bytes.buffer);
+  view.setBigInt64(240, 7n, true); // DT_RELA without DT_RELASZ
+  view.setBigUint64(248, 0x1120n, true);
+  view.setBigInt64(256, 0n, true);
+  view.setBigUint64(264, 0n, true);
+  view.setBigUint64(152, 96n, true);
+  view.setBigUint64(160, 96n, true);
+  assert.throws(() => parseElfDynamic(bytes, parseElf64(bytes)), /must appear together/);
+});
+
+test("requires an explicit static TLS resolver for TPREL relocations", () => {
+  const host = { writeGuest() {}, readGuest() {} };
+  assert.throws(() => applyAarch64Relocations(host, {}, {
+    symbols: [{ index: 1, name: "tls", sectionIndex: 1, binding: 1, value: 0x30n }],
+    relocations: [{ offset: 0n, symbolIndex: 1, type: R.TLS_TPREL64, addend: 0n }]
+  }), /static TLS offset resolver/);
+});
+
 test("fails closed for unsupported TLSDESC and unknown relocations", () => {
   const host = { writeGuest() {}, readGuest() {} };
   for (const type of [R.TLSDESC, 9999]) {
