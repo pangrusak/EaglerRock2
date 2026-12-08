@@ -23,7 +23,7 @@ function dynamicElf() {
   view.setBigUint64(152, 80n, true); view.setBigUint64(160, 80n, true);
   view.setBigUint64(168, 8n, true);
   const entries = [
-    [5n, 0x1140n], [10n, 24n], [1n, 1n], [14n, 11n], [0n, 0n]
+    [5n, 0x1140n], [10n, 24n], [1n, 1n], [14n, 9n], [0n, 0n]
   ];
   for (let i = 0; i < entries.length; i++) {
     view.setBigInt64(176 + i * 16, entries[i][0], true);
