@@ -1,5 +1,5 @@
 {
-  "name": "cronus-network-relay",
+  "name": "eaglerrock-network-relay",
   "private": true,
   "type": "module",
   "scripts": {"test": "node --test", "start": "node src/server.js"},

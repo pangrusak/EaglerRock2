@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Cronus server: COOP/COEP headers plus HTTP byte-range support."""
+"""Local EaglerRock server: COOP/COEP headers plus HTTP byte-range support."""
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import unquote, urlsplit
 from pathlib import Path
@@ -90,6 +90,6 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
 
 if __name__ == "__main__":
-    print("Cronus Offline: http://localhost:8000/")
+    print("EaglerRock Offline: http://localhost:8000/")
     print("Keep this window open. Press Ctrl+C to stop.")
     ThreadingHTTPServer(("127.0.0.1", 8000), Handler).serve_forever()

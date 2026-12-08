@@ -1,7 +1,7 @@
 /* EaglerRock offline shell service worker.
  *
  * This worker owns only the launcher shell (index.html, manifest, icons). The
- * game packages stay in the loader's existing "cronus-package" Cache Storage
+ * game packages stay in the loader's existing "eaglerrock-package" Cache Storage
  * entries so the 222 MB of package data is never copied a second time.
  *
  * A shell version is only used after its bytes match the sizes and SHA-256
@@ -13,7 +13,7 @@
 
 const SCOPE = self.registration.scope;
 const CACHE_PREFIX = "eaglerock-app-";
-const PACKAGE_CACHE = "cronus-package";
+const PACKAGE_CACHE = "eaglerrock-package";
 
 const INDEX_URL = new URL("./index.html", SCOPE).href;
 const INDEX_BYTES = 1883073;

@@ -7,9 +7,10 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "test:elf": "node --test test/elf.test.mjs",
-    "test:relay": "npm --prefix harness/cronus/relay test",
+    "test:relay": "npm --prefix harness/eaglerrock/relay test",
     "build:pak": "node scripts/build-pak.mjs",
-    "serve:web": "node scripts/serve-web.mjs"
+    "serve:web": "node scripts/serve-web.mjs",
+    "serve:harness": "python harness/eaglerrock/server.py"
   },
   "engines": {
     "node": ">=22"
