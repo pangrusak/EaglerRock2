@@ -1,0 +1,14 @@
+{
+  "name": "eaglerrock2",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A clean AArch64 Android runtime foundation targeting WebAssembly.",
+  "scripts": {
+    "test": "node --test",
+    "test:elf": "node --test test/elf.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
