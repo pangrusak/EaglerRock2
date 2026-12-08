@@ -44,6 +44,7 @@ export async function encodePak(inputEntries) {
   }
   const entries = inputEntries.map(entry => ({
     path: validatePath(entry?.path),
+    contentType: entry?.contentType ?? "application/octet-stream",
     bytes: asBytes(entry?.bytes)
   })).sort((a, b) => compareText(a.path, b.path));
 
@@ -52,12 +53,17 @@ export async function encodePak(inputEntries) {
   const seen = new Set();
   for (const entry of entries) {
     if (seen.has(entry.path)) throw new TypeError("Duplicate artifact path: " + entry.path);
+    if (typeof entry.contentType !== "string"
+        || !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(entry.contentType)) {
+      throw new TypeError("Invalid artifact content type: " + entry.path);
+    }
     seen.add(entry.path);
     if (!Number.isSafeInteger(offset + entry.bytes.byteLength)) {
       throw new RangeError("Artifact payload exceeds safe integer limits");
     }
     manifestEntries.push({
       path: entry.path,
+      contentType: entry.contentType,
       offset,
       size: entry.bytes.byteLength,
       sha256: await sha256(entry.bytes)
@@ -126,6 +132,8 @@ export async function parsePak(input, { verifyEntries = true } = {}) {
     if (!Number.isSafeInteger(entry.offset) || !Number.isSafeInteger(entry.size)
         || entry.offset !== expectedOffset || entry.size < 0
         || entry.offset + entry.size > payloadLength
+        || typeof entry.contentType !== "string"
+        || !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(entry.contentType)
         || typeof entry.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
       throw new RangeError("Invalid .pak entry bounds or digest: " + entry.path);
     }

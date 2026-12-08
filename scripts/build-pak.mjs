@@ -53,7 +53,11 @@ export async function buildPakFromDirectory(inputDirectory, outputFile) {
   for (const file of files) {
     const bytes = await readFile(file.absolute);
     if (bytes.byteLength !== file.size) throw new Error("Input changed while packaging: " + file.path);
-    entries.push({ path: file.path, bytes: new Uint8Array(bytes) });
+    entries.push({
+      path: file.path,
+      contentType: MIME_TYPES.get(path.extname(file.path).toLowerCase()) ?? "application/octet-stream",
+      bytes: new Uint8Array(bytes)
+    });
   }
   const pak = await encodePak(entries);
   await mkdir(path.dirname(destination), { recursive: true });
