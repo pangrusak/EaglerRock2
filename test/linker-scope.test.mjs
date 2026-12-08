@@ -55,6 +55,12 @@ test("accepts dependency cycles without duplicate initialization order entries",
   assert.deepEqual(scope.order, ["a.so", "b.so"]);
 });
 
+test("refuses incomplete dynamic symbol tables", () => {
+  assert.throws(() => createElfLinkScope([
+    { name: "root.so", needed: [], symbols: [], symbolTableComplete: false }
+  ], "root.so"), /symbol table is incomplete/);
+});
+
 test("fails for missing dependencies and duplicate SONAMEs", () => {
   assert.throws(() => createElfLinkScope([
     { name: "root.so", needed: ["missing.so"], symbols: [] }
