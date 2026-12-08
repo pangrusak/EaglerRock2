@@ -51,7 +51,7 @@ function dynamicElfWithGnuHash() {
   view.setBigUint64(160, 128n, true);
   view.setBigUint64(152, 128n, true);
   view.setBigUint64(200, 32n, true); // DT_STRSZ
-  bytes.set(new TextEncoder().encode("exported\\0"), 340);
+  bytes.set(new TextEncoder().encode("exported\0"), 340);
   // GNU hash: one bucket, first hashed symbol index 1, one bloom word.
   view.setUint32(400, 1, true);
   view.setUint32(404, 1, true);
