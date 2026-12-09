@@ -39,14 +39,14 @@ test("registers and executes pthread mutex and rwlock imports using guest shared
   assert.equal((await call("pthread_rwlock_trywrlock",[0n])).x0,16n);
   assert.equal((await call("pthread_rwlock_unlock",[0n])).x0,0n);
   const attributeAddress=base+32n;
-  assert.equal((await call("pthread_mutexattr_init",[attributeAddress])).x0,0n);
-  assert.equal((await call("pthread_mutexattr_settype",[1n])).x0,0n);
+  assert.equal((await runtime.invokeGuest(0x7000003024n,{args:[attributeAddress]})).x0,0n);
+  assert.equal((await runtime.invokeGuest(0x7000003028n,{args:[attributeAddress,1n]})).x0,0n);
   assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[base+16n,attributeAddress]})).x0,0n);
   assert.equal((await runtime.invokeGuest(0x7000003004n,{args:[base+16n]})).x0,0n);
   assert.equal((await runtime.invokeGuest(0x7000003004n,{args:[base+16n]})).x0,0n);
   assert.equal((await runtime.invokeGuest(0x700000300cn,{args:[base+16n]})).x0,0n);
   assert.equal((await runtime.invokeGuest(0x700000300cn,{args:[base+16n]})).x0,0n);
-  assert.equal((await call("pthread_mutexattr_destroy",[attributeAddress])).x0,0n);
+  assert.equal((await runtime.invokeGuest(0x700000302cn,{args:[attributeAddress]})).x0,0n);
   runtime.close();
 });
 
