@@ -187,7 +187,6 @@ export function registerBionicPthreadImports(runtime, importStubs) {
       const pointer = guest.getX(0);
       if (!pointer) return setReturn(guest, EINVAL);
       attributes.set(pointer, { type: 0 });
-      guest.pthreadMutexAttributes = attributes;
       setReturn(guest, 0);
     },
     pthread_mutexattr_destroy(guest) {
