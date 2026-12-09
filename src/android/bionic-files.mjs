@@ -124,13 +124,28 @@ export function createBionicFileSystem({
 
   async function load(path) {
     if (deleted.has(path)) return null;
-    if (overlay.has(path)) return overlay.get(path);
+    if (overlay.has(path)) {
+      const bytes = overlay.get(path);
+      knownFiles.add(path);
+      fileSizes.set(path, bytes.byteLength);
+      return bytes;
+    }
     if (storage?.readFile) {
       const stored = await storage.readFile(path);
-      if (stored instanceof Uint8Array) return stored;
+      if (stored instanceof Uint8Array) {
+        knownFiles.add(path);
+        fileSizes.set(path, stored.byteLength);
+        const info = await storage.stat?.(path);
+        if (info?.modifiedAt) modifiedTimes.set(path, info.modifiedAt);
+        return stored;
+      }
     }
     try {
-      const packaged = await readPackageFile(path.replace(/^\//, ""));
+      const packaged = await readPackageFile(path.replace(/^\\//, ""));
+      if (packaged instanceof Uint8Array) {
+        knownFiles.add(path);
+        fileSizes.set(path, packaged.byteLength);
+      }
       return packaged instanceof Uint8Array ? packaged : null;
     } catch {
       return null;
