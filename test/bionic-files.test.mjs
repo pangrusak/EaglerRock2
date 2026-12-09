@@ -66,3 +66,22 @@ test("AT_FDCWD operations honor the virtual cwd and reject unsupported directory
   await assert.rejects(fs.openAt(3,"bad",64|2),error=>error.errno===20);
   await assert.rejects(fs.mkdirAt(3,"bad"),error=>error.errno===20);
 });
+
+test("indexes package assets for Java File metadata without eagerly loading asset bytes",async()=>{
+  const files=new Map([["assets/models/bedrock/terrain.bin",new Uint8Array([1,2,3,4,5])]]);
+  let reads=0;
+  const fs=createBionicFileSystem({readPackageFile:async path=>{
+    reads++;
+    return files.get(path)??null;
+  }});
+  assert.equal(await fs.primePackageAssets(["assets/models/bedrock/terrain.bin"]),1);
+  assert.equal(fs.statInfo("/assets").kind,"directory");
+  assert.equal(fs.statInfo("/assets/models").kind,"directory");
+  assert.equal(fs.statInfo("/assets/models/bedrock").kind,"directory");
+  assert.equal(fs.statInfo("/assets/models/bedrock/terrain.bin").kind,"file");
+  assert.equal(fs.statInfo("/assets/models/bedrock/terrain.bin").size,null);
+  assert.equal(reads,0,"indexing must not eagerly read large packaged assets");
+  const stat=await fs.statInfoAsync("/assets/models/bedrock/terrain.bin",{includeSize:true});
+  assert.equal(stat.size,5);
+  assert.equal(reads,1);
+});
