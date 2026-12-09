@@ -35,8 +35,8 @@ export async function createOpfsFileStore({ rootName = "eaglerrock-private" } = 
   }
 
   async function readFile(path) {
-    const { directory, name } = await parent(path, false);
     try {
+      const { directory, name } = await parent(path, false);
       const handle = await directory.getFileHandle(name);
       const file = await handle.getFile();
       return new Uint8Array(await file.arrayBuffer());
@@ -62,8 +62,8 @@ export async function createOpfsFileStore({ rootName = "eaglerrock-private" } = 
   }
 
   async function deleteFile(path) {
-    const { directory, name } = await parent(path, false);
     try {
+      const { directory, name } = await parent(path, false);
       await directory.removeEntry(name);
       return true;
     } catch (error) {
@@ -79,9 +79,14 @@ export async function createOpfsFileStore({ rootName = "eaglerrock-private" } = 
   }
 
   async function removeDirectory(path) {
-    const { directory, name } = await parent(path, false);
-    await directory.removeEntry(name, { recursive: false });
-    return true;
+    try {
+      const { directory, name } = await parent(path, false);
+      await directory.removeEntry(name, { recursive: false });
+      return true;
+    } catch (error) {
+      if (error?.name === "NotFoundError") return false;
+      throw error;
+    }
   }
 
   async function listDirectory(path = "/") {
