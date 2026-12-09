@@ -1,0 +1,356 @@
+const EACCES = 13, EBADF = 9, EEXIST = 17, EINVAL = 22, EISDIR = 21;
+const ENOENT = 2, ENOTDIR = 20, ENOTEMPTY = 39, EMFILE = 24, EFAULT = 14;
+const ESPIPE = 29;
+const O_ACCMODE = 3, O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2;
+const O_CREAT = 64, O_EXCL = 128, O_TRUNC = 512, O_APPEND = 1024;
+const O_DIRECTORY = 65536;
+const MAX_PATH_BYTES = 4096, MAX_IO_BYTES = 64 * 1024 * 1024, MAX_FILE_BYTES = 256 * 1024 * 1024;
+const STAT_BYTES = 128;
+
+export function normalizeGuestPath(value, cwd = "/") {
+  if (typeof value !== "string" || value.length === 0 || value.includes("\0") || value.length > MAX_PATH_BYTES) {
+    throw new TypeError("Invalid guest path");
+  }
+  const absolute = value.startsWith("/") ? value : cwd.replace(/\/$/, "") + "/" + value;
+  const parts = [];
+  for (const part of absolute.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) throw new RangeError("Guest path escapes the virtual filesystem root");
+      parts.pop();
+    } else parts.push(part);
+  }
+  return "/" + parts.join("/");
+}
+
+function errno(guest, value) {
+  const tp = guest.getTpidrEl0?.() ?? 0n;
+  if (tp !== 0n) {
+    const bytes = new Uint8Array(4);
+    new DataView(bytes.buffer).setInt32(0, value, true);
+    guest.writeGuest(tp + 0x100n, bytes);
+  }
+  guest.setX(0, 0xffffffffffffffffn);
+}
+
+function cString(guest, address) {
+  if (address === 0n) throw new TypeError("Null pathname pointer");
+  const bytes = [];
+  for (let i = 0; i < MAX_PATH_BYTES; i++) {
+    const value = guest.readGuest(address + BigInt(i), 1)[0];
+    if (value === 0) return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes));
+    bytes.push(value);
+  }
+  throw new RangeError("Guest pathname exceeds the path limit");
+}
+
+function asCount(value) {
+  const count = BigInt.asUintN(64, BigInt(value));
+  if (count > BigInt(MAX_IO_BYTES)) throw new RangeError("File I/O request exceeds the configured limit");
+  return Number(count);
+}
+
+function asOffset(value) {
+  return BigInt.asIntN(64, BigInt(value));
+}
+
+function writeI64(guest, address, value) {
+  const bytes = new Uint8Array(8);
+  new DataView(bytes.buffer).setBigInt64(0, BigInt.asIntN(64, BigInt(value)), true);
+  guest.writeGuest(address, bytes);
+}
+
+function writeU32(guest, address, value) {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
+  guest.writeGuest(address, bytes);
+}
+
+function writeStat(guest, address, file, directory = false) {
+  if (address === 0n) throw new TypeError("Null stat output pointer");
+  const bytes = new Uint8Array(STAT_BYTES), view = new DataView(bytes.buffer);
+  view.setBigUint64(0, 1n, true);
+  view.setBigUint64(8, 1n, true);
+  view.setUint32(16, directory ? 0x41ed : 0x81a4, true);
+  view.setUint32(20, 1, true);
+  view.setUint32(24, 10000, true);
+  view.setUint32(28, 10000, true);
+  view.setBigUint64(32, 0n, true);
+  view.setBigUint64(40, 0n, true);
+  view.setBigInt64(48, BigInt(directory ? 0 : file.bytes.byteLength), true);
+  view.setUint32(56, 4096, true);
+  view.setUint32(60, 0, true);
+  view.setBigInt64(64, BigInt(Math.ceil((directory ? 0 : file.bytes.byteLength) / 512)), true);
+  guest.writeGuest(address, bytes);
+}
+
+function parentPath(path) {
+  const index = path.lastIndexOf("/");
+  return index <= 0 ? "/" : path.slice(0, index);
+}
+
+/**
+ * A bounded POSIX file-descriptor layer. Package files are read-only by default;
+ * guest writes become an overlay and are flushed through an optional persistent
+ * storage adapter (OPFS in secure browsers).
+ */
+export function createBionicFileSystem({
+  readPackageFile,
+  storage = null,
+  log = () => {},
+  maximumOpenFiles = 256
+} = {}) {
+  if (typeof readPackageFile !== "function") throw new TypeError("readPackageFile(path) is required");
+  if (!Number.isSafeInteger(maximumOpenFiles) || maximumOpenFiles < 8 || maximumOpenFiles > 4096) {
+    throw new RangeError("maximumOpenFiles must be between 8 and 4096");
+  }
+  const descriptors = new Map();
+  const overlay = new Map();
+  const deleted = new Set();
+  const directories = new Set(["/"]);
+  const standard = new Map([
+    [0, { kind: "stdin", offset: 0n }],
+    [1, { kind: "stdout", offset: 0n }],
+    [2, { kind: "stderr", offset: 0n }]
+  ]);
+  let nextFd = 3;
+  let cwd = "/";
+  let mask = 0o022;
+
+  async function load(path) {
+    if (deleted.has(path)) return null;
+    if (overlay.has(path)) return overlay.get(path);
+    if (storage?.readFile) {
+      const stored = await storage.readFile(path);
+      if (stored instanceof Uint8Array) return stored;
+    }
+    try {
+      const packaged = await readPackageFile(path.replace(/^\//, ""));
+      return packaged instanceof Uint8Array ? packaged : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function flush(file) {
+    if (!file.dirty) return;
+    overlay.set(file.path, file.bytes);
+    deleted.delete(file.path);
+    if (storage?.writeFile) await storage.writeFile(file.path, file.bytes);
+    file.dirty = false;
+  }
+
+  function getFile(fd) {
+    const number = Number(BigInt.asIntN(32, BigInt(fd)));
+    const file = descriptors.get(number);
+    if (!file) throw Object.assign(new Error("Invalid file descriptor"), { errno: EBADF });
+    return file;
+  }
+
+  async function open(pathValue, flags, mode = 0o644, base = cwd) {
+    const path = normalizeGuestPath(pathValue, base);
+    const flag = Number(BigInt.asIntN(32, BigInt(flags)));
+    const access = flag & O_ACCMODE;
+    if (![O_RDONLY, O_WRONLY, O_RDWR].includes(access)) throw Object.assign(new Error("Invalid open access mode"), { errno: EINVAL });
+    const exists = await load(path);
+    const create = (flag & O_CREAT) !== 0;
+    if (exists !== null && create && (flag & O_EXCL)) throw Object.assign(new Error("File already exists"), { errno: EEXIST });
+    if (exists === null && !create) throw Object.assign(new Error("File not found"), { errno: ENOENT });
+    if (exists === null && path === "/") throw Object.assign(new Error("Path is a directory"), { errno: EISDIR });
+    let bytes = exists ?? new Uint8Array();
+    const writable = access === O_WRONLY || access === O_RDWR;
+    const readable = access === O_RDONLY || access === O_RDWR;
+    if ((flag & O_TRUNC) && !writable) throw Object.assign(new Error("Read-only descriptor cannot truncate"), { errno: EACCES });
+    if (flag & O_TRUNC) bytes = new Uint8Array();
+    const file = { kind: "file", path, bytes, offset: flag & O_APPEND ? BigInt(bytes.length) : 0n,
+      readable, writable, append: (flag & O_APPEND) !== 0, dirty: exists === null || (flag & O_TRUNC) !== 0,
+      mode: Number(mode) & 0o777 };
+    let fd = nextFd;
+    while (descriptors.has(fd) || standard.has(fd)) fd++;
+    if (fd >= 3 + maximumOpenFiles) throw Object.assign(new Error("Open file descriptor limit reached"), { errno: EMFILE });
+    nextFd = fd + 1;
+    descriptors.set(fd, file);
+    directories.add(parentPath(path));
+    return fd;
+  }
+
+  async function read(fd, guest, buffer, count, offset = null) {
+    const number = Number(BigInt.asIntN(32, BigInt(fd)));
+    if (number === 0) return 0;
+    if (number === 1 || number === 2) throw Object.assign(new Error("Cannot read from output descriptor"), { errno: EBADF });
+    const file = getFile(number);
+    if (file.kind === "null") return 0;
+    if (file.kind === "zero") {
+      const length = asCount(count);
+      if (length) guest.writeGuest(buffer, new Uint8Array(length));
+      return length;
+    }
+    if (!file.readable) throw Object.assign(new Error("Descriptor is not readable"), { errno: EBADF });
+    const length = asCount(count);
+    const at = offset === null ? file.offset : asOffset(offset);
+    if (at < 0n) throw Object.assign(new Error("Negative read offset"), { errno: EINVAL });
+    const start = Number(at);
+    const end = Math.min(file.bytes.length, start + length);
+    const result = start >= file.bytes.length ? new Uint8Array() : file.bytes.slice(start, end);
+    if (result.length) guest.writeGuest(buffer, result);
+    if (offset === null) file.offset += BigInt(result.length);
+    return result.length;
+  }
+
+  async function write(fd, guest, buffer, count, offset = null) {
+    const number = Number(BigInt.asIntN(32, BigInt(fd)));
+    const length = asCount(count);
+    if (number === 1 || number === 2) {
+      const bytes = length ? guest.readGuest(buffer, length) : new Uint8Array();
+      log(number, new TextDecoder().decode(bytes));
+      return length;
+    }
+    if (number === 0) throw Object.assign(new Error("Cannot write to input descriptor"), { errno: EBADF });
+    const file = getFile(number);
+    if (file.kind === "null" || file.kind === "zero") return length;
+    if (!file.writable) throw Object.assign(new Error("Descriptor is not writable"), { errno: EBADF });
+    const at = offset === null ? (file.append ? BigInt(file.bytes.length) : file.offset) : asOffset(offset);
+    if (at < 0n || at > BigInt(MAX_FILE_BYTES) || at + BigInt(length) > BigInt(MAX_FILE_BYTES)) {
+      throw Object.assign(new Error("Invalid or oversized file write"), { errno: EINVAL });
+    }
+    const start = Number(at), end = start + length;
+    const next = new Uint8Array(Math.max(file.bytes.length, end));
+    next.set(file.bytes);
+    if (length) next.set(guest.readGuest(buffer, length), start);
+    file.bytes = next;
+    file.dirty = true;
+    if (offset === null) file.offset = BigInt(end);
+    return length;
+  }
+
+  function seek(fd, offset, whence) {
+    const file = getFile(fd);
+    if (file.kind !== "file") throw Object.assign(new Error("Descriptor does not support seeking"), { errno: ESPIPE });
+    const value = asOffset(offset);
+    const origin = Number(BigInt.asIntN(32, BigInt(whence)));
+    const base = origin === 0 ? 0n : origin === 1 ? file.offset : origin === 2 ? BigInt(file.bytes.length) : null;
+    if (base === null || base + value < 0n || base + value > BigInt(MAX_FILE_BYTES)) {
+      throw Object.assign(new Error("Invalid seek"), { errno: EINVAL });
+    }
+    file.offset = base + value;
+    return file.offset;
+  }
+
+  async function close(fd) {
+    const number = Number(BigInt.asIntN(32, BigInt(fd)));
+    if (standard.has(number)) return true;
+    const file = getFile(number);
+    await flush(file);
+    descriptors.delete(number);
+    return true;
+  }
+
+  async function stat(pathValue, guest, output) {
+    const path = normalizeGuestPath(pathValue, cwd);
+    const bytes = await load(path);
+    if (bytes === null) throw Object.assign(new Error("File not found"), { errno: ENOENT });
+    writeStat(guest, output, { bytes });
+    return 0;
+  }
+
+  async function unlink(pathValue) {
+    const path = normalizeGuestPath(pathValue, cwd);
+    if (await load(path) === null) throw Object.assign(new Error("File not found"), { errno: ENOENT });
+    overlay.delete(path);
+    deleted.add(path);
+    if (storage?.deleteFile) await storage.deleteFile(path);
+    return 0;
+  }
+
+  async function rename(oldValue, newValue) {
+    const oldPath = normalizeGuestPath(oldValue, cwd), newPath = normalizeGuestPath(newValue, cwd);
+    const bytes = await load(oldPath);
+    if (bytes === null) throw Object.assign(new Error("Source file not found"), { errno: ENOENT });
+    overlay.set(newPath, bytes);
+    deleted.delete(newPath);
+    if (storage?.writeFile) await storage.writeFile(newPath, bytes);
+    overlay.delete(oldPath);
+    deleted.add(oldPath);
+    if (storage?.deleteFile) await storage.deleteFile(oldPath);
+    return 0;
+  }
+
+  async function mkdir(pathValue) {
+    const path = normalizeGuestPath(pathValue, cwd);
+    if (directories.has(path)) throw Object.assign(new Error("Directory exists"), { errno: EEXIST });
+    if (storage?.mkdir) await storage.mkdir(path);
+    directories.add(path);
+    return 0;
+  }
+
+  async function fsync(fd) {
+    const file = getFile(fd);
+    await flush(file);
+    return 0;
+  }
+
+  async function truncate(fd, sizeValue) {
+    const file = getFile(fd);
+    if (!file.writable) throw Object.assign(new Error("Descriptor is not writable"), { errno: EBADF });
+    const size = asCount(sizeValue);
+    const next = new Uint8Array(size);
+    next.set(file.bytes.subarray(0, size));
+    file.bytes = next;
+    file.dirty = true;
+    if (file.offset > BigInt(size)) file.offset = BigInt(size);
+    return 0;
+  }
+
+  function closeAll() {
+    if (descriptors.size) throw new Error("Cannot close Bionic filesystem with open descriptors");
+    return true;
+  }
+
+  return Object.freeze({
+    open, read, write, seek, close, stat, unlink, rename, mkdir, fsync, truncate,
+    stats: () => Object.freeze({ openFiles: descriptors.size, overlayFiles: overlay.size, deletedFiles: deleted.size }),
+    closeAll
+  });
+}
+
+/** Register POSIX-style Android libc file operations against the guest VFS. */
+export function registerBionicFileImports(runtime, fileSystem, importStubs) {
+  if (runtime == null || typeof runtime.registerImport !== "function" || fileSystem == null) {
+    throw new TypeError("A guest runtime and Bionic filesystem are required");
+  }
+  if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
+  const handlers = {
+    async open(guest) { try { guest.setX(0, BigInt(await fileSystem.open(cString(guest, guest.getX(0)), guest.getX(1), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? (e instanceof TypeError ? EFAULT : EINVAL)); } },
+    async open64(guest) { return handlers.open(guest); },
+    async __open_2(guest) { return handlers.open(guest); },
+    async creat(guest) { try { guest.setX(0, BigInt(await fileSystem.open(cString(guest, guest.getX(0)), O_CREAT | O_WRONLY | O_TRUNC, guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async close(guest) { try { guest.setX(0, await fileSystem.close(guest.getX(0)) ? 0n : 0n); } catch (e) { errno(guest, e.errno ?? EBADF); } },
+    async read(guest) { try { guest.setX(0, BigInt(await fileSystem.read(guest.getX(0), guest, guest.getX(1), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? (e instanceof RangeError ? EFAULT : EINVAL)); } },
+    async write(guest) { try { guest.setX(0, BigInt(await fileSystem.write(guest.getX(0), guest, guest.getX(1), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? (e instanceof RangeError ? EFAULT : EINVAL)); } },
+    async pread64(guest) { try { guest.setX(0, BigInt(await fileSystem.read(guest.getX(0), guest, guest.getX(1), guest.getX(2), guest.getX(3)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async pwrite64(guest) { try { guest.setX(0, BigInt(await fileSystem.write(guest.getX(0), guest, guest.getX(1), guest.getX(2), guest.getX(3)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    lseek(guest) { try { guest.setX(0, BigInt.asUintN(64, fileSystem.seek(guest.getX(0), guest.getX(1), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    lseek64(guest) { return handlers.lseek(guest); },
+    async fstat(guest) { try { guest.setX(0, BigInt(await fileSystem.statFd(guest.getX(0), guest, guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async stat(guest) { try { guest.setX(0, BigInt(await fileSystem.stat(cString(guest, guest.getX(0)), guest, guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async unlink(guest) { try { guest.setX(0, BigInt(await fileSystem.unlink(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
+    async rename(guest) { try { guest.setX(0, BigInt(await fileSystem.rename(cString(guest, guest.getX(0)), cString(guest, guest.getX(1))))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async mkdir(guest) { try { guest.setX(0, BigInt(await fileSystem.mkdir(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async fsync(guest) { try { guest.setX(0, BigInt(await fileSystem.fsync(guest.getX(0)))); } catch (e) { errno(guest, e.errno ?? EBADF); } },
+    async fdatasync(guest) { return handlers.fsync(guest); },
+    async ftruncate(guest) { try { guest.setX(0, BigInt(await fileSystem.truncate(guest.getX(0), guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async ftruncate64(guest) { return handlers.ftruncate(guest); }
+  };
+  const registered = [], unhandled = [], seen = new Set();
+  for (const stub of importStubs) {
+    if (!stub || typeof stub.name !== "string" || stub.address === undefined) throw new TypeError("Malformed Bionic file import stub");
+    const address = BigInt(stub.address), key = address.toString(16) + ":" + stub.name;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const handler = handlers[stub.name];
+    if (!handler) { unhandled.push({ name: stub.name, address: "0x" + address.toString(16) }); continue; }
+    runtime.registerImport(address, handler, stub.name);
+    registered.push({ name: stub.name, address: "0x" + address.toString(16) });
+  }
+  return Object.freeze({ registered: Object.freeze(registered), unhandled: Object.freeze(unhandled) });
+}
