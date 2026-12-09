@@ -23,19 +23,20 @@ function makeLibrary({ soname, needed = null, definedTarget = false, relocation 
   view.setBigUint64(96, 1024n, true); view.setBigUint64(104, 1024n, true);
   view.setBigUint64(112, 0x1000n, true);
 
-  const strings = new TextEncoder().encode(["", "target", soname, needed ?? ""].join("\0") + "\0");
+  const stringData = ["", "target", soname, needed ?? ""].join("\0") + "\0";
+  const strings = new TextEncoder().encode(stringData);
   const stringOffset = 480, hashOffset = 544, symbolOffset = 576;
   const relaOffset = 624, initArrayOffset = 672, finiArrayOffset = 688;
   bytes.set(strings, stringOffset);
   const tags = [
     [5n, 0x1000n + BigInt(stringOffset)],
     [10n, BigInt(strings.length)],
-    [14n, BigInt(strings.indexOf(soname))],
+    [14n, BigInt(stringData.indexOf(soname))],
     [4n, 0x1000n + BigInt(hashOffset)],
     [6n, 0x1000n + BigInt(symbolOffset)],
     [11n, 24n]
   ];
-  if (needed !== null) tags.push([1n, BigInt(strings.indexOf(needed))]);
+  if (needed !== null) tags.push([1n, BigInt(stringData.indexOf(needed))]);
   if (relocation) {
     tags.push([7n, 0x1000n + BigInt(relaOffset)], [8n, 24n], [9n, 24n]);
   }
