@@ -37,7 +37,7 @@ test("creates shared guest memory and rejects an entrypoint without translated c
     loadBytes: async () => emptyRunModule()
   });
   assert.ok(runtime.memory.buffer instanceof SharedArrayBuffer);
-  assert.equal(runtime.stateGuestAddress >= 0xffff000000000000n, true);
+  assert.equal(runtime.stateGuestAddress, 0x7000000000n);
   await assert.rejects(runtime.invokeGuest(0x7000002000n), /No translated WASM function covers guest PC/);
   assert.equal(runtime.stats().invocations, 0);
   assert.equal(runtime.close(), true);
@@ -48,6 +48,7 @@ test("dispatches one translated guest function with its AArch64 argument state",
   const runtime = createGuestExecutionRuntime({
     initialMemoryPages: 16,
     maximumMemoryPages: 16,
+    guestMemoryBase: 0x7000000000n,
     dispatchManifest: manifest,
     loadBytes: async () => emptyRunModule()
   });
