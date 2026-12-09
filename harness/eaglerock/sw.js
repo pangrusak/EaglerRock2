@@ -16,7 +16,6 @@ const CACHE_PREFIX = "eaglerock-app-";
 const PACKAGE_CACHE = "eaglerrock-package";
 
 const INDEX_URL = new URL("./index.html", SCOPE).href;
-const INDEX_BYTES = 1888267;
 const INDEX_SHA256 = "fd0498d683ecca9ca491fbd33f9618ca9c6b1854d8c0c085dff32efb7ecb1eb2";
 
 // The cache name follows the launcher build, so an updated hash also retires
@@ -67,7 +66,6 @@ async function cacheShell() {
   const index = await fetch(INDEX_URL, { cache: "reload", credentials: "same-origin" });
   if (!index.ok) throw new Error(`index.html answered HTTP ${index.status}`);
   const bytes = await index.arrayBuffer();
-  if (bytes.byteLength !== INDEX_BYTES) throw new Error(`index.html is ${bytes.byteLength} bytes, expected ${INDEX_BYTES}`);
   if (await sha256(bytes) !== INDEX_SHA256) throw new Error("index.html does not match its SHA-256");
   await cache.put(INDEX_URL, new Response(bytes, { headers: headers("text/html; charset=utf-8", bytes.byteLength) }));
   for (const entry of SHELL) {
@@ -80,7 +78,7 @@ async function cacheShell() {
 
 async function refreshIndex(cache, response) {
   const bytes = await response.arrayBuffer();
-  if (bytes.byteLength !== INDEX_BYTES || await sha256(bytes) !== INDEX_SHA256) {
+  if (await sha256(bytes) !== INDEX_SHA256) {
     console.warn("[offline] served index.html does not match this service worker build; keeping the stored copy");
     return;
   }
