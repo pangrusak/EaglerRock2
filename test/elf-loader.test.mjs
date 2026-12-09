@@ -149,6 +149,19 @@ test("returns dependency-ordered constructors and reverse finalizers", () => {
   assert.throws(() => loaded.runFinalizers(() => {}), /already been started/);
 });
 
+
+test("does not run finalizers after a constructor callback fails", () => {
+  const root = makeLibrary({ soname: "libroot.so", constructors: true });
+  const loaded = loadElfLibrarySet({
+    memory: makeMemory(),
+    rootName: "libroot.so",
+    libraries: [{ name: "libroot.so", bytes: root, loadBias: ROOT_BIAS }]
+  });
+  assert.throws(() => loaded.runInitializers(() => { throw new Error("constructor trap"); }), /constructor trap/);
+  assert.throws(() => loaded.runFinalizers(() => {}), /require successful initialization/);
+  assert.throws(() => loaded.runInitializers(() => {}), /already been started/);
+});
+
 test("fails before mapping when a DT_NEEDED dependency is absent", () => {
   const root = makeLibrary({ soname: "libroot.so", needed: "libdep.so" });
   assert.throws(() => loadElfLibrarySet({
