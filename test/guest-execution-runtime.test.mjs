@@ -32,6 +32,7 @@ test("creates shared guest memory and rejects an entrypoint without translated c
   const runtime = createGuestExecutionRuntime({
     initialMemoryPages: 2,
     maximumMemoryPages: 16,
+    guestMemoryBase: 0x7000000000n,
     dispatchManifest: manifest,
     loadBytes: async () => emptyRunModule()
   });
