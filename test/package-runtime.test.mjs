@@ -87,7 +87,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.equal(loaded.tls.threadPointer & 0xffffn, 0n);
   assert.deepEqual(loaded.bionicTlsImports.registered, ["__tls_get_addr"]);
   assert.equal(loaded.bionicMemoryImports.delegated[0].name, "__tls_get_addr");
-  const tlsIndexAddress = 0x6ffff002000n;
+  const tlsIndexAddress = 0x6ffff00000n + 0x2000n;
   loaded.guestMemory.mapRegion({ guestAddress: tlsIndexAddress, size: 16, permissions: "rw", name: "tls-index" });
   const tlsIndex = new Uint8Array(16), tlsIndexView = new DataView(tlsIndex.buffer);
   tlsIndexView.setBigUint64(0, 1n, true);
