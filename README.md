@@ -6,11 +6,11 @@ A test-first AArch64 Android runtime targeting WebAssembly, with an offline brow
 
 Implemented:
 - Bounded ELF64 little-endian parsing with AArch64 and PT_LOAD validation.
-- Sparse 64-bit guest-address mapping into bounded, growable shared WebAssembly memory, including ELF PT_LOAD image staging and runtime allocations.
+- Sparse 64-bit guest-address mapping plus an optional contiguous guest virtual-memory window, backed by bounded, growable shared WebAssembly memory with ELF PT_LOAD staging and reserved runtime allocations.
 - Integrated ELF library-set loader that maps every reachable PT_LOAD image before linking, validates the DT_NEEDED closure, resolves cross-library symbols, applies supported relocations, and produces dependency-first constructor/reverse finalizer plans.
 - PT_DYNAMIC dependency/string metadata parsing, DT_HASH/DT_GNU_HASH symbol enumeration, ELF symbol visibility and weak/strong lookup, plus a tested AArch64 RELA relocation core (RELATIVE, ABS32/64, PREL64, GLOB_DAT, JUMP_SLOT, and initial TLS forms).
-- ELF DT_INIT/DT_INIT_ARRAY and DT_FINI/DT_FINI_ARRAY parsing, with explicit callback-based invocation hooks; guest constructors are not executed until the browser execution engine supplies a real guest-call implementation.
-- Static Bionic TLS foundation and import resolvers.
+- ELF DT_INIT/DT_INIT_ARRAY and DT_FINI/DT_FINI_ARRAY parsing, with sequential guest constructor/finalizer execution through the runtime dispatcher; the real APK constructor chain has not yet been validated.
+- Static Bionic TLS module layout and template copying, TPIDR_EL0 setup, and __tls_get_addr/TLSDESC resolver imports; per-thread lifecycle is still incomplete.
 - Lazy shared-memory WASM function dispatcher with bounded module caching, PC range lookup, and runtime ABI checks.
 - Browser guest-execution foundation with the translator's 824-byte AArch64 state block, a contiguous guest virtual-memory window, and explicit function-entry dispatch.
 - Multi-module guest call/return dispatch with a bounded dispatch budget and synchronous host-import trampolines.
@@ -24,7 +24,7 @@ Implemented:
 - Pinned source integration with the EaglerRock AArch64 translator.
 - APK build orchestration that translates supported functions, bundles them into 1,024-function address-dispatched WASM modules, packages the dispatcher source and runtime manifest, assembles relocated ELF images and APK assets, then writes harness-compatible PAK files.
 
-Not implemented: Android system-library/Bionic dependency providers, symbol version negotiation, full relocation coverage (including TLSDESC/IFUNC and Android packed relocations), static TLS block setup, per-segment memory protection, remaining Bionic providers such as allocation, pthread/TLS, file descriptors and JNI, asynchronous host-import continuations, Android APIs, graphics/audio integration, Bedrock game boot, and browser boot glue that connects the package loader, guest runtime, and platform lifecycle.
+Not implemented: Android system-library/Bionic dependency providers, symbol version negotiation, full relocation coverage (including TLSDESC/IFUNC and Android packed relocations), per-segment memory protection, remaining Bionic providers such as allocation, pthread/thread creation and per-thread TLS lifecycle, file descriptors and JNI, asynchronous host-import continuations, Android APIs, graphics/audio integration, Bedrock game boot, and browser boot glue that connects the package loader, guest runtime, and platform lifecycle.
 
 ## First-time setup
 
@@ -37,7 +37,7 @@ Requirements: Node.js 22+, JDK 21+, and Maven 3.9+.
 ## Build from an APK
 
 ```sh
-npm run build:android -- ./game-files/minecraft.apk lib/arm64-v8a/libminecraftpe.so 0x7000000000 0x10000 0x7010000000 0x10
+npm run build:android -- ./game-files/minecraft.apk lib/arm64-v8a/libminecraftpe.so 0x7000000000 0x10000 0x7020000000 0x10
 ```
 
 The command:
@@ -67,7 +67,7 @@ The writer uses the imported harness loader's raw group offsets, Brotli kind-1 e
 npm run serve:web
 ```
 
-The ERPAK001 development shell is separate from the imported harness PAK format. After a successful APK build, run `npm run serve:harness` from the repository root and open `http://localhost:8000/?proxy=`. The launcher defaults to EaglerRock artifact mode, loads the generated index, package metadata, and PAK files from `/artifacts/`, downloads and caches the PAK, then stops with the exact boot blockers recorded by the build instead of pretending the game started.
+The ERPAK001 development shell is separate from the imported harness PAK format. After a successful APK build, run `npm run serve:harness` from the repository root and open `http://localhost:8000/?proxy=`. The launcher defaults to EaglerRock artifact mode, loads the generated index, package metadata, and PAK files from `/artifacts/`, downloads and caches the PAK, then stops with the exact boot blockers recorded by the build instead of pretending the game started. The PAK-to-runtime loader is now packaged and tested, but the browser launcher does not yet call it.
 
 ## Tests
 
