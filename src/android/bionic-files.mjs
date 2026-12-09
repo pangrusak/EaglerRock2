@@ -107,6 +107,7 @@ export function createBionicFileSystem({
   const descriptors = new Map();
   const overlay = new Map();
   const deleted = new Set();
+  const knownFiles = new Set();
   const directories = new Set(["/"]);
   const standard = new Map([
     [0, { kind: "stdin", offset: 0n }],
@@ -152,6 +153,7 @@ export function createBionicFileSystem({
     const flag = Number(BigInt.asIntN(32, BigInt(flags)));
     const access = flag & O_ACCMODE;
     if (![O_RDONLY, O_WRONLY, O_RDWR].includes(access)) throw Object.assign(new Error("Invalid open access mode"), { errno: EINVAL });
+    if (directories.has(path)) throw Object.assign(new Error("Path is a directory"), { errno: EISDIR });
     const exists = await load(path);
     const create = (flag & O_CREAT) !== 0;
     if (exists !== null && create && (flag & O_EXCL)) throw Object.assign(new Error("File already exists"), { errno: EEXIST });
@@ -171,6 +173,7 @@ export function createBionicFileSystem({
     nextFd = fd + 1;
     descriptors.set(fd, file);
     directories.add(parentPath(path));
+    knownFiles.add(path);
     return fd;
   }
 
@@ -292,7 +295,7 @@ export function createBionicFileSystem({
     const path = normalizeGuestPath(pathValue, cwd);
     if (path === "/" || !directories.has(path)) throw Object.assign(new Error("Directory not found"), { errno: ENOENT });
     if ([...directories].some(item => item !== path && item.startsWith(path + "/"))
-        || [...overlay.keys()].some(item => item.startsWith(path + "/"))) {
+        || [...knownFiles].some(item => item.startsWith(path + "/"))) {
       throw Object.assign(new Error("Directory not empty"), { errno: ENOTEMPTY });
     }
     if (storage?.removeDirectory) await storage.removeDirectory(path);
@@ -311,12 +314,15 @@ export function createBionicFileSystem({
 
   async function rename(oldValue, newValue) {
     const oldPath = normalizeGuestPath(oldValue, cwd), newPath = normalizeGuestPath(newValue, cwd);
+    if (!directories.has(parentPath(newPath))) throw Object.assign(new Error("Destination parent does not exist"), { errno: ENOENT });
     const bytes = await load(oldPath);
     if (bytes === null) throw Object.assign(new Error("Source file not found"), { errno: ENOENT });
     overlay.set(newPath, bytes);
+    knownFiles.add(newPath);
     deleted.delete(newPath);
     if (storage?.writeFile) await storage.writeFile(newPath, bytes);
     overlay.delete(oldPath);
+    knownFiles.delete(oldPath);
     deleted.add(oldPath);
     if (storage?.deleteFile) await storage.deleteFile(oldPath);
     return 0;
@@ -325,6 +331,7 @@ export function createBionicFileSystem({
   async function mkdir(pathValue) {
     const path = normalizeGuestPath(pathValue, cwd);
     if (directories.has(path)) throw Object.assign(new Error("Directory exists"), { errno: EEXIST });
+    if (!directories.has(parentPath(path))) throw Object.assign(new Error("Parent directory does not exist"), { errno: ENOENT });
     if (storage?.mkdir) await storage.mkdir(path);
     directories.add(path);
     return 0;
@@ -382,7 +389,7 @@ export function registerBionicFileImports(runtime, fileSystem, importStubs) {
     async fstat64(guest) { return handlers.fstat(guest); },
     async stat64(guest) { return handlers.stat(guest); },
     async access(guest) { try { guest.setX(0, BigInt(await fileSystem.access(cString(guest, guest.getX(0)), guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
-    async getcwd(guest) { try { guest.setX(0, guest.getX(0) === 0n ? 0n : BigInt(fileSystem.getcwd(guest, guest.getX(0), guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EFAULT); } },
+    async getcwd(guest) { try { if (guest.getX(0) === 0n) throw Object.assign(new Error("Null getcwd output pointer"), { errno: EFAULT }); guest.setX(0, BigInt(fileSystem.getcwd(guest, guest.getX(0), guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EFAULT); } },
     async chdir(guest) { try { guest.setX(0, BigInt(fileSystem.chdir(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? ENOTDIR); } },
     async stat(guest) { try { guest.setX(0, BigInt(await fileSystem.stat(cString(guest, guest.getX(0)), guest, guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     async unlink(guest) { try { guest.setX(0, BigInt(await fileSystem.unlink(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
