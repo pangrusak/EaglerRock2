@@ -166,3 +166,29 @@ test("returns from a host import into the caller and resumes translated code", a
   assert.equal(result.dispatches, 3);
   runtime.close();
 });
+
+test("supports bounded nested guest callbacks and restores the caller register state",async()=>{
+  const runtime=createGuestExecutionRuntime({
+    initialMemoryPages:2,
+    maximumMemoryPages:16,
+    stackBytes:4096,
+    guestMemoryBase:0x7000000000n,
+    dispatchManifest:manifest,
+    loadBytes:async()=>emptyRunModule()
+  });
+  const base=0x7000003000n;
+  runtime.guestMemory.mapRegion({guestAddress:base,size:8,permissions:"rw",name:"nested-imports"});
+  runtime.registerRuntimeImport(base,async guest=>{
+    const nested=await guest.callGuestFunction(base+4n,[21n]);
+    assert.equal(guest.getX(1),77n);
+    guest.setX(0,nested.x0+1n);
+  },"nested_outer");
+  runtime.registerRuntimeImport(base+4n,guest=>{
+    guest.setX(0,guest.getX(0)*2n);
+    guest.setX(1,999n);
+  },"nested_inner");
+  const result=await runtime.invokeGuest(base,{args:[0n,77n]});
+  assert.equal(result.x0,43n);
+  assert.equal(runtime.stats().nestedInvocationDepth,0);
+  runtime.close();
+});
