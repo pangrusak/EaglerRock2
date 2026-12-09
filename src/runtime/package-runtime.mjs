@@ -14,6 +14,8 @@ import { createAndroidGameActivityRuntime } from "../android/android-game-activi
 import { createAndroidNativeWindow, registerAndroidNativeWindowImports } from "../android/android-native-window.mjs";
 import { registerAndroidEglImports } from "../android/android-egl.mjs";
 import { registerAndroidGlesImports } from "../android/android-gles.mjs";
+import { AndroidInputRuntime, registerAndroidInputImports } from "../android/android-input.mjs";
+import { bindAndroidInputEvents } from "../android/android-input-browser.mjs";
 import { createBionicAssetManager } from "../android/bionic-assets.mjs";
 
 function parseJsonBytes(bytes, label) {
@@ -49,7 +51,9 @@ export async function createPackagedGuestRuntime({
   androidApiLevel = null,
   canvas = null,
   surfaceWidth = 1280,
-  surfaceHeight = 720
+  surfaceHeight = 720,
+  inputTarget = null,
+  inputCanvas = canvas
 } = {}) {
   if (typeof readFile !== "function") throw new TypeError("A verified package readFile(path) callback is required");
   if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 16
@@ -198,6 +202,15 @@ export async function createPackagedGuestRuntime({
     eglRuntime: androidEglRuntime
   });
   const androidGlesRuntime = jniHost.androidGlesRuntime;
+  const androidInputRuntime = new AndroidInputRuntime(jniHost);
+  const inputImports = registerAndroidInputImports(jniHost, importStubs, {
+    runtime: androidInputRuntime
+  });
+  const inputBinding = inputTarget == null ? null : bindAndroidInputEvents(androidInputRuntime, {
+    target: inputTarget,
+    canvas: inputCanvas ?? inputTarget,
+    onError: error => logFileOutput(2, "[input] " + String(error?.message ?? error))
+  });
   jniHost.androidAppPaths = {
     internalDataPath: "/data/user/0/com.mojang.minecraftpe/files",
     externalDataPath: "/storage/emulated/0/Android/data/com.mojang.minecraftpe/files",
@@ -336,6 +349,6 @@ export async function createPackagedGuestRuntime({
     dispatchManifest,
     initialize: () => runtime.initialize(),
     finalize: () => runtime.finalize(),
-    close: () => { bionicFileSystem.closeAll(); assetManager.closeAll(); nativeWindowRuntime?.destroy(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
+    close: () => { inputBinding?.dispose(); androidInputRuntime.destroy(); bionicFileSystem.closeAll(); assetManager.closeAll(); nativeWindowRuntime?.destroy(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
   });
 }
