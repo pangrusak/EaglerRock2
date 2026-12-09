@@ -12,6 +12,8 @@ import { registerBionicJniRuntime } from "../android/bionic-jni.mjs";
 import { registerAndroidJavaFramework } from "../android/android-java-framework.mjs";
 import { createAndroidGameActivityRuntime } from "../android/android-game-activity.mjs";
 import { createAndroidNativeWindow, registerAndroidNativeWindowImports } from "../android/android-native-window.mjs";
+import { registerAndroidEglImports } from "../android/android-egl.mjs";
+import { registerAndroidGlesImports } from "../android/android-gles.mjs";
 import { createBionicAssetManager } from "../android/bionic-assets.mjs";
 
 function parseJsonBytes(bytes, label) {
@@ -188,6 +190,14 @@ export async function createPackagedGuestRuntime({
     : null;
   jniHost.androidNativeWindowRuntime = nativeWindowRuntime;
   const nativeWindowImports = registerAndroidNativeWindowImports(jniHost, importStubs);
+  const eglRegistration = registerAndroidEglImports(jniHost, importStubs, {
+    windowRuntime: nativeWindowRuntime
+  });
+  const androidEglRuntime = eglRegistration.runtime;
+  const glesImports = registerAndroidGlesImports(jniHost, importStubs, {
+    eglRuntime: androidEglRuntime
+  });
+  const androidGlesRuntime = jniHost.androidGlesRuntime;
   jniHost.androidAppPaths = {
     internalDataPath: "/data/user/0/com.mojang.minecraftpe/files",
     externalDataPath: "/storage/emulated/0/Android/data/com.mojang.minecraftpe/files",
