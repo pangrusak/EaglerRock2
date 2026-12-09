@@ -147,7 +147,7 @@ export async function createPackagedGuestRuntime({
   const javaFileSystem = Object.freeze({
     stat: path => bionicFileSystem.statInfo(path),
     createFile: path => bionicFileSystem.createFile(path),
-    mkdir: (path, options) => bionicFileSystem.mkdir(path, options),
+    mkdir: async (path, options) => { await bionicFileSystem.mkdir(path, options); return true; },
     unlink: async path => { await bionicFileSystem.unlink(path); return true; },
     rename: async (source, destination) => { await bionicFileSystem.rename(source, destination); return true; },
     writeFile: (path, bytes) => bionicFileSystem.writeFile(path, bytes)
