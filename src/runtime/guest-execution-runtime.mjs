@@ -115,6 +115,7 @@ export function createGuestExecutionRuntime({
   let finalized = false;
   let initializationFailed = false;
   let invocationCount = 0;
+  let nestedInvocationDepth = 0;
   let stack = null;
   const imports = new Map();
   const importNames = new Map();
@@ -214,6 +215,8 @@ export function createGuestExecutionRuntime({
       writeGuest: (address, bytes) => mapper.writeGuest(address, bytes),
       guestOffset: (address, size = 1) => mapper.guestToOffset(address, size),
       imports,
+      callGuestFunction,
+      callGuestFunctionAsync: callGuestFunction,
       moduleFor: address => {
         const pc = BigInt(address);
         return dispatchManifest.batches.find(batch =>
@@ -275,6 +278,50 @@ export function createGuestExecutionRuntime({
     }
   }
 
+  async function callGuestFunction(address, args = []) {
+    assertOpen();
+    if (!invocationActive) return invokeGuest(address, { args });
+    if (!Array.isArray(args) || args.length > 8) {
+      throw new RangeError("Nested guest calls accept at most eight integer arguments (x0-x7)");
+    }
+    if (nestedInvocationDepth >= 32) throw new RangeError("Nested guest call depth exceeded 32");
+    const pc = asUint64(address, "Nested guest entrypoint");
+    const state = new Uint8Array(memory.buffer, statePointer, STATE_BYTES);
+    const snapshot = state.slice();
+    nestedInvocationDepth++;
+    try {
+      const registers = view();
+      for (let index = 0; index < 9; index++) registers.setBigUint64(statePointer + index * 8, 0n, true);
+      for (let index = 0; index < args.length; index++) writeRegister(index, args[index]);
+      registers.setBigUint64(statePointer + PC_OFFSET, pc, true);
+      registers.setBigUint64(statePointer + 30 * 8, 0xfffffffffffffff0n, true);
+      registers.setBigUint64(statePointer + CALL_STATUS_OFFSET, 0n, true);
+      registers.setBigUint64(statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
+      registers.setBigUint64(statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
+      const result = await dispatcher.run(statePointer, {
+        imports,
+        createGuestContext,
+        maxDispatches: maxGuestDispatches
+      });
+      if (!result.returned) {
+        throw new RangeError("Nested guest call did not return cleanly (reason=" + result.reason
+          + ", pc=0x" + BigInt(result.pc).toString(16)
+          + ", dispatches=" + result.dispatches + ", callDepth=" + result.callDepth + ")");
+      }
+      return Object.freeze({
+        x0: readRegister(0),
+        x1: readRegister(1),
+        pc: result.nextPc,
+        entrypoint: pc,
+        batch: result.batch ?? null,
+        dispatches: result.dispatches
+      });
+    } finally {
+      state.set(snapshot);
+      nestedInvocationDepth--;
+    }
+  }
+
   async function initialize() {
     assertOpen();
     if (!librarySet) throw new Error("No linked ELF library set was supplied; constructors cannot be run");
@@ -321,6 +368,8 @@ export function createGuestExecutionRuntime({
     getTpidrEl0: () => mapper.getTpidrEl0?.() ?? 0n,
     get stack() { return stack; },
     invokeGuest,
+    callGuestFunction,
+    callGuestFunctionAsync: callGuestFunction,
     registerImport,
     registerRuntimeImport,
     initialize,
@@ -330,6 +379,7 @@ export function createGuestExecutionRuntime({
     stats() {
       return Object.freeze({
         invocations: invocationCount,
+        nestedInvocationDepth,
         initialized,
         finalized,
         closed,
