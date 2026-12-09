@@ -29,7 +29,7 @@ test("opens package assets, reads, seeks, writes overlays, and reopens changed f
 
 test("supports file creation, truncation, descriptor offsets, and bounded I/O",async()=>{
   const fs=createBionicFileSystem({readPackageFile:async()=>null});
-  const fd=await fs.open("/data/test.bin",64|1|512,0o600);
+  const fd=await fs.open("/data/test.bin",64|2|512,0o600);
   const guest={readGuest:(address,count)=>new Uint8Array(count).fill(0x5a),writeGuest:(address,bytes)=>{guest.output=bytes;}};
   assert.equal(await fs.write(fd,guest,0x1000n,4n),4);
   assert.equal(fs.seek(fd,0n,0),0n);
