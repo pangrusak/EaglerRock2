@@ -68,7 +68,15 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
         { name: "pthread_mutex_unlock", address: "0x7000003018" },
         { name: "open", address: "0x7000003020" },
         { name: "read", address: "0x7000003024" },
-        { name: "close", address: "0x7000003028" }
+        { name: "close", address: "0x7000003028" },
+        { name: "AAssetManager_fromJava", address: "0x7000003060" },
+        { name: "AAssetManager_open", address: "0x7000003064" },
+        { name: "AAsset_read", address: "0x7000003068" },
+        { name: "AAsset_getLength64", address: "0x700000306c" },
+        { name: "AAsset_close", address: "0x7000003070" },
+        { name: "AAssetManager_openDir", address: "0x7000003074" },
+        { name: "AAssetDir_getNextFileName", address: "0x7000003078" },
+        { name: "AAssetDir_close", address: "0x700000307c" }
       ]
     }))],
     ["eaglerrock-dispatch-manifest.json", new TextEncoder().encode(JSON.stringify({
@@ -86,6 +94,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
       if (!bytes) throw new Error("Missing package entry: " + path);
       return bytes;
     },
+    listFiles: async prefix => [...files.keys()].filter(path => path.startsWith(prefix)),
     initialMemoryPages: 16,
     maximumMemoryPages: 128,
     stackBytes: 4096,
@@ -114,6 +123,11 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.deepEqual(loaded.bionicHeapImports.registered.map(item => item.name), ["malloc", "free"]);
   assert.deepEqual(loaded.bionicPthreadImports.registered.map(item => item.name), ["pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock"]);
   assert.deepEqual(loaded.bionicFileImports.registered.map(item => item.name), ["open", "read", "close"]);
+  assert.deepEqual(loaded.bionicAssetImports.registered.map(item => item.name), [
+    "AAssetManager_fromJava", "AAssetManager_open", "AAsset_read", "AAsset_getLength64",
+    "AAsset_close", "AAssetManager_openDir", "AAssetDir_getNextFileName", "AAssetDir_close"
+  ]);
+  assert.ok(loaded.javaAssetManager > 0n && loaded.javaActivity > 0n);
   const tlsIndexAddress = 0x6ffff00000n + 0x2000n;
   loaded.guestMemory.mapRegion({ guestAddress: tlsIndexAddress, size: 16, permissions: "rw", name: "tls-index" });
   const mutexAddress = tlsIndexAddress + 16n;
