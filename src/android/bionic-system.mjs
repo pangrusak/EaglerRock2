@@ -143,19 +143,19 @@ export function registerBionicSystemImports(runtime, importStubs, {
     return format.replace(/%%|%([-+ #0]*)(\d*)(?:\.(\d+))?(hh|h|ll|l|z|t|j)?([diuoxXpcsfFeEgGaA])/g,
       (token, flags = "", width = "", precision = "", length = "", specifier = "") => {
         if (token === "%%") return "%";
+        if ("fFeEgGaA".includes(specifier)) return "<float>";
         const value = nextArgument();
         const is64 = ["l", "ll", "z", "t", "j"].includes(length);
         const signed = BigInt.asIntN(is64 ? 64 : 32, value);
         let rendered;
-        if ("fFeEgGaA".includes(specifier)) return "<float>";
         if (specifier === "s") rendered = value === 0n ? "(null)" : readCString(guest, value, 65536);
         else if (specifier === "c") rendered = String.fromCharCode(Number(value & 0xffn));
         else if (specifier === "p") rendered = "0x" + value.toString(16);
         else if (specifier === "d" || specifier === "i") rendered = signed.toString(10);
         else if (specifier === "u") rendered = BigInt.asUintN(is64 ? 64 : 32, value).toString(10);
-        else if (specifier === "x") rendered = BigInt.asUintN(length === "ll" || length === "j" ? 64 : 32, value).toString(16);
+        else if (specifier === "x") rendered = BigInt.asUintN(is64 ? 64 : 32, value).toString(16);
         else if (specifier === "X") rendered = BigInt.asUintN(length === "ll" || length === "j" ? 64 : 32, value).toString(16).toUpperCase();
-        else if (specifier === "o") rendered = BigInt.asUintN(length === "ll" || length === "j" ? 64 : 32, value).toString(8);
+        else if (specifier === "o") rendered = BigInt.asUintN(is64 ? 64 : 32, value).toString(8);
         else rendered = token;
         if (precision) rendered = rendered.length < Number(precision) ? rendered.padStart(Number(precision), "0") : rendered;
         if (width) rendered = rendered.length < Number(width)
