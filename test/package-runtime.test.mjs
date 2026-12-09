@@ -137,6 +137,8 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.ok(loaded.androidInputRuntime);
   assert.deepEqual(loaded.inputImports.registered, []);
   assert.equal(loaded.inputBinding, null);
+  assert.equal(loaded.gameActivityLifecycleBinding, null);
+  await assert.rejects(loaded.launchGameActivity(), /browser-backed ANativeWindow/);
   assert.equal(loaded.gameActivityBootstrapAvailable, false);
   await assert.rejects(loaded.initializeGameActivity(), /JNI_OnLoad must complete before GameActivity initialization/);
   assert.equal(loaded.bionicFileSystem.statInfo("/assets/fixture.txt")?.kind, "file");
