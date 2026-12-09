@@ -28,7 +28,9 @@ test("registers and executes pthread mutex and rwlock imports using guest shared
     ["pthread_getspecific",0x7000003038n],["pthread_key_delete",0x700000303cn],
     ["pthread_cond_init",0x7000003040n],["pthread_cond_wait",0x7000003044n],
     ["pthread_cond_signal",0x7000003048n],["pthread_cond_timedwait",0x700000304cn],
-    ["pthread_cond_destroy",0x7000003050n]
+    ["pthread_cond_destroy",0x7000003050n],
+    ["pthread_once",0x7000003054n],["pthread_setname_np",0x7000003058n],
+    ["pthread_getname_np",0x700000305cn],["pthread_gettid_np",0x7000003060n]
   ].map(([name,address])=>({name,address:"0x"+address.toString(16)}));
   const report=registerBionicPthreadImports(runtime,stubs);
   assert.equal(report.registered.length,stubs.length);
@@ -52,6 +54,15 @@ test("registers and executes pthread mutex and rwlock imports using guest shared
   assert.equal((await runtime.invokeGuest(0x700000300cn,{args:[base+16n]})).x0,0n);
   assert.equal((await runtime.invokeGuest(0x700000300cn,{args:[base+16n]})).x0,0n);
   assert.equal((await runtime.invokeGuest(0x700000302cn,{args:[attributeAddress]})).x0,0n);
+  const onceAddress=base+80n;
+  assert.equal((await runtime.invokeGuest(0x7000003054n,{args:[onceAddress,0x7000001000n]})).x0,0n);
+  assert.equal(new DataView(guestMemory.readGuest(onceAddress,4).buffer).getInt32(0,true),2);
+  assert.equal((await runtime.invokeGuest(0x7000003054n,{args:[onceAddress,0x7000001000n]})).x0,0n);
+  guestMemory.writeGuest(base+96n,new TextEncoder().encode("render-main\\0"));
+  assert.equal((await runtime.invokeGuest(0x7000003058n,{args:[1n,base+96n]})).x0,0n);
+  assert.equal((await runtime.invokeGuest(0x7000003060n,{args:[]})).x0,1n);
+  assert.equal((await runtime.invokeGuest(0x700000305cn,{args:[1n,base+112n,16n]})).x0,0n);
+  assert.equal(new TextDecoder().decode(guestMemory.readGuest(base+112n,12)),"render-main\\0");
   runtime.close();
 });
 
