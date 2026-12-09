@@ -6,6 +6,8 @@ import { createBionicHeap, registerBionicHeapImports } from "../android/bionic-h
 import { initializeBionicTlsModules, registerBionicTlsImports } from "../android/bionic-tls.mjs";
 import { registerBionicPthreadImports } from "../android/bionic-pthread.mjs";
 import { registerBionicSystemImports } from "../android/bionic-system.mjs";
+import { createBionicFileSystem, registerBionicFileImports } from "../android/bionic-files.mjs";
+import { createOpfsFileStore } from "../android/opfs-storage.mjs";
 
 function parseJsonBytes(bytes, label) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
@@ -33,7 +35,9 @@ export async function createPackagedGuestRuntime({
   maximumCachedBatches = 16,
   maxGuestDispatches = 1_000_000,
   stackBytes = 8 * 1024 * 1024,
-  heapOptions = {}
+  heapOptions = {},
+  fileStorage = null,
+  logFileOutput = () => {}
 } = {}) {
   if (typeof readFile !== "function") throw new TypeError("A verified package readFile(path) callback is required");
   if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 16
@@ -125,6 +129,17 @@ export async function createPackagedGuestRuntime({
   const bionicSystemImports = registerBionicSystemImports(runtime, importStubs, {
     apiLevel: runtimeManifest.androidApiLevel ?? null
   });
+  let activeFileStorage = fileStorage, fileStorageError = null;
+  if (activeFileStorage === null && typeof globalThis.navigator?.storage?.getDirectory === "function") {
+    try { activeFileStorage = await createOpfsFileStore(); }
+    catch (error) { fileStorageError = error?.message ?? String(error); }
+  }
+  const bionicFileSystem = createBionicFileSystem({
+    readPackageFile: readFile,
+    storage: activeFileStorage,
+    log: logFileOutput
+  });
+  const bionicFileImports = registerBionicFileImports(runtime, bionicFileSystem, importStubs);
 
   return Object.freeze({
     runtime,
@@ -133,6 +148,10 @@ export async function createPackagedGuestRuntime({
     bionicHeapImports,
     bionicPthreadImports,
     bionicSystemImports,
+    bionicFileSystem,
+    bionicFileImports,
+    fileStorage: activeFileStorage,
+    fileStorageError,
     bionicTlsImports,
     tls,
     guestMemory,
@@ -141,6 +160,6 @@ export async function createPackagedGuestRuntime({
     dispatchManifest,
     initialize: () => runtime.initialize(),
     finalize: () => runtime.finalize(),
-    close: () => { bionicHeap.close(); return runtime.close(); }
+    close: () => { bionicFileSystem.closeAll(); bionicHeap.close(); return runtime.close(); }
   });
 }
