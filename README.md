@@ -7,7 +7,9 @@ A test-first AArch64 Android runtime targeting WebAssembly, with an offline brow
 Implemented:
 - Bounded ELF64 little-endian parsing with AArch64 and PT_LOAD validation.
 - Sparse 64-bit guest-address mapping into bounded, growable shared WebAssembly memory, including ELF PT_LOAD image staging and runtime allocations.
-- PT_DYNAMIC dependency/string metadata parsing, a breadth-first DT_NEEDED lookup scope, dependency-first initializer ordering, ELF symbol visibility/weak-vs-strong lookup, and a tested AArch64 RELA relocation core (RELATIVE, ABS32/64, PREL64, GLOB_DAT, JUMP_SLOT, and initial TLS forms).
+- Integrated ELF library-set loader that maps every reachable PT_LOAD image before linking, validates the DT_NEEDED closure, resolves cross-library symbols, applies supported relocations, and produces dependency-first constructor/reverse finalizer plans.
+- PT_DYNAMIC dependency/string metadata parsing, DT_HASH/DT_GNU_HASH symbol enumeration, ELF symbol visibility and weak/strong lookup, plus a tested AArch64 RELA relocation core (RELATIVE, ABS32/64, PREL64, GLOB_DAT, JUMP_SLOT, and initial TLS forms).
+- ELF DT_INIT/DT_INIT_ARRAY and DT_FINI/DT_FINI_ARRAY parsing, with explicit callback-based invocation hooks; guest constructors are not executed until the browser execution engine supplies a real guest-call implementation.
 - Static Bionic TLS foundation and import resolvers.
 - Lazy shared-memory WASM function dispatcher with bounded module caching, PC range lookup, and runtime ABI checks.
 - Tested WASM function-module combiner, now used to bundle translated functions into address-dispatched shared-memory modules.
@@ -17,7 +19,7 @@ Implemented:
 - Pinned source integration with the EaglerRock AArch64 translator.
 - APK build orchestration that translates supported functions, bundles them into 1,024-function address-dispatched WASM modules, packages the dispatcher source and runtime manifest, assembles relocated ELF images and APK assets, then writes harness-compatible PAK files.
 
-Not implemented: end-to-end dependency-ordered library loading, symbol version negotiation, full relocation coverage (including TLSDESC/IFUNC and Android packed relocations), per-segment memory protection, guest execution, Android APIs, graphics/audio integration, Bedrock game boot, or the browser boot glue that connects translated functions to the platform runtime.
+Not implemented: Android system-library/Bionic dependency providers, symbol version negotiation, full relocation coverage (including TLSDESC/IFUNC and Android packed relocations), static TLS block setup, per-segment memory protection, actual guest constructor execution, guest execution, Android APIs, graphics/audio integration, Bedrock game boot, or browser boot glue that invokes the loader and connects translated functions to the platform runtime.
 
 ## First-time setup
 
