@@ -87,7 +87,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
       return bytes;
     },
     initialMemoryPages: 16,
-    maximumMemoryPages: 32,
+    maximumMemoryPages: 128,
     stackBytes: 4096,
     heapOptions: { initialChunkBytes: 4096, maximumChunkBytes: 4096, maximumHeapBytes: 8192 }
   });
@@ -131,7 +131,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   loaded.guestMemory.writeGuest(fileMemoryAddress + 64n, new TextEncoder().encode("EaglerRock2\0"));
   const newStringAddress = new DataView(loaded.guestMemory.readGuest(jniTablePointer + 167n * 8n, 8).buffer).getBigUint64(0, true);
   const javaString = await loaded.runtime.invokeGuest(newStringAddress, { args: [loaded.jniRuntime.jniEnvPointer, fileMemoryAddress + 64n] });
-  assert.ok(javaString.x0 > 0n);
+  assert.ok(javaString.x0 > 0n, "NewStringUTF failed: " + [...loaded.jniRuntime.exceptions.values()].map(e => e.className + ": " + e.message).join("; "));
   const utfLengthAddress = new DataView(loaded.guestMemory.readGuest(jniTablePointer + 168n * 8n, 8).buffer).getBigUint64(0, true);
   assert.equal((await loaded.runtime.invokeGuest(utfLengthAddress, { args: [loaded.jniRuntime.jniEnvPointer, javaString.x0] })).x0, 11n);
   const utfCharsAddress = new DataView(loaded.guestMemory.readGuest(jniTablePointer + 169n * 8n, 8).buffer).getBigUint64(0, true);
