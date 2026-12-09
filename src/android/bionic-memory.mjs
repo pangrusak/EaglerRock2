@@ -32,12 +32,12 @@ function writeBytes(guest, address, bytes) {
   if (bytes.byteLength > 0) guest.writeGuest(address, bytes);
 }
 
-function compareBytes(left, right, limit = Math.max(left.length, right.length)) {
+function compareBytes(left, right, limit = Math.max(left.length, right.length), stopAtNull = false) {
   for (let index = 0; index < limit; index++) {
     const a = index < left.length ? left[index] : 0;
     const b = index < right.length ? right[index] : 0;
     if (a !== b) return a < b ? -1 : 1;
-    if (a === 0) return 0;
+    if (stopAtNull && a === 0) return 0;
   }
   return 0;
 }
@@ -124,14 +124,14 @@ export function registerBionicMemoryImports(runtime, importStubs) {
       const left = readCString(guest, guest.getX(0));
       const right = readCString(guest, guest.getX(1));
       if (!left.terminated || !right.terminated) throw new RangeError("strcmp exceeded the bounded C-string scan limit");
-      returnValue(guest, compareBytes(left.bytes, right.bytes));
+      returnValue(guest, compareBytes(left.bytes, right.bytes, Math.max(left.bytes.length, right.bytes.length), true));
     },
     strncmp(guest) {
       const maximum = lengthArgument(guest.getX(2), "strncmp maximum", MAX_C_STRING);
       if (!maximum) returnValue(guest, 0n);
       const left = readCString(guest, guest.getX(0), maximum);
       const right = readCString(guest, guest.getX(1), maximum);
-      returnValue(guest, compareBytes(left.bytes, right.bytes, maximum));
+      returnValue(guest, compareBytes(left.bytes, right.bytes, maximum, true));
     },
     strcpy(guest) {
       const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
