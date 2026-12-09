@@ -129,7 +129,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   ]);
   assert.ok(loaded.javaAssetManager > 0n && loaded.javaActivity > 0n);
   assert.equal(loaded.gameActivityBootstrapAvailable, false);
-  await assert.rejects(loaded.initializeGameActivity(), /did not register GameActivity\.initializeNativeCode/);
+  await assert.rejects(loaded.initializeGameActivity(), /JNI_OnLoad must complete before GameActivity initialization/);
   assert.equal(loaded.bionicFileSystem.statInfo("/assets/fixture.txt")?.kind, "file");
   assert.equal((await loaded.bionicFileSystem.statInfoAsync("/assets/fixture.txt", { includeSize: true }))?.size, 8);
   const tlsIndexAddress = 0x6ffff00000n + 0x2000n;
