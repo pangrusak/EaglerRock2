@@ -18,6 +18,7 @@ function fixtureHost({ omitSurface = false } = {}) {
     { name: "onSurfaceDestroyedNative", signature: "(J)V", address: 0x7000010800n }
   ].filter(method => !(omitSurface && method.name === "onSurfaceCreatedNative"));
   const calls = [];
+  const fields = new Map();
   let next = 0x1000n;
   const jniRuntime = {
     jniEnvPointer: 0x8000n,
@@ -25,7 +26,10 @@ function fixtureHost({ omitSurface = false } = {}) {
     registeredNatives: new Map([[CLASS, registered]]),
     createJavaObject: () => next += 8n,
     createJavaString: () => next += 8n,
-    createJavaByteArray: () => next += 8n
+    createJavaByteArray: () => next += 8n,
+    setJavaField(object, owner, name, signature, value) {
+      fields.set([BigInt(object).toString(), owner, name, signature].join("|"), value);
+    }
   };
   const host = {
     jniRuntime,
@@ -47,7 +51,7 @@ function fixtureHost({ omitSurface = false } = {}) {
     },
     registerJavaMethod() {}
   };
-  return { host, calls };
+  return { host, calls, fields };
 }
 
 test("GameActivity bootstrap uses the APK's registered initializer and lifecycle callbacks", async () => {
@@ -87,4 +91,23 @@ test("GameActivity launch runs lifecycle callbacks and creates an ANativeWindow-
     "onStartNative", "onResumeNative", "onSurfaceCreatedNative",
     "onSurfaceChangedNative", "onWindowFocusChangedNative"
   ]);
+});
+
+
+test("seeds GameActivity Configuration from the browser surface profile",()=>{
+  const {host,fields}=fixtureHost();
+  const activity=createAndroidGameActivityRuntime(host,{configurationValues:{
+    densityDpi:160,fontScale:1,orientation:2,screenWidthDp:1280,screenHeightDp:720,
+    smallestScreenWidthDp:720,touchscreen:3,keyboard:1,keyboardHidden:2,
+    hardKeyboardHidden:2,navigation:1,navigationHidden:2,uiMode:1
+  }});
+  const configuration=activity.configuration.toString();
+  const field=(name,signature)=>fields.get([configuration,"android/content/res/Configuration",name,signature].join("|"));
+  assert.equal(field("densityDpi","I"),160);
+  assert.equal(field("orientation","I"),2);
+  assert.equal(field("screenWidthDp","I"),1280);
+  assert.equal(field("screenHeightDp","I"),720);
+  assert.equal(field("smallestScreenWidthDp","I"),720);
+  assert.equal(field("fontScale","F"),1);
+  assert.equal(field("touchscreen","I"),3);
 });
