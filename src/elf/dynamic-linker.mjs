@@ -3,7 +3,7 @@ import { ELF, ElfFormatError } from "./constants.mjs";
 const DT = Object.freeze({
   NULL: 0, NEEDED: 1, PLTRELSZ: 2, HASH: 4, STRTAB: 5, SYMTAB: 6, GNU_HASH: 0x6ffffef5,
   RELA: 7, RELASZ: 8, RELAENT: 9, STRSZ: 10, SYMENT: 11,
-  SONAME: 14, INIT: 12, FINI: 13, REL: 17, RELSZ: 18, RELENT: 19, PLTREL: 20,
+  SONAME: 14, INIT: 12, FINI: 13, SYMBOLIC: 16, REL: 17, RELSZ: 18, RELENT: 19, PLTREL: 20,
   JMPREL: 23, INIT_ARRAY: 25, FINI_ARRAY: 26, INIT_ARRAYSZ: 27,
   FINI_ARRAYSZ: 28, FLAGS: 30, RELACOUNT: 0x6ffffff9,
   FLAGS_1: 0x6ffffffb, VERSYM: 0x6ffffff0, VERNEED: 0x6ffffffe,
@@ -86,6 +86,10 @@ export function parseElfDynamic(bytes, elf) {
     }
   }
   if (!terminated) throw new ElfFormatError("PT_DYNAMIC has no DT_NULL terminator");
+  for (const [tag, values] of tags) {
+    if (values.length > 1) throw new ElfFormatError("PT_DYNAMIC repeats singleton tag " + tag);
+  }
+  if (tags.has(DT.SYMBOLIC)) throw new ElfFormatError("DT_SYMBOLIC lookup semantics are not yet supported");
   const one = (tag, required = false) => {
     const values = tags.get(tag);
     if (!values?.length) {
@@ -95,6 +99,10 @@ export function parseElfDynamic(bytes, elf) {
     if (values.length !== 1) throw new ElfFormatError("PT_DYNAMIC repeats singleton tag " + tag);
     return values[0];
   };
+  const flags = one(DT.FLAGS);
+  if (flags !== null && (flags & 2n) !== 0n) {
+    throw new ElfFormatError("DF_SYMBOLIC lookup semantics are not yet supported");
+  }
   const strtab = one(DT.STRTAB, neededOffsets.length > 0 || one(DT.SONAME) !== null);
   const strszValue = one(DT.STRSZ, strtab !== null);
   const strsz = strszValue === null ? 0 : checkedNumber(strszValue, "DT_STRSZ");
