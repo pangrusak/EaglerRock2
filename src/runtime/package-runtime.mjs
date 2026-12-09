@@ -129,7 +129,7 @@ export async function createPackagedGuestRuntime({
   const bionicHeapImports = registerBionicHeapImports(runtime, bionicHeap, importStubs);
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
   const bionicPthreadImports = registerBionicPthreadImports(runtime, importStubs);
-  const configuredApiLevel = androidApiLevel ?? runtimeManifest.androidApiLevel ?? null;
+  const configuredApiLevel = androidApiLevel ?? runtimeManifest.androidApiLevel ?? 35;
   const bionicSystemImports = registerBionicSystemImports(runtime, importStubs, {
     apiLevel: configuredApiLevel
   });
@@ -186,6 +186,7 @@ export async function createPackagedGuestRuntime({
     jniRuntime,
     jniHost,
     androidJavaFrameworkRuntime,
+    androidApiLevel: configuredApiLevel,
     fileStorage: activeFileStorage,
     fileStorageError,
     bionicTlsImports,
