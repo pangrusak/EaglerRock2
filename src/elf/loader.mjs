@@ -71,6 +71,9 @@ export function loadElfLibrarySet({
       loadBias,
       elf,
       dynamic,
+      needed: dynamic.needed,
+      symbols: dynamic.symbols,
+      symbolTableComplete: dynamic.symbolTableComplete,
       mapping: null,
       tlsModuleId: 0n
     });
