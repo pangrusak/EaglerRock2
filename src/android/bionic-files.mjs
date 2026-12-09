@@ -110,6 +110,8 @@ export function createBionicFileSystem({
   const knownFiles = new Set();
   const fileSizes = new Map();
   const modifiedTimes = new Map();
+  const writableFiles = new Set();
+  const writableDirectories = new Set(["/"]);
   const directories = new Set(["/"]);
   const standard = new Map([
     [0, { kind: "stdin", offset: 0n }],
@@ -139,6 +141,7 @@ export function createBionicFileSystem({
     if (!file.dirty) return;
     overlay.set(file.path, file.bytes);
     knownFiles.add(file.path);
+    writableFiles.add(file.path);
     fileSizes.set(file.path, file.bytes.byteLength);
     modifiedTimes.set(file.path, Date.now());
     deleted.delete(file.path);
@@ -352,6 +355,7 @@ export function createBionicFileSystem({
     }
     if (storage?.removeDirectory) await storage.removeDirectory(path);
     directories.delete(path);
+    writableDirectories.delete(path);
     modifiedTimes.delete(path);
     return 0;
   }
@@ -362,6 +366,7 @@ export function createBionicFileSystem({
     if (await load(path) === null) throw Object.assign(new Error("File not found"), { errno: ENOENT });
     overlay.delete(path);
     knownFiles.delete(path);
+    writableFiles.delete(path);
     fileSizes.delete(path);
     modifiedTimes.delete(path);
     deleted.add(path);
@@ -376,12 +381,14 @@ export function createBionicFileSystem({
     if (bytes === null) throw Object.assign(new Error("Source file not found"), { errno: ENOENT });
     overlay.set(newPath, bytes);
     knownFiles.add(newPath);
+    writableFiles.add(newPath);
     fileSizes.set(newPath, bytes.byteLength);
     modifiedTimes.set(newPath, Date.now());
     deleted.delete(newPath);
     if (storage?.writeFile) await storage.writeFile(newPath, bytes);
     overlay.delete(oldPath);
     knownFiles.delete(oldPath);
+    writableFiles.delete(oldPath);
     fileSizes.delete(oldPath);
     modifiedTimes.delete(oldPath);
     deleted.add(oldPath);
@@ -400,6 +407,7 @@ export function createBionicFileSystem({
         if (!directories.has(current)) {
           if (storage?.mkdir) await storage.mkdir(current);
           directories.add(current);
+          writableDirectories.add(current);
         }
       }
       return 0;
@@ -407,6 +415,7 @@ export function createBionicFileSystem({
     if (!directories.has(parentPath(path))) throw Object.assign(new Error("Parent directory does not exist"), { errno: ENOENT });
     if (storage?.mkdir) await storage.mkdir(path);
     directories.add(path);
+    writableDirectories.add(path);
     return 0;
   }
 
@@ -420,6 +429,7 @@ export function createBionicFileSystem({
     const copy = bytes.slice();
     overlay.set(path, copy);
     knownFiles.add(path);
+    writableFiles.add(path);
     fileSizes.set(path, copy.byteLength);
     modifiedTimes.set(path, Date.now());
     deleted.delete(path);
@@ -438,7 +448,7 @@ export function createBionicFileSystem({
     if (directories.has(path)) return Object.freeze({ kind: "directory", size: 0, modifiedAt: modifiedTimes.get(path) ?? 0 });
     if (knownFiles.has(path) || overlay.has(path)) {
       return Object.freeze({ kind: "file", size: fileSizes.get(path) ?? overlay.get(path)?.byteLength ?? 0,
-        modifiedAt: modifiedTimes.get(path) ?? 0 });
+        modifiedAt: modifiedTimes.get(path) ?? 0, writable: writableFiles.has(path) });
     }
     return null;
   }
@@ -452,9 +462,11 @@ export function createBionicFileSystem({
         const path = (directory === "/" ? "" : directory) + "/" + entry.name;
         if (entry.kind === "directory") {
           directories.add(path);
+          writableDirectories.add(path);
           await visit(path);
         } else {
           knownFiles.add(path);
+          writableFiles.add(path);
           const info = await storage.stat?.(path);
           if (info) { fileSizes.set(path, info.size); modifiedTimes.set(path, info.modifiedAt ?? 0); }
           count++;
