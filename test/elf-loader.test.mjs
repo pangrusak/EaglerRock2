@@ -18,7 +18,7 @@ function makeLibrary({ soname, needed = null, definedTarget = false, relocation 
   view.setUint16(52, 64, true); view.setUint16(54, 56, true); view.setUint16(56, 2, true);
 
   // One file-backed PT_LOAD segment, with spare zero-filled BSS at the end.
-  view.setUint32(64, ELF.PT_LOAD, true); view.setUint32(68, ELF.PF_R | ELF.PF_W, true);
+  view.setUint32(64, ELF.PT_LOAD, true); view.setUint32(68, ELF.PF_R | ELF.PF_W | ELF.PF_X, true);
   view.setBigUint64(72, 0n, true); view.setBigUint64(80, 0x1000n, true);
   view.setBigUint64(96, 1024n, true); view.setBigUint64(104, 1024n, true);
   view.setBigUint64(112, 0x1000n, true);
