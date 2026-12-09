@@ -20,7 +20,8 @@ test("registers and executes pthread mutex and rwlock imports using guest shared
     ["pthread_mutex_init",0x7000003000n],["pthread_mutex_lock",0x7000003004n],
     ["pthread_mutex_trylock",0x7000003008n],["pthread_mutex_unlock",0x700000300cn],
     ["pthread_rwlock_init",0x7000003010n],["pthread_rwlock_rdlock",0x7000003014n],
-    ["pthread_rwlock_wrlock",0x7000003018n],["pthread_rwlock_unlock",0x700000301cn]
+    ["pthread_rwlock_wrlock",0x7000003018n],["pthread_rwlock_unlock",0x700000301cn],
+    ["pthread_rwlock_trywrlock",0x7000003020n]
   ].map(([name,address])=>({name,address:"0x"+address.toString(16)}));
   const report=registerBionicPthreadImports(runtime,stubs);
   assert.equal(report.registered.length,stubs.length);
@@ -33,7 +34,7 @@ test("registers and executes pthread mutex and rwlock imports using guest shared
   assert.equal((await call("pthread_mutex_unlock")).x0,0n);
   assert.equal((await call("pthread_rwlock_init",[0n])).x0,0n);
   assert.equal((await call("pthread_rwlock_rdlock",[0n])).x0,0n);
-  assert.equal((await call("pthread_rwlock_wrlock",[0n])).x0,16n);
+  assert.equal((await call("pthread_rwlock_trywrlock",[0n])).x0,16n);
   assert.equal((await call("pthread_rwlock_unlock",[0n])).x0,0n);
   runtime.close();
 });
