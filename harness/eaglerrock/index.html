@@ -1484,12 +1484,20 @@ window.cronusProgram = (async () => {
       const jniLoad = await loaded.invokeJniOnLoad();
       if (jniLoad.called) {
         say("JNI_OnLoad returned JNI version 0x" + jniLoad.version.toString(16) + " from " + jniLoad.library);
+        if (loaded.gameActivityBootstrapAvailable) {
+          ui("stage", "Calling GameActivity native initializer", "GameActivity native initializer returned");
+          const gameActivity = await loaded.initializeGameActivity();
+          say("GameActivity native initializer returned handle 0x" + gameActivity.nativeResult.toString(16)
+            + " after " + gameActivity.dispatches + " guest dispatches.");
+        } else {
+          say("JNI_OnLoad did not register GameActivity.initializeNativeCode; Android process startup cannot continue.");
+        }
       } else {
-        say("JNI_OnLoad was not exported by the root library.");
+        say("JNI_OnLoad was not exported by the root library; GameActivity registration cannot be assumed.");
       }
-      say("This probe does not start Android or launch the game.");
+      say("This probe validates native initialization only; it does not claim a playable game boot.");
       ui("stage", "Runtime probe completed", "Runtime probe completed");
-      ui("detail", "Guest ELF initialization and the root JNI_OnLoad attempt returned with JNI 1.6 and the synthetic Android API " + loaded.androidApiLevel + " profile. full Java Activity lifecycle, Surface/input integration, graphics, audio and Bedrock startup remain incomplete.");
+      ui("detail", "Guest ELF constructors, the root JNI_OnLoad attempt, and when registered the GameActivity native initializer were exercised against the synthetic Android API " + loaded.androidApiLevel + " profile. Activity lifecycle, Surface/input integration, graphics, audio and Bedrock startup remain incomplete.");
     } catch (error) {
       console.error("[EaglerRock runtime probe]", error);
       say("runtime probe stopped: " + (error?.stack || String(error)));
