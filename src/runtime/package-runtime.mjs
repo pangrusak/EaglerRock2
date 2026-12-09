@@ -1,6 +1,7 @@
 import { createGuestMemoryMapper } from "./guest-memory.mjs";
 import { createGuestExecutionRuntime } from "./guest-execution-runtime.mjs";
 import { loadPackagedElfLibrarySet } from "../elf/package-loader.mjs";
+import { registerBionicMemoryImports } from "../android/bionic-memory.mjs";
 
 function parseJsonBytes(bytes, label) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
@@ -90,8 +91,11 @@ export async function createPackagedGuestRuntime({
     stackBytes
   });
 
+  const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
+
   return Object.freeze({
     runtime,
+    bionicMemoryImports,
     guestMemory,
     librarySet,
     runtimeManifest,
