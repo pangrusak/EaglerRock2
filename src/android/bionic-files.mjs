@@ -247,9 +247,56 @@ export function createBionicFileSystem({
 
   async function stat(pathValue, guest, output) {
     const path = normalizeGuestPath(pathValue, cwd);
+    if (directories.has(path)) {
+      writeStat(guest, output, { bytes: new Uint8Array() }, true);
+      return 0;
+    }
     const bytes = await load(path);
     if (bytes === null) throw Object.assign(new Error("File not found"), { errno: ENOENT });
     writeStat(guest, output, { bytes });
+    return 0;
+  }
+
+  async function statFd(fd, guest, output) {
+    const number = Number(BigInt.asIntN(32, BigInt(fd)));
+    if (standard.has(number)) {
+      writeStat(guest, output, { bytes: new Uint8Array() });
+      return 0;
+    }
+    const file = getFile(number);
+    writeStat(guest, output, file);
+    return 0;
+  }
+
+  async function access(pathValue) {
+    const path = normalizeGuestPath(pathValue, cwd);
+    if (directories.has(path) || await load(path) !== null) return 0;
+    throw Object.assign(new Error("Path not found"), { errno: ENOENT });
+  }
+
+  function getcwd(guest, output, size) {
+    const capacity = asCount(size), bytes = new TextEncoder().encode(cwd + "\0");
+    if (capacity < bytes.length) throw Object.assign(new Error("getcwd buffer too small"), { errno: EINVAL });
+    guest.writeGuest(output, bytes);
+    return bytes.length;
+  }
+
+  function chdir(pathValue) {
+    const path = normalizeGuestPath(pathValue, cwd);
+    if (!directories.has(path)) throw Object.assign(new Error("Not a directory"), { errno: ENOTDIR });
+    cwd = path;
+    return 0;
+  }
+
+  async function rmdir(pathValue) {
+    const path = normalizeGuestPath(pathValue, cwd);
+    if (path === "/" || !directories.has(path)) throw Object.assign(new Error("Directory not found"), { errno: ENOENT });
+    if ([...directories].some(item => item !== path && item.startsWith(path + "/"))
+        || [...overlay.keys()].some(item => item.startsWith(path + "/"))) {
+      throw Object.assign(new Error("Directory not empty"), { errno: ENOTEMPTY });
+    }
+    if (storage?.removeDirectory) await storage.removeDirectory(path);
+    directories.delete(path);
     return 0;
   }
 
@@ -307,7 +354,7 @@ export function createBionicFileSystem({
   }
 
   return Object.freeze({
-    open, read, write, seek, close, stat, unlink, rename, mkdir, fsync, truncate,
+    open, read, write, seek, close, stat, statFd, access, getcwd, chdir, unlink, rename, mkdir, rmdir, fsync, truncate,
     stats: () => Object.freeze({ openFiles: descriptors.size, overlayFiles: overlay.size, deletedFiles: deleted.size }),
     closeAll
   });
@@ -332,10 +379,18 @@ export function registerBionicFileImports(runtime, fileSystem, importStubs) {
     lseek(guest) { try { guest.setX(0, BigInt.asUintN(64, fileSystem.seek(guest.getX(0), guest.getX(1), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     lseek64(guest) { return handlers.lseek(guest); },
     async fstat(guest) { try { guest.setX(0, BigInt(await fileSystem.statFd(guest.getX(0), guest, guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async fstat64(guest) { return handlers.fstat(guest); },
+    async stat64(guest) { return handlers.stat(guest); },
+    async access(guest) { try { guest.setX(0, BigInt(await fileSystem.access(cString(guest, guest.getX(0)), guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
+    async getcwd(guest) { try { guest.setX(0, guest.getX(0) === 0n ? 0n : BigInt(fileSystem.getcwd(guest, guest.getX(0), guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EFAULT); } },
+    async chdir(guest) { try { guest.setX(0, BigInt(fileSystem.chdir(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? ENOTDIR); } },
     async stat(guest) { try { guest.setX(0, BigInt(await fileSystem.stat(cString(guest, guest.getX(0)), guest, guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     async unlink(guest) { try { guest.setX(0, BigInt(await fileSystem.unlink(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
+    async unlinkat(guest) { try { guest.setX(0, BigInt(await fileSystem.unlink(cString(guest, guest.getX(1))))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
+    async mkdirat(guest) { try { guest.setX(0, BigInt(await fileSystem.mkdir(cString(guest, guest.getX(1))))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     async rename(guest) { try { guest.setX(0, BigInt(await fileSystem.rename(cString(guest, guest.getX(0)), cString(guest, guest.getX(1))))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     async mkdir(guest) { try { guest.setX(0, BigInt(await fileSystem.mkdir(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async rmdir(guest) { try { guest.setX(0, BigInt(await fileSystem.rmdir(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
     async fsync(guest) { try { guest.setX(0, BigInt(await fileSystem.fsync(guest.getX(0)))); } catch (e) { errno(guest, e.errno ?? EBADF); } },
     async fdatasync(guest) { return handlers.fsync(guest); },
     async ftruncate(guest) { try { guest.setX(0, BigInt(await fileSystem.truncate(guest.getX(0), guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
