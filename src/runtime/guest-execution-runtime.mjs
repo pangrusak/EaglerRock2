@@ -117,6 +117,7 @@ export function createGuestExecutionRuntime({
   let invocationCount = 0;
   let stack = null;
   const imports = new Map();
+  const importNames = new Map();
 
   function assertOpen() {
     if (closed) throw new Error("Guest execution runtime is closed");
@@ -173,6 +174,7 @@ export function createGuestExecutionRuntime({
       }
     }
     imports.set(guestAddress, handler);
+    importNames.set(guestAddress, name);
     return guestAddress;
   }
 
