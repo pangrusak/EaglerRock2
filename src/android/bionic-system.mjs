@@ -140,17 +140,19 @@ export function registerBionicSystemImports(runtime, importStubs, {
       const value = new DataView(guest.readGuest(stackPointer + BigInt((argument++ - 8) * 8), 8).buffer).getBigUint64(0, true);
       return value;
     };
-    return format.replace(/%%|%([-+ #0]*)(\d*)(?:\.(\d+))?(hh|h|ll|l|z|t|j)?([diuoxXpcs])/g,
+    return format.replace(/%%|%([-+ #0]*)(\d*)(?:\.(\d+))?(hh|h|ll|l|z|t|j)?([diuoxXpcsfFeEgGaA])/g,
       (token, flags = "", width = "", precision = "", length = "", specifier = "") => {
         if (token === "%%") return "%";
         const value = nextArgument();
-        const signed = BigInt.asIntN(length === "ll" || length === "j" ? 64 : 32, value);
+        const is64 = ["l", "ll", "z", "t", "j"].includes(length);
+        const signed = BigInt.asIntN(is64 ? 64 : 32, value);
         let rendered;
+        if ("fFeEgGaA".includes(specifier)) return "<float>";
         if (specifier === "s") rendered = value === 0n ? "(null)" : readCString(guest, value, 65536);
         else if (specifier === "c") rendered = String.fromCharCode(Number(value & 0xffn));
         else if (specifier === "p") rendered = "0x" + value.toString(16);
         else if (specifier === "d" || specifier === "i") rendered = signed.toString(10);
-        else if (specifier === "u") rendered = BigInt.asUintN(length === "ll" || length === "j" ? 64 : 32, value).toString(10);
+        else if (specifier === "u") rendered = BigInt.asUintN(is64 ? 64 : 32, value).toString(10);
         else if (specifier === "x") rendered = BigInt.asUintN(length === "ll" || length === "j" ? 64 : 32, value).toString(16);
         else if (specifier === "X") rendered = BigInt.asUintN(length === "ll" || length === "j" ? 64 : 32, value).toString(16).toUpperCase();
         else if (specifier === "o") rendered = BigInt.asUintN(length === "ll" || length === "j" ? 64 : 32, value).toString(8);
@@ -165,11 +167,11 @@ export function registerBionicSystemImports(runtime, importStubs, {
 
   const handlers = {
     __android_log_write(guest) {
-      try { guest.setX(0, BigInt(emitLog(guest.getX(0), readCString(guest, guest.getX(1)), readCString(guest, guest.getX(2))))); }
+      try { emitLog(guest.getX(0), readCString(guest, guest.getX(1)), readCString(guest, guest.getX(2))); guest.setX(0, 1n); }
       catch (error) { fail(guest, error instanceof RangeError ? EINVAL : EFAULT); }
     },
     __android_log_buf_write(guest) {
-      try { guest.setX(0, BigInt(emitLog(guest.getX(1), readCString(guest, guest.getX(2)), readCString(guest, guest.getX(3))))); }
+      try { emitLog(guest.getX(1), readCString(guest, guest.getX(2)), readCString(guest, guest.getX(3))); guest.setX(0, 1n); }
       catch (error) { fail(guest, error instanceof RangeError ? EINVAL : EFAULT); }
     },
     __android_log_print(guest) {
