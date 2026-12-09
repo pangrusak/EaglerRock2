@@ -35,7 +35,7 @@ test("reports deterministic process, page, and uname information",async()=>{
   putString(tag,"Game"); putString(message,"ready"); putString(word,"Bedrock");
   assert.equal((await runtime.invokeGuest(0x7000003020n,{args:[4n,tag,message]})).x0,1n);
   putString(format,"%s:%d/%llx");
-  assert.equal((await runtime.invokeGuest(0x7000003024n,{args:[5n,tag,format,word,42n,0x1234n]})).x0,17n);
+  assert.equal((await runtime.invokeGuest(0x7000003024n,{args:[5n,tag,format,word,42n,0x1234n]})).x0,15n);
   assert.equal((await runtime.invokeGuest(0x7000003028n,{args:[1n,6n,tag,message]})).x0,1n);
   assert.deepEqual(logs.map(entry=>[entry.priority,entry.tag,entry.message]),[
     [4,"Game","ready"],[5,"Game","Bedrock:42/1234"],[6,"Game","ready"]
