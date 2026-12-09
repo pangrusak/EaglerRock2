@@ -6,7 +6,27 @@ import { registerBionicPthreadImports } from "../src/android/bionic-pthread.mjs"
 
 const manifest = { format:"eaglerrock-wasm-dispatch-v1", sharedMemory:true,
   batches:[{file:"empty.wasm",start:"0x7000001000",end:"0x7000001004",functions:1}] };
-const wasm = Uint8Array.from([0,97,115,109,1,0,0,0,1,5,1,96,1,127,0,2,17,1,3,101,110,118,6,109,101,109,111,114,121,2,3,16,128,128,4,3,2,1,0,7,12,2,6,109,101,109,111,114,121,2,3,114,117,110,0,0,10,9,1,7,0,32,0,11]);
+function uleb(value) {
+  const out = [];
+  do { let byte = value & 0x7f; value >>>= 7; if (value) byte |= 0x80; out.push(byte); } while (value);
+  return out;
+}
+function wasmName(value) {
+  const bytes = [...new TextEncoder().encode(value)];
+  return [...uleb(bytes.length), ...bytes];
+}
+function section(id, payload) { return [id, ...uleb(payload.length), ...payload]; }
+function emptyRunModule() {
+  const bytes = [0,97,115,109,1,0,0,0];
+  bytes.push(...section(1,[1,0x60,1,0x7f,0]));
+  bytes.push(...section(2,[1,...wasmName("env"),...wasmName("memory"),2,3,16,0x80,0x80,4]));
+  bytes.push(...section(3,[1,0]));
+  bytes.push(...section(7,[2,...wasmName("memory"),2,0,...wasmName("run"),0,0]));
+  const body = [0,0x20,0,0x41,0x98,0x02,0x6a,0x42,0x02,0x37,0x03,0x00,0x0b];
+  bytes.push(...section(10,[1,body.length,...body]));
+  return Uint8Array.from(bytes);
+}
+const wasm = emptyRunModule();
 
 test("registers and executes pthread mutex and rwlock imports using guest shared-memory atomics", async () => {
   const memory = new WebAssembly.Memory({initial:16,maximum:32,shared:true});
