@@ -182,6 +182,15 @@ export function registerBionicPthreadImports(runtime, importStubs) {
   if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
 
   const attributes = new Map();
+  const keys = new Map();
+  const threadSpecific = new Map();
+  let nextKey = 1;
+  function valuesFor(guest) {
+    const tid = threadId(guest);
+    let values = threadSpecific.get(tid);
+    if (!values) { values = new Map(); threadSpecific.set(tid, values); }
+    return values;
+  }
   const handlers = {
     pthread_mutexattr_init(guest) {
       const pointer = guest.getX(0);
@@ -232,6 +241,39 @@ export function registerBionicPthreadImports(runtime, importStubs) {
     pthread_spin_lock(guest) { setReturn(guest, spinLock(guest, guest.getX(0))); },
     pthread_spin_trylock(guest) { setReturn(guest, spinLock(guest, guest.getX(0), true)); },
     pthread_spin_unlock(guest) { setReturn(guest, spinUnlock(guest, guest.getX(0))); },
+    pthread_key_create(guest) {
+      const output = guest.getX(0);
+      if (output === 0n) return setReturn(guest, EINVAL);
+      if (nextKey > 1024) return setReturn(guest, 12);
+      const key = nextKey++;
+      keys.set(key, { destructor: guest.getX(1) });
+      try {
+        const bytes = new Uint8Array(4);
+        new DataView(bytes.buffer).setUint32(0, key, true);
+        guest.writeGuest(output, bytes);
+        setReturn(guest, 0);
+      } catch {
+        keys.delete(key);
+        setReturn(guest, EINVAL);
+      }
+    },
+    pthread_key_delete(guest) {
+      const key = Number(BigInt.asUintN(32, guest.getX(0)));
+      if (!keys.delete(key)) return setReturn(guest, EINVAL);
+      for (const values of threadSpecific.values()) values.delete(key);
+      setReturn(guest, 0);
+    },
+    pthread_setspecific(guest) {
+      const key = Number(BigInt.asUintN(32, guest.getX(0)));
+      if (!keys.has(key)) return setReturn(guest, EINVAL);
+      valuesFor(guest).set(key, guest.getX(1));
+      setReturn(guest, 0);
+    },
+    pthread_getspecific(guest) {
+      const key = Number(BigInt.asUintN(32, guest.getX(0)));
+      if (!keys.has(key)) return setReturn(guest, 0);
+      setReturn(guest, valuesFor(guest).get(key) ?? 0n);
+    },
     pthread_self(guest) { setReturn(guest, guest.getTpidrEl0?.() ?? 1n); },
     pthread_equal(guest) { setReturn(guest, guest.getX(0) === guest.getX(1) ? 1 : 0); },
     sched_yield(guest) { setReturn(guest, 0); }
