@@ -46,8 +46,14 @@ export function parseElf64(bytes, { requireAarch64 = true } = {}) {
       if (alignment > 1 && (alignment & (alignment - 1)) !== 0) throw new ElfFormatError('PT_LOAD alignment is not a power of two', { index: i, alignment });
       if (alignment > 1 && virtualAddress % alignment !== fileOffset % alignment) throw new ElfFormatError('PT_LOAD address and file offset are incongruent', { index: i });
     } else if (pType === ELF.PT_DYNAMIC) {
+      if (fileSize > memorySize) throw new ElfFormatError('PT_DYNAMIC file size exceeds memory size', { index: i, fileSize, memorySize });
       requireRange(bytes, fileOffset, fileSize, 'PT_DYNAMIC data');
       if (fileSize % 16 !== 0) throw new ElfFormatError('PT_DYNAMIC size is not a multiple of ELF64_Dyn', { index: i, fileSize });
+    } else if (pType === ELF.PT_TLS) {
+      if (fileSize > memorySize) throw new ElfFormatError('PT_TLS file size exceeds memory size', { index: i, fileSize, memorySize });
+      requireRange(bytes, fileOffset, fileSize, 'PT_TLS data');
+      if (alignment > 1 && (alignment & (alignment - 1)) !== 0) throw new ElfFormatError('PT_TLS alignment is not a power of two', { index: i, alignment });
+      if (alignment > 1 && virtualAddress % alignment !== fileOffset % alignment) throw new ElfFormatError('PT_TLS address and file offset are incongruent', { index: i });
     }
     programHeaders.push(Object.freeze({ index: i, type: pType, flags, fileOffset, virtualAddress, fileSize, memorySize, alignment }));
   }
