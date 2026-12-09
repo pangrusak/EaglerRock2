@@ -92,6 +92,13 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
     heapOptions: { initialChunkBytes: 4096, maximumChunkBytes: 4096, maximumHeapBytes: 8192 }
   });
   assert.equal(loaded.librarySet.root, "libfixture.so");
+  assert.ok(loaded.jniRuntime.jniEnvPointer > 0n);
+  assert.ok(loaded.jniRuntime.javaVmPointer > 0n);
+  assert.ok(loaded.jniHost.javaMethods.size > 0);
+  const jniTablePointer = new DataView(loaded.guestMemory.readGuest(loaded.jniRuntime.jniEnvPointer, 8).buffer).getBigUint64(0, true);
+  const getVersionAddress = new DataView(loaded.guestMemory.readGuest(jniTablePointer + 4n * 8n, 8).buffer).getBigUint64(0, true);
+  const jniVersion = await loaded.runtime.invokeGuest(getVersionAddress, { args: [loaded.jniRuntime.jniEnvPointer] });
+  assert.equal(jniVersion.x0, 0x00010006n);
   assert.equal(loaded.tls.modules.size, 1);
   const tlsModule = loaded.tls.modules.get(1);
   assert.ok(tlsModule);
