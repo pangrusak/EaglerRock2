@@ -389,7 +389,7 @@ export function registerAndroidJavaFramework(host, {
   }, false);
   register(host, file, "canRead", "()Z", ({ receiver }) => fileExists(receiver), false);
   register(host, file, "canWrite", "()Z", ({ receiver }) =>
-    filesystem != null && fileStat(receiver) !== null, false);
+    filesystem != null && fileStat(receiver)?.writable === true, false);
   register(host, file, "isAbsolute", "()Z", ({ receiver }) =>
     (filePath(receiver) ?? "").startsWith("/"), false);
   register(host, file, "lastModified", "()J", ({ receiver }) =>
