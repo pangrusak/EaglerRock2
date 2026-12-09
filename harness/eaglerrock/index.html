@@ -1474,6 +1474,7 @@ window.cronusProgram = (async () => {
       say("mapped " + loaded.librarySet.libraries.size + " ELF libraries; registered "
         + (loaded.bionicMemoryImports.registered.length + loaded.bionicHeapImports.registered.length
           + loaded.bionicPthreadImports.registered.length + loaded.bionicSystemImports.registered.length
+          + loaded.bionicFileImports.registered.length
           + loaded.bionicTlsImports.registered.length) + " host imports");
       ui("stage", "Running ELF constructors", "ELF constructors returned");
       await loaded.initialize();
