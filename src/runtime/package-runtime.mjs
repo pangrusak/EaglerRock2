@@ -155,7 +155,7 @@ export async function createPackagedGuestRuntime({
   const jniHost = {
     memory,
     allocateRuntime: guestMemory.allocateRuntime,
-    registerImport: runtime.registerImport,
+    registerImport: runtime.registerRuntimeImport,
     readGuest: guestMemory.readGuest,
     writeGuest: guestMemory.writeGuest,
     guestOffset: guestMemory.guestToOffset,
