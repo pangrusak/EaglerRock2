@@ -127,7 +127,7 @@ export function registerAndroidJavaFramework(host, {
     if (applicationInfoHandle !== 0n) return applicationInfoHandle;
     const owner = "android/content/pm/ApplicationInfo";
     const object = host.jniRuntime.createJavaObject(owner);
-    const dataDirectory = paths.files.replace(/\\/files$/, "");
+    const dataDirectory = paths.files.endsWith("/files") ? paths.files.slice(0, -6) : paths.files;
     const fields = [
       ["packageName", "Ljava/lang/String;", host.jniRuntime.createJavaString(packageName)],
       ["dataDir", "Ljava/lang/String;", host.jniRuntime.createJavaString(dataDirectory)],
