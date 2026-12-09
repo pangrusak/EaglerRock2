@@ -56,3 +56,46 @@ test("Java File methods use asynchronous package VFS metadata and lazy file size
   assert.equal(await get("createNewFile", "()Z")({ receiver: missing }), true);
   assert.equal(await get("exists", "()Z")({ receiver: missing }), true);
 });
+
+
+test("Context exposes explicit package metadata and a bounded PackageManager profile",()=>{
+  const methods=new Map(), classes=new Map(), fields=new Map();
+  let nextObject=1n;
+  const host={
+    registerJavaMethod(className,name,signature,handler,options={}) {
+      methods.set([className,name,signature,options.isStatic===true].join("|"),handler);
+    },
+    jniRuntime:{
+      createJavaObject(className){const id=nextObject++;classes.set(id,className);return id;},
+      createJavaString(value){return String(value);},
+      setJavaField(object,owner,name,signature,value){
+        assert.equal(classes.get(BigInt(object)),owner);
+        fields.set([BigInt(object).toString(),name,signature].join("|"),value);
+      },
+      getJavaString(value){return String(value);}
+    },
+    androidSystemPropertyRuntime:{deviceApiLevel:34,properties:new Map()}
+  };
+  registerAndroidJavaFramework(host,{apiLevel:34,packageName:"com.test.game",
+    internalDataPath:"/data/user/0/com.test.game/files"});
+  const get=(owner,name,signature)=>methods.get([owner,name,signature,false].join("|"));
+  const context=nextObject++;
+  const manager=get("android/content/Context","getPackageManager","()Landroid/content/pm/PackageManager;")({receiver:context});
+  const app=get("android/content/Context","getApplicationInfo","()Landroid/content/pm/ApplicationInfo;")({receiver:context});
+  assert.equal(classes.get(manager),"android/content/pm/PackageManager");
+  assert.equal(classes.get(app),"android/content/pm/ApplicationInfo");
+  assert.equal(fields.get([app.toString(),"targetSdkVersion","I"].join("|")),34);
+  assert.equal(fields.get([app.toString(),"packageName","Ljava/lang/String;"].join("|")),"com.test.game");
+  assert.equal(fields.get([app.toString(),"dataDir","Ljava/lang/String;"].join("|")),"/data/user/0/com.test.game");
+  const resolved=get("android/content/pm/PackageManager","getApplicationInfo",
+    "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;")({receiver:manager,args:["com.test.game",0]});
+  assert.equal(resolved,app);
+  const info=get("android/content/pm/PackageManager","getPackageInfo",
+    "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;")({receiver:manager,args:["com.test.game",0]});
+  assert.equal(classes.get(info),"android/content/pm/PackageInfo");
+  assert.equal(fields.get([info.toString(),"applicationInfo","Landroid/content/pm/ApplicationInfo;"].join("|")),app);
+  assert.equal(get("android/content/Context","checkSelfPermission","(Ljava/lang/String;)I")({
+    receiver:context,args:["android.permission.INTERNET"]}),0);
+  assert.equal(get("android/content/Context","checkSelfPermission","(Ljava/lang/String;)I")({
+    receiver:context,args:["android.permission.CAMERA"]}),-1);
+});
