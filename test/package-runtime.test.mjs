@@ -97,7 +97,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.deepEqual(loaded.bionicTlsImports.registered, ["__tls_get_addr"]);
   assert.equal(loaded.bionicMemoryImports.delegated[0].name, "__tls_get_addr");
   assert.deepEqual(loaded.bionicHeapImports.registered.map(item => item.name), ["malloc", "free"]);
-  assert.deepEqual(loaded.bionicPthreadImports.registered, ["pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock"]);
+  assert.deepEqual(loaded.bionicPthreadImports.registered.map(item => item.name), ["pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock"]);
   const tlsIndexAddress = 0x6ffff00000n + 0x2000n;
   loaded.guestMemory.mapRegion({ guestAddress: tlsIndexAddress, size: 16, permissions: "rw", name: "tls-index" });
   const mutexAddress = tlsIndexAddress + 16n;
