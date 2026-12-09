@@ -73,6 +73,9 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
     stackBytes: 4096
   });
   assert.equal(loaded.librarySet.root, "libfixture.so");
+  assert.equal(loaded.tls.modules.size, 0);
+  assert.equal(loaded.runtime.getTpidrEl0(), loaded.tls.threadPointer);
+  assert.equal(loaded.tls.threadPointer & 0xffffn, 0n);
   const result = await loaded.runtime.invokeGuest(0x7000001000n, { args: [77n] });
   assert.equal(result.x0, 77n);
   assert.equal(result.batch, 0);
