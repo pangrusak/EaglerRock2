@@ -114,8 +114,9 @@ test("loads libraries from verified package paths in the runtime manifest", asyn
       { apkEntry: "lib/arm64-v8a/libdep.so", linkerName: "libdep.so", loadBias: "0x7000100000", relocationsApplied: 0, packagedPath: "lib/libdep.so" }
     ]
   };
+  const memory = makeMemory();
   const loaded = await loadPackagedElfLibrarySet({
-    memory: makeMemory(),
+    memory,
     runtimeManifest,
     readFile: async path => entries.get(path)
   });
@@ -123,11 +124,8 @@ test("loads libraries from verified package paths in the runtime manifest", asyn
   const rootReport = loaded.relocationReports.find(item => item.library === "libroot.so");
   assert.equal(rootReport.applied, 0);
   assert.equal(rootReport.alreadyApplied, true);
-  assert.equal(new DataView(loaded.libraries.get("libroot.so").mapping
-    ? loaded.libraries.get("libroot.so").mapping.hostOffset === 0
-      ? new Uint8Array(loaded.libraries.get("libroot.so").mapping.size).buffer
-      : new Uint8Array(8).buffer
-    : new Uint8Array(8).buffer).byteLength > 0, true);
+  assert.equal(new DataView(memory.readGuest(ROOT_BIAS + 0x1340n, 8).buffer).getBigUint64(0, true),
+    DEP_BIAS + 0x1308n);
 });
 
 test("rejects unsafe package paths before reading any library", async () => {
