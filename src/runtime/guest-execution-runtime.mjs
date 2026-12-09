@@ -26,7 +26,7 @@ function asUint64(value, label) {
 export function createGuestExecutionRuntime({
   memory = null,
   initialMemoryPages = 256,
-  maximumMemoryPages = 32768,
+  maximumMemoryPages = 32767,
   maximumCachedBatches = 16,
   dispatchManifest,
   loadBytes,
@@ -36,8 +36,8 @@ export function createGuestExecutionRuntime({
   if (memory === null) {
     if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 1
         || !Number.isSafeInteger(maximumMemoryPages)
-        || maximumMemoryPages < initialMemoryPages || maximumMemoryPages > 32768) {
-      throw new RangeError("Shared memory page limits must satisfy 1 <= initial <= maximum <= 32768");
+        || maximumMemoryPages < initialMemoryPages || maximumMemoryPages > 32767) {
+      throw new RangeError("Shared memory page limits must satisfy 1 <= initial <= maximum <= 32767");
     }
     memory = new WebAssembly.Memory({
       initial: initialMemoryPages,
@@ -54,7 +54,7 @@ export function createGuestExecutionRuntime({
 
   const mapper = guestMemory ?? createGuestMemoryMapper({
     memory,
-    maximumBytes: Math.min(maximumMemoryPages * 65536, 0x7fffffff),
+    maximumBytes: maximumMemoryPages * 65536,
     shared: true
   });
   if (mapper.memory !== memory || typeof mapper.allocateRuntime !== "function"
@@ -76,6 +76,7 @@ export function createGuestExecutionRuntime({
   let invocationActive = false;
   let initialized = false;
   let finalized = false;
+  let initializationFailed = false;
   let invocationCount = 0;
 
   function assertOpen() {
@@ -83,6 +84,7 @@ export function createGuestExecutionRuntime({
   }
 
   function writeRegister(index, value) {
+    assertOpen();
     if (!Number.isSafeInteger(index) || index < 0 || index >= REGISTER_COUNT) {
       throw new RangeError("AArch64 general-purpose register index must be 0 through 30");
     }
@@ -90,6 +92,7 @@ export function createGuestExecutionRuntime({
   }
 
   function readRegister(index) {
+    assertOpen();
     if (!Number.isSafeInteger(index) || index < 0 || index >= REGISTER_COUNT) {
       throw new RangeError("AArch64 general-purpose register index must be 0 through 30");
     }
@@ -138,15 +141,21 @@ export function createGuestExecutionRuntime({
   async function initialize() {
     assertOpen();
     if (!librarySet) throw new Error("No linked ELF library set was supplied; constructors cannot be run");
-    if (initialized) throw new Error("Guest library initialization has already completed");
+    if (initialized || initializationFailed) throw new Error("Guest library initialization has already been attempted");
     if (finalized) throw new Error("Guest runtime has already been finalized");
-    // The linker controls dependency-first order. Any unsupported constructor
-    // instruction/import fails through the real dispatcher and is not skipped.
-    librarySet.runInitializers(async address => {
-      await invokeGuest(address);
-    });
-    initialized = true;
-    return true;
+    try {
+      for (const library of librarySet.initializationOrder) {
+        if (library.external) continue;
+        if (library.init !== null) await invokeGuest(library.init);
+        for (const address of library.initArray) await invokeGuest(address);
+      }
+      initialized = true;
+      return true;
+    } catch (error) {
+      // Constructors are not safely restartable after partial execution.
+      initializationFailed = true;
+      throw error;
+    }
   }
 
   async function finalize() {
@@ -155,14 +164,11 @@ export function createGuestExecutionRuntime({
       throw new Error("Guest finalization requires a successfully initialized ELF library set");
     }
     if (finalized) throw new Error("Guest library finalizers have already run");
-    librarySet.runFinalizers(async address => {
-      // Finalizers are synchronous in the current ELF loader callback contract.
-      // Async dispatch is rejected rather than allowing teardown to race.
-      const pending = invokeGuest(address);
-      if (pending && typeof pending.then === "function") {
-        throw new Error("Async guest finalizer dispatch is not supported by the current linker contract");
-      }
-    });
+    for (const library of librarySet.finalizationOrder) {
+      if (library.external) continue;
+      for (const address of library.finiArray.slice().reverse()) await invokeGuest(address);
+      if (library.fini !== null) await invokeGuest(library.fini);
+    }
     finalized = true;
     return true;
   }
