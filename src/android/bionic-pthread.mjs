@@ -106,6 +106,33 @@ function mutexUnlock(guest, pointer) {
   } catch { return EINVAL; }
 }
 
+function spinLock(guest, pointer, tryOnly = false) {
+  try {
+    const state = word(guest, pointer);
+    if (!state) return ENOTSUP;
+    const tid = threadId(guest);
+    for (;;) {
+      const observed = Atomics.compareExchange(state, 0, 0, tid);
+      if (observed === 0) return 0;
+      if (observed === tid) return EDEADLK;
+      if (tryOnly) return EBUSY;
+      if (typeof document !== "undefined") return ENOTSUP;
+      Atomics.wait(state, 0, observed);
+    }
+  } catch { return EINVAL; }
+}
+
+function spinUnlock(guest, pointer) {
+  try {
+    const state = word(guest, pointer);
+    if (!state) return ENOTSUP;
+    const tid = threadId(guest);
+    if (Atomics.compareExchange(state, 0, tid, 0) !== tid) return EPERM;
+    Atomics.notify(state, 0, 1);
+    return 0;
+  } catch { return EINVAL; }
+}
+
 function rwlock(guest, pointer, mode, tryOnly = false) {
   try {
     const state = word(guest, pointer);
@@ -203,9 +230,9 @@ export function registerBionicPthreadImports(runtime, importStubs) {
     pthread_spin_destroy(guest) {
       try { setReturn(guest, readU32(guest, guest.getX(0)) === 0 ? 0 : EBUSY); } catch { setReturn(guest, EINVAL); }
     },
-    pthread_spin_lock(guest) { setReturn(guest, mutexLock(guest, guest.getX(0))); },
-    pthread_spin_trylock(guest) { setReturn(guest, mutexLock(guest, guest.getX(0), true)); },
-    pthread_spin_unlock(guest) { setReturn(guest, mutexUnlock(guest, guest.getX(0))); },
+    pthread_spin_lock(guest) { setReturn(guest, spinLock(guest, guest.getX(0))); },
+    pthread_spin_trylock(guest) { setReturn(guest, spinLock(guest, guest.getX(0), true)); },
+    pthread_spin_unlock(guest) { setReturn(guest, spinUnlock(guest, guest.getX(0))); },
     pthread_self(guest) { setReturn(guest, guest.getTpidrEl0?.() ?? 1n); },
     pthread_equal(guest) { setReturn(guest, guest.getX(0) === guest.getX(1) ? 1 : 0); },
     sched_yield(guest) { setReturn(guest, 0); }
