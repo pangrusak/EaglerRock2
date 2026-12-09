@@ -1465,16 +1465,17 @@ window.cronusProgram = (async () => {
         if (!(bytes instanceof Uint8Array)) throw new Error("PAK entry is missing or unreadable: " + path);
         return bytes;
       };
+      const listFiles = async (prefix) => Object.keys(index).filter(path => path.startsWith(prefix));
       const imported = await globalThis.EaglerRockPackageModuleLoader.loadPackageModuleGraph({
         readFile,
         rootPath: "runtime/package-runtime.mjs"
       });
       say("loaded runtime module graph: " + imported.paths.length + " modules");
-      const loaded = await imported.module.createPackagedGuestRuntime({ readFile });
+      const loaded = await imported.module.createPackagedGuestRuntime({ readFile, listFiles });
       say("mapped " + loaded.librarySet.libraries.size + " ELF libraries; registered "
         + (loaded.bionicMemoryImports.registered.length + loaded.bionicHeapImports.registered.length
           + loaded.bionicPthreadImports.registered.length + loaded.bionicSystemImports.registered.length
-          + loaded.bionicFileImports.registered.length
+          + loaded.bionicFileImports.registered.length + loaded.bionicAssetImports.registered.length
           + loaded.bionicTlsImports.registered.length) + " host imports");
       ui("stage", "Running ELF constructors", "ELF constructors returned");
       await loaded.initialize();
@@ -1488,7 +1489,7 @@ window.cronusProgram = (async () => {
       }
       say("This probe does not start Android or launch the game.");
       ui("stage", "Runtime probe completed", "Runtime probe completed");
-      ui("detail", "Guest ELF initialization and the root JNI_OnLoad attempt returned with JNI 1.6 and the synthetic Android API " + loaded.androidApiLevel + " profile. Activity, AssetManager, graphics, audio, input and Bedrock startup remain incomplete.");
+      ui("detail", "Guest ELF initialization and the root JNI_OnLoad attempt returned with JNI 1.6 and the synthetic Android API " + loaded.androidApiLevel + " profile. full Java Activity lifecycle, Surface/input integration, graphics, audio and Bedrock startup remain incomplete.");
     } catch (error) {
       console.error("[EaglerRock runtime probe]", error);
       say("runtime probe stopped: " + (error?.stack || String(error)));
