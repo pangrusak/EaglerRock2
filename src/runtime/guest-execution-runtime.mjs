@@ -41,7 +41,11 @@ export function createGuestExecutionRuntime({
   dispatchManifest,
   loadBytes,
   guestMemory = null,
-  librarySet = null
+  librarySet = null,
+  sharedImports = null,
+  sharedImportNames = null,
+  threadContext = null,
+  threadPointer = null
 } = {}) {
   if (memory === null) {
     if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 1
@@ -117,8 +121,17 @@ export function createGuestExecutionRuntime({
   let invocationCount = 0;
   let nestedInvocationDepth = 0;
   let stack = null;
-  const imports = new Map();
-  const importNames = new Map();
+  const imports = sharedImports ?? new Map();
+  const importNames = sharedImportNames ?? new Map();
+  if (!(imports instanceof Map) || !(importNames instanceof Map)) {
+    throw new TypeError("Shared guest import registries must be Maps");
+  }
+  const activeThreadContext = threadContext ?? Object.freeze({ threadId: 1 });
+  if (!activeThreadContext || !Number.isSafeInteger(Number(activeThreadContext.threadId))
+      || Number(activeThreadContext.threadId) < 1) {
+    throw new TypeError("threadContext must contain a positive integer threadId");
+  }
+  const activeThreadPointer = threadPointer == null ? null : asUint64(threadPointer, "Thread pointer");
 
   function assertOpen() {
     if (closed) throw new Error("Guest execution runtime is closed");
@@ -201,7 +214,7 @@ export function createGuestExecutionRuntime({
     const current = () => new DataView(memory.buffer);
     return Object.freeze({
       memory,
-      activeThreadContext: Object.freeze({ threadId: 1 }),
+      get activeThreadContext() { return activeThreadContext; },
       getX: index => readRegister(index),
       setX: (index, value) => writeRegister(index, value),
       getPc: () => current().getBigUint64(statePointer + PC_OFFSET, true),
@@ -209,7 +222,7 @@ export function createGuestExecutionRuntime({
       getSp: () => current().getBigUint64(statePointer + SP_OFFSET, true),
       setSp: value => current().setBigUint64(statePointer + SP_OFFSET, asUint64(value, "SP"), true),
       getNzcv: () => current().getBigUint64(statePointer + NZCV_OFFSET, true),
-      getTpidrEl0: () => mapper.getTpidrEl0?.() ?? 0n,
+      getTpidrEl0: () => activeThreadPointer ?? mapper.getTpidrEl0?.() ?? 0n,
       setNzcv: value => current().setBigUint64(statePointer + NZCV_OFFSET, asUint64(value, "NZCV"), true),
       readGuest: (address, size) => mapper.readGuest(address, size),
       writeGuest: (address, bytes) => mapper.writeGuest(address, bytes),
@@ -365,7 +378,8 @@ export function createGuestExecutionRuntime({
     guestMemoryBase: linearBase,
     imports,
     importNames,
-    getTpidrEl0: () => mapper.getTpidrEl0?.() ?? 0n,
+    activeThreadContext,
+    getTpidrEl0: () => activeThreadPointer ?? mapper.getTpidrEl0?.() ?? 0n,
     get stack() { return stack; },
     invokeGuest,
     callGuestFunction,
