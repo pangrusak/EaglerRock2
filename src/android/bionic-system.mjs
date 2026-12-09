@@ -2,6 +2,8 @@ const EINVAL = 22;
 const ENAMETOOLONG = 36;
 const MAX_RANDOM_BYTES = 1024 * 1024;
 const PAGE_SIZE = 4096;
+const EFAULT = 14;
+const ENOSYS = 38;
 
 function asBigInt(value, label) {
   try { return BigInt(value); } catch { throw new TypeError(label + " must be an integer"); }
@@ -17,6 +19,19 @@ function writeU32(guest, address, value) {
   const bytes = new Uint8Array(4);
   new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
   guest.writeGuest(address, bytes);
+}
+
+function setErrno(guest, value) {
+  const threadPointer = guest.getTpidrEl0?.() ?? 0n;
+  if (threadPointer === 0n) return;
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setInt32(0, value, true);
+  guest.writeGuest(threadPointer + 0x100n, bytes);
+}
+
+function fail(guest, error) {
+  setErrno(guest, error);
+  guest.setX(0, 0xffffffffffffffffn);
 }
 
 function writeCString(guest, address, capacity, value) {
@@ -73,13 +88,14 @@ export function registerBionicSystemImports(runtime, importStubs, {
 
   const handlers = {
     getpid(guest) { guest.setX(0, 1n); },
+    android_get_device_api_level(guest) { guest.setX(0, BigInt(apiLevel ?? 0)); },
     getppid(guest) { guest.setX(0, 1n); },
     gettid(guest) { guest.setX(0, BigInt(guest.activeThreadContext?.threadId ?? 1)); },
     getpagesize(guest) { guest.setX(0, BigInt(PAGE_SIZE)); },
     gethostname(guest) {
       const address = guest.getX(0), capacity = Number(guest.getX(1));
-      if (!Number.isSafeInteger(capacity) || capacity <= 0) return guest.setX(0, BigInt.asUintN(64, -BigInt(ENAMETOOLONG)));
-      guest.setX(0, writeCString(guest, address, capacity, hostname) ? 0n : BigInt.asUintN(64, -BigInt(ENAMETOOLONG)));
+      if (!Number.isSafeInteger(capacity) || capacity <= 0) return fail(guest, ENAMETOOLONG);
+      guest.setX(0, writeCString(guest, address, capacity, hostname) ? 0n : (setErrno(guest, ENAMETOOLONG), 0xffffffffffffffffn));
     },
     sysconf(guest) {
       const selector = Number(BigInt.asIntN(32, guest.getX(0)));
@@ -102,7 +118,7 @@ export function registerBionicSystemImports(runtime, importStubs, {
     },
     gettimeofday(guest) {
       const pointer = guest.getX(0);
-      if (pointer === 0n) return guest.setX(0, BigInt.asUintN(64, -BigInt(EINVAL)));
+      if (pointer === 0n) return fail(guest, EFAULT);
       const milliseconds = Math.floor(realtimeNow());
       const seconds = Math.floor(milliseconds / 1000);
       const microseconds = (milliseconds - seconds * 1000) * 1000;
@@ -118,11 +134,11 @@ export function registerBionicSystemImports(runtime, importStubs, {
       const clockId = Number(BigInt.asIntN(32, guest.getX(0)));
       const pointer = guest.getX(1);
       if (pointer === 0n || ![0, 1].includes(clockId)) {
-        return guest.setX(0, BigInt.asUintN(64, -BigInt(EINVAL)));
+        return fail(guest, pointer === 0n ? EFAULT : EINVAL);
       }
       const milliseconds = clockId === 0 ? realtimeNow() : monotonicNow();
       if (!Number.isFinite(milliseconds) || milliseconds < 0) {
-        return guest.setX(0, BigInt.asUintN(64, -BigInt(EINVAL)));
+        return fail(guest, EINVAL);
       }
       const seconds = Math.floor(milliseconds / 1000);
       const nanoseconds = Math.floor((milliseconds - seconds * 1000) * 1_000_000);
@@ -148,7 +164,7 @@ export function registerBionicSystemImports(runtime, importStubs, {
       const pointer = guest.getX(0), length = Number(guest.getX(1)), flags = Number(guest.getX(2));
       if (!Number.isSafeInteger(length) || length < 0 || length > MAX_RANDOM_BYTES
           || (flags & ~3) !== 0 || (length > 0 && pointer === 0n)) {
-        return guest.setX(0, BigInt.asUintN(64, -BigInt(EINVAL)));
+        return fail(guest, EINVAL);
       }
       if (length === 0) return guest.setX(0, 0n);
       try {
@@ -157,14 +173,14 @@ export function registerBionicSystemImports(runtime, importStubs, {
           const count = Math.min(65536, length - offset);
           const bytes = randomBytes(count);
           if (!(bytes instanceof Uint8Array) || bytes.byteLength !== count) {
-            return guest.setX(0, BigInt.asUintN(64, -38n));
+            return fail(guest, ENOSYS);
           }
           guest.writeGuest(pointer + BigInt(offset), bytes);
           offset += count;
         }
         guest.setX(0, BigInt(length));
       } catch (error) {
-        if (error instanceof RangeError) guest.setX(0, BigInt.asUintN(64, -BigInt(EINVAL)));
+        if (error instanceof RangeError) fail(guest, EFAULT);
         else throw error;
       }
     },
@@ -178,12 +194,12 @@ export function registerBionicSystemImports(runtime, importStubs, {
       try {
         const bytes = randomBytes(length);
         if (!(bytes instanceof Uint8Array) || bytes.byteLength !== length) {
-          return guest.setX(0, BigInt.asUintN(64, -38n));
+          return fail(guest, ENOSYS);
         }
         guest.writeGuest(pointer, bytes);
         guest.setX(0, 0n);
       } catch (error) {
-        if (error instanceof RangeError) guest.setX(0, BigInt.asUintN(64, -BigInt(EINVAL)));
+        if (error instanceof RangeError) fail(guest, EFAULT);
         else throw error;
       }
     }
