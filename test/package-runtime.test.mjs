@@ -13,15 +13,21 @@ function name(value) {
 }
 function section(id, payload) { return [id, ...uleb(payload.length), ...payload]; }
 function fixtureElf() {
-  const bytes = new Uint8Array(128), view = new DataView(bytes.buffer);
+  const bytes = new Uint8Array(256), view = new DataView(bytes.buffer);
   bytes.set([0x7f,0x45,0x4c,0x46]);
   view.setUint8(4,2); view.setUint8(5,1); view.setUint8(6,1);
   view.setUint16(16,3,true); view.setUint16(18,183,true); view.setUint32(20,1,true);
   view.setBigUint64(32,64n,true); view.setUint16(52,64,true); view.setUint16(54,56,true);
-  view.setUint16(56,1,true); view.setUint32(64,1,true); view.setUint32(68,5,true);
+  view.setUint16(56,2,true);
+  view.setUint32(64,1,true); view.setUint32(68,5,true);
   view.setBigUint64(72,0n,true); view.setBigUint64(80,0x1000n,true);
-  view.setBigUint64(96,128n,true); view.setBigUint64(104,192n,true);
+  view.setBigUint64(96,256n,true); view.setBigUint64(104,320n,true);
   view.setBigUint64(112,0x1000n,true);
+  view.setUint32(120,7,true); view.setUint32(124,4,true);
+  view.setBigUint64(128,128n,true); view.setBigUint64(136,0x1080n,true);
+  view.setBigUint64(152,16n,true); view.setBigUint64(160,32n,true);
+  view.setBigUint64(168,16n,true);
+  for (let index=0; index<16; index++) bytes[128+index]=0xa0+index;
   return bytes;
 }
 function emptyRunModule() {
@@ -73,7 +79,10 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
     stackBytes: 4096
   });
   assert.equal(loaded.librarySet.root, "libfixture.so");
-  assert.equal(loaded.tls.modules.size, 0);
+  assert.equal(loaded.tls.modules.size, 1);
+  const tlsModule = loaded.tls.modules.get(1);
+  assert.ok(tlsModule);
+  assert.deepEqual([...loaded.guestMemory.readGuest(tlsModule.base, 16)], Array.from({length:16}, (_,index)=>0xa0+index));
   assert.equal(loaded.runtime.getTpidrEl0(), loaded.tls.threadPointer);
   assert.equal(loaded.tls.threadPointer & 0xffffn, 0n);
   const result = await loaded.runtime.invokeGuest(0x7000001000n, { args: [77n] });
