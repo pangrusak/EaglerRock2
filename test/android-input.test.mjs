@@ -14,7 +14,7 @@ function hostFixture() {
     registerImport(address,handler,name){this.imports.set(BigInt(address),handler);this.importNames.set(BigInt(address),name);},
     getX(i){return x[i];},setX(i,n){x[i]=BigInt.asUintN(64,BigInt(n));},
     setV(i,low){const b=new Uint8Array(4);new DataView(b.buffer).setUint32(0,Number(low),true);v[i]=new DataView(b.buffer).getFloat32(0,true);},getV(i){return {low:BigInt(0),high:0n};},
-    callGuestFunction(address,args){this.lastCallback={address,args};return {dispatches:1};}
+    callGuestFunctionAsync(address,args){this.lastCallback={address,args};return Promise.resolve({value:1n,dispatches:1});}
   };
   return {host,memory,x,v};
 }
@@ -46,7 +46,7 @@ test("NDK input queue delivers key events through the guest ABI",()=>{
   assert.equal(invoke("AInputQueue_hasEvents",[]),0n);
 });
 
-test("NDK motion events expose multitouch pointer data and attach-looper notification",()=>{
+test("NDK motion events expose multitouch pointer data and attach-looper notification",async()=>{
   const {host,v}=hostFixture();
   const addresses=new Map([
     ["AInputQueue_attachLooper",0x9000n],["AInputQueue_hasEvents",0x9008n],
@@ -62,6 +62,7 @@ test("NDK motion events expose multitouch pointer data and attach-looper notific
     {id:3,x:12.5,y:20.25,pressure:0.75},
     {id:4,x:50,y:60,pressure:1}
   ]});
+  await Promise.resolve();
   assert.deepEqual(host.lastCallback,{address:0x1234n,args:[-1n,1n,0x99n]});
   assert.equal(invoke("AInputQueue_hasEvents",[]),1n);
   invoke("AInputQueue_getEvent",[runtime.queuePointer,0x5100n]);
