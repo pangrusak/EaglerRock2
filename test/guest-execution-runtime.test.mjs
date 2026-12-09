@@ -192,3 +192,23 @@ test("supports bounded nested guest callbacks and restores the caller register s
   assert.equal(runtime.stats().nestedInvocationDepth,0);
   runtime.close();
 });
+
+
+test("creates isolated guest execution state with shared imports and a per-thread TLS pointer",()=>{
+  const memory=new WebAssembly.Memory({initial:16,maximum:32,shared:true});
+  const guestMemory=createGuestMemoryMapper({memory,maximumBytes:32*65536,linearBaseGuestAddress:0x6ffff00000n});
+  const imports=new Map(), importNames=new Map();
+  const threadPointer=0x6ffff02000n;
+  guestMemory.mapRegion({guestAddress:threadPointer,size:4096,permissions:"rw",name:"thread-two-tls"});
+  const runtime=createGuestExecutionRuntime({
+    memory,guestMemory,guestMemoryBase:0x6ffff00000n,initialMemoryPages:16,maximumMemoryPages:32,
+    stackBytes:4096,dispatchManifest:manifest,loadBytes:async()=>emptyRunModule(),
+    sharedImports:imports,sharedImportNames:importNames,
+    threadContext:Object.freeze({threadId:2}),threadPointer
+  });
+  assert.equal(runtime.activeThreadContext.threadId,2);
+  assert.equal(runtime.getTpidrEl0(),threadPointer);
+  assert.equal(runtime.imports,imports);
+  assert.equal(runtime.importNames,importNames);
+  runtime.close();
+});
