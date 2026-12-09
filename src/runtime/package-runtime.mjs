@@ -30,7 +30,8 @@ export async function createPackagedGuestRuntime({
   maximumMemoryPages = 32767,
   maximumCachedBatches = 16,
   maxGuestDispatches = 1_000_000,
-  stackBytes = 8 * 1024 * 1024
+  stackBytes = 8 * 1024 * 1024,
+  heapOptions = {}
 } = {}) {
   if (typeof readFile !== "function") throw new TypeError("A verified package readFile(path) callback is required");
   if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 16
@@ -115,7 +116,7 @@ export async function createPackagedGuestRuntime({
     getTpidrEl0: guestMemory.getTpidrEl0
   };
   const bionicTlsImports = registerBionicTlsImports(tlsImportHost, importStubs, tls.modules);
-  const bionicHeap = createBionicHeap(guestMemory);
+  const bionicHeap = createBionicHeap(guestMemory, heapOptions);
   const bionicHeapImports = registerBionicHeapImports(runtime, bionicHeap, importStubs);
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
 
