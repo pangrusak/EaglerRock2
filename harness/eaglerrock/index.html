@@ -1480,7 +1480,7 @@ window.cronusProgram = (async () => {
       await loaded.initialize();
       say("ELF constructors completed. This probe does not start Android or launch the game.");
       ui("stage", "Runtime probe completed", "Runtime probe completed");
-      ui("detail", "Guest ELF initialization returned. Android lifecycle, JNI, graphics, audio, input and Bedrock startup remain separate work.");
+      ui("detail", "Guest ELF initialization returned with JNI 1.6 and the synthetic Android API " + loaded.androidApiLevel + " profile. Activity, AssetManager, graphics, audio, input and Bedrock startup remain incomplete.");
     } catch (error) {
       console.error("[EaglerRock runtime probe]", error);
       say("runtime probe stopped: " + (error?.stack || String(error)));
