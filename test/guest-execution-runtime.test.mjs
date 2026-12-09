@@ -1,0 +1,56 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createGuestExecutionRuntime } from "../src/runtime/guest-execution-runtime.mjs";
+
+function uleb(value) {
+  const out = [];
+  do { let byte = value & 0x7f; value >>>= 7; if (value) byte |= 0x80; out.push(byte); } while (value);
+  return out;
+}
+function wasmName(value) {
+  const bytes = [...new TextEncoder().encode(value)];
+  return [...uleb(bytes.length), ...bytes];
+}
+function section(id, payload) { return [id, ...uleb(payload.length), ...payload]; }
+function emptyRunModule() {
+  const bytes = [0,97,115,109,1,0,0,0];
+  bytes.push(...section(1,[1,0x60,1,0x7f,0]));
+  bytes.push(...section(2,[1,...wasmName("env"),...wasmName("memory"),2,3,16,0x80,0x80,4]));
+  bytes.push(...section(3,[1,0]));
+  bytes.push(...section(7,[2,...wasmName("memory"),2,0,...wasmName("run"),0,0]));
+  bytes.push(...section(10,[1,2,0,0x0b]));
+  return Uint8Array.from(bytes);
+}
+
+const manifest = {
+  format: "eaglerrock-wasm-dispatch-v1",
+  sharedMemory: true,
+  batches: [{ file: "batch-000000.wasm", start: "0x7000001000", end: "0x7000001004", functions: 1 }]
+};
+
+test("creates shared guest memory and rejects an entrypoint without translated code", async () => {
+  const runtime = createGuestExecutionRuntime({
+    initialMemoryPages: 2,
+    maximumMemoryPages: 16,
+    dispatchManifest: manifest,
+    loadBytes: async () => emptyRunModule()
+  });
+  assert.ok(runtime.memory.buffer instanceof SharedArrayBuffer);
+  assert.equal(runtime.stateGuestAddress >= 0xffff000000000000n, true);
+  await assert.rejects(runtime.invokeGuest(0x7000002000n), /No translated WASM function covers guest PC/);
+  assert.equal(runtime.stats().invocations, 0);
+  assert.equal(runtime.close(), true);
+  assert.throws(() => runtime.readRegister(0), /outside shared|closed/);
+});
+
+test("validates AArch64 argument count and register bounds", () => {
+  const runtime = createGuestExecutionRuntime({
+    initialMemoryPages: 2,
+    maximumMemoryPages: 16,
+    dispatchManifest: manifest,
+    loadBytes: async () => emptyRunModule()
+  });
+  assert.throws(() => runtime.writeRegister(31, 1n), /index must be 0 through 30/);
+  assert.throws(() => runtime.writeRegister(0, -1n), /outside uint64/);
+  return assert.rejects(runtime.invokeGuest(0x7000001000n, { args: Array(9).fill(0n) }), /at most eight/);
+});
