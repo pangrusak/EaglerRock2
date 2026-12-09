@@ -1,0 +1,197 @@
+import { createGuestMemoryMapper } from "./guest-memory.mjs";
+import { createWasmFunctionDispatcher } from "./wasm-function-dispatcher.mjs";
+
+const REGISTER_COUNT = 31;
+const SP_OFFSET = 31 * 8;
+const PC_OFFSET = 32 * 8;
+const STATE_BYTES = 33 * 8;
+
+function asUint64(value, label) {
+  let result;
+  try { result = BigInt(value); }
+  catch { throw new TypeError(label + " must be an integer"); }
+  if (result < 0n || result > 0xffffffffffffffffn) {
+    throw new RangeError(label + " is outside uint64");
+  }
+  return result;
+}
+
+/**
+ * Owns the first executable browser-side guest runtime layer:
+ * shared memory, guest-address mapping, register state, and lazy WASM dispatch.
+ *
+ * This is deliberately a function-entry execution engine, not an Android
+ * process emulator. Callers must supply a fully prepared dispatch manifest.
+ */
+export function createGuestExecutionRuntime({
+  memory = null,
+  initialMemoryPages = 256,
+  maximumMemoryPages = 32768,
+  maximumCachedBatches = 16,
+  dispatchManifest,
+  loadBytes,
+  guestMemory = null,
+  librarySet = null
+} = {}) {
+  if (memory === null) {
+    if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 1
+        || !Number.isSafeInteger(maximumMemoryPages)
+        || maximumMemoryPages < initialMemoryPages || maximumMemoryPages > 32768) {
+      throw new RangeError("Shared memory page limits must satisfy 1 <= initial <= maximum <= 32768");
+    }
+    memory = new WebAssembly.Memory({
+      initial: initialMemoryPages,
+      maximum: maximumMemoryPages,
+      shared: true
+    });
+  }
+  if (!(memory instanceof WebAssembly.Memory) || !(memory.buffer instanceof SharedArrayBuffer)) {
+    throw new TypeError("Guest execution requires shared WebAssembly.Memory");
+  }
+  if (librarySet !== null && typeof librarySet.runInitializers !== "function") {
+    throw new TypeError("librarySet must be the result of loadElfLibrarySet");
+  }
+
+  const mapper = guestMemory ?? createGuestMemoryMapper({
+    memory,
+    maximumBytes: Math.min(maximumMemoryPages * 65536, 0x7fffffff),
+    shared: true
+  });
+  if (mapper.memory !== memory || typeof mapper.allocateRuntime !== "function"
+      || typeof mapper.guestToOffset !== "function") {
+    throw new TypeError("guestMemory must be a mapper backed by the supplied shared memory");
+  }
+
+  const stateGuestAddress = mapper.allocateRuntime(STATE_BYTES, 16, "aarch64-register-state");
+  const statePointer = mapper.guestToOffset(stateGuestAddress, STATE_BYTES);
+  const view = () => new DataView(memory.buffer);
+  const dispatcher = createWasmFunctionDispatcher({
+    memory,
+    manifest: dispatchManifest,
+    loadBytes,
+    maxCachedBatches: maximumCachedBatches
+  });
+
+  let closed = false;
+  let invocationActive = false;
+  let initialized = false;
+  let finalized = false;
+  let invocationCount = 0;
+
+  function assertOpen() {
+    if (closed) throw new Error("Guest execution runtime is closed");
+  }
+
+  function writeRegister(index, value) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= REGISTER_COUNT) {
+      throw new RangeError("AArch64 general-purpose register index must be 0 through 30");
+    }
+    view().setBigUint64(statePointer + index * 8, asUint64(value, "x" + index), true);
+  }
+
+  function readRegister(index) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= REGISTER_COUNT) {
+      throw new RangeError("AArch64 general-purpose register index must be 0 through 30");
+    }
+    return view().getBigUint64(statePointer + index * 8, true);
+  }
+
+  async function invokeGuest(address, {
+    args = [],
+    stackPointer = 0n
+  } = {}) {
+    assertOpen();
+    if (invocationActive) throw new Error("Reentrant guest invocation is not supported yet");
+    if (!Array.isArray(args) || args.length > 8) {
+      throw new RangeError("Guest invocation accepts at most eight integer arguments (x0-x7)");
+    }
+    const pc = asUint64(address, "Guest entrypoint");
+    const sp = asUint64(stackPointer, "Guest stack pointer");
+    invocationActive = true;
+    try {
+      const registers = view();
+      new Uint8Array(memory.buffer, statePointer, STATE_BYTES).fill(0);
+      for (let index = 0; index < args.length; index++) {
+        writeRegister(index, args[index]);
+      }
+      registers.setBigUint64(statePointer + SP_OFFSET, sp, true);
+      registers.setBigUint64(statePointer + PC_OFFSET, pc, true);
+
+      const result = await dispatcher.run(statePointer);
+      if (!result.executed) {
+        throw new RangeError("No translated WASM function covers guest PC 0x" + pc.toString(16));
+      }
+      invocationCount++;
+      return Object.freeze({
+        x0: readRegister(0),
+        x1: readRegister(1),
+        pc: result.nextPc,
+        entrypoint: pc,
+        batch: result.batch,
+        invocation: invocationCount
+      });
+    } finally {
+      invocationActive = false;
+    }
+  }
+
+  async function initialize() {
+    assertOpen();
+    if (!librarySet) throw new Error("No linked ELF library set was supplied; constructors cannot be run");
+    if (initialized) throw new Error("Guest library initialization has already completed");
+    if (finalized) throw new Error("Guest runtime has already been finalized");
+    // The linker controls dependency-first order. Any unsupported constructor
+    // instruction/import fails through the real dispatcher and is not skipped.
+    librarySet.runInitializers(async address => {
+      await invokeGuest(address);
+    });
+    initialized = true;
+    return true;
+  }
+
+  async function finalize() {
+    assertOpen();
+    if (!librarySet || !initialized) {
+      throw new Error("Guest finalization requires a successfully initialized ELF library set");
+    }
+    if (finalized) throw new Error("Guest library finalizers have already run");
+    librarySet.runFinalizers(async address => {
+      // Finalizers are synchronous in the current ELF loader callback contract.
+      // Async dispatch is rejected rather than allowing teardown to race.
+      const pending = invokeGuest(address);
+      if (pending && typeof pending.then === "function") {
+        throw new Error("Async guest finalizer dispatch is not supported by the current linker contract");
+      }
+    });
+    finalized = true;
+    return true;
+  }
+
+  return Object.freeze({
+    memory,
+    guestMemory: mapper,
+    stateGuestAddress,
+    statePointer,
+    invokeGuest,
+    initialize,
+    finalize,
+    readRegister,
+    writeRegister,
+    stats() {
+      return Object.freeze({
+        invocations: invocationCount,
+        initialized,
+        finalized,
+        closed,
+        dispatcher: dispatcher.stats()
+      });
+    },
+    close() {
+      if (invocationActive) throw new Error("Cannot close the runtime during guest execution");
+      if (closed) return false;
+      dispatcher.clear();
+      closed = true;
+      return true;
+    }
+  });
+}
