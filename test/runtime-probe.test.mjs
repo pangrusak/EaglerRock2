@@ -34,3 +34,4 @@ test("runtime probe attempts the APK-registered GameActivity initializer after J
   const initialize=html.indexOf("await loaded.initializeGameActivity()",available);
   assert.ok(jni>=0 && available>jni && initialize>available);
   assert.ok(html.includes("did not register GameActivity.initializeNativeCode"));
+});
