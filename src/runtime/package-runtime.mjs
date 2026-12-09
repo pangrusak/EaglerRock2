@@ -147,8 +147,9 @@ export async function createPackagedGuestRuntime({
   });
   const bionicFileImports = registerBionicFileImports(runtime, bionicFileSystem, importStubs);
   await bionicFileSystem.primeStorage();
+  await bionicFileSystem.primePackageAssets(await listFiles("assets/"));
   const javaFileSystem = Object.freeze({
-    stat: path => bionicFileSystem.statInfo(path),
+    stat: (path, options) => bionicFileSystem.statInfoAsync(path, options),
     createFile: path => bionicFileSystem.createFile(path),
     mkdir: async (path, options) => { await bionicFileSystem.mkdir(path, options); return true; },
     unlink: async path => { await bionicFileSystem.unlink(path); return true; },
