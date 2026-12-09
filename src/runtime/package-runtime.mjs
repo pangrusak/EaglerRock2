@@ -209,29 +209,43 @@ export async function createPackagedGuestRuntime({
     onLog: (level, message) => logFileOutput(2, "[" + level + "] " + message)
   });
   const gameActivityClass = "com/google/androidgamesdk/GameActivity";
-  const gameActivityMethods = jniRuntime.registeredNatives.get(gameActivityClass);
-  const gameActivityInitializer = Array.isArray(gameActivityMethods)
-    ? gameActivityMethods.find(method => method.name === "initializeNativeCode"
-      && method.signature === "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/content/res/AssetManager;[BLandroid/content/res/Configuration;)J")
-    : null;
+  const gameActivityInitializerSignature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/content/res/AssetManager;[BLandroid/content/res/Configuration;)J";
   const jniNativeExports = new Map();
-  if (gameActivityInitializer) {
-    jniNativeExports.set("Java_com_google_androidgamesdk_GameActivity_initializeNativeCode", {
-      address: gameActivityInitializer.address
-    });
-  }
   jniHost.jniNativeExports = jniNativeExports;
-  const androidGameActivityRuntime = gameActivityInitializer
-    ? createAndroidGameActivityRuntime(jniHost, {
+  let androidGameActivityRuntime = null;
+  let jniOnLoadState = "not-started";
+
+  function findGameActivityInitializer() {
+    const methods = jniRuntime.registeredNatives.get(gameActivityClass);
+    return Array.isArray(methods)
+      ? methods.find(method => method.name === "initializeNativeCode"
+        && method.signature === gameActivityInitializerSignature) ?? null
+      : null;
+  }
+
+  function createGameActivityRuntime() {
+    if (jniOnLoadState !== "complete") {
+      throw new Error("JNI_OnLoad must complete before GameActivity initialization can be resolved");
+    }
+    if (androidGameActivityRuntime) return androidGameActivityRuntime;
+    const initializer = findGameActivityInitializer();
+    if (!initializer) {
+      throw new Error("APK JNI_OnLoad did not register GameActivity.initializeNativeCode; cannot start the Android game process");
+    }
+    jniNativeExports.set("Java_com_google_androidgamesdk_GameActivity_initializeNativeCode", {
+      address: initializer.address
+    });
+    androidGameActivityRuntime = createAndroidGameActivityRuntime(jniHost, {
       activity: javaActivity,
       assetManager: javaAssetManager,
       internalDataPath: jniHost.androidAppPaths.internalDataPath,
       externalDataPath: jniHost.androidAppPaths.externalDataPath,
       obbPath: jniHost.androidAppPaths.obbPath,
       maxDispatches: maxGuestDispatches
-    })
-    : null;
-  let jniOnLoadState = "not-started";
+    });
+    return androidGameActivityRuntime;
+  }
+
   async function invokeJniOnLoad() {
     if (jniOnLoadState !== "not-started") throw new Error("JNI_OnLoad has already been attempted");
     jniOnLoadState = "running";
@@ -271,13 +285,13 @@ export async function createPackagedGuestRuntime({
     javaActivity,
     bionicAssetImports,
     androidJavaFrameworkRuntime,
-    androidGameActivityRuntime,
-    gameActivityBootstrapAvailable: androidGameActivityRuntime !== null,
+    get androidGameActivityRuntime() { return androidGameActivityRuntime; },
+    get gameActivityBootstrapAvailable() {
+      return jniOnLoadState === "complete" && findGameActivityInitializer() !== null;
+    },
     initializeGameActivity: async () => {
-      if (!androidGameActivityRuntime) {
-        throw new Error("APK JNI_OnLoad did not register GameActivity.initializeNativeCode; cannot start the Android game process");
-      }
-      return androidGameActivityRuntime.initializeNativeCodeAsync();
+      const gameActivity = createGameActivityRuntime();
+      return gameActivity.initializeNativeCodeAsync();
     },
     invokeJniOnLoad,
     get jniOnLoadState() { return jniOnLoadState; },
