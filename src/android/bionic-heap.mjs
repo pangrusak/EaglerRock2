@@ -227,7 +227,7 @@ export function registerBionicHeapImports(runtime, heap, importStubs) {
     __malloc_usable_size(guest) { guest.setX(0, BigInt(heap.mallocUsableSize(guest.getX(0)))); },
     posix_memalign(guest) {
       const result = heap.posixMemalign(asSize(guest.getX(1)), asSize(guest.getX(2)));
-      if (guest.getX(0) !== 0n) writeU64(guest, guest.getX(0), result.pointer);
+      if (result.error === 0 && guest.getX(0) !== 0n) writeU64(guest, guest.getX(0), result.pointer);
       guest.setX(0, BigInt(result.error));
     },
     strdup(guest) {
