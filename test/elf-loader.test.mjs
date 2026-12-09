@@ -128,6 +128,46 @@ test("loads libraries from verified package paths in the runtime manifest", asyn
     DEP_BIAS + 0x1308n);
 });
 
+
+test("accepts declared external DT_NEEDED libraries for pre-relocated images", async () => {
+  const root = makeLibrary({ soname: "libroot.so", needed: "libandroid.so" });
+  const memory = makeMemory();
+  const loaded = await loadPackagedElfLibrarySet({
+    memory,
+    runtimeManifest: {
+      format: "eaglerrock-runtime-inputs-v1",
+      root: "lib/arm64-v8a/libroot.so",
+      externalDependencies: ["libandroid.so"],
+      unresolvedImports: [],
+      libraries: [{
+        apkEntry: "lib/arm64-v8a/libroot.so", linkerName: "libroot.so",
+        loadBias: "0x7000000000", relocationsApplied: 0,
+        packagedPath: "lib/libroot.so"
+      }]
+    },
+    readFile: async () => root
+  });
+  assert.equal(loaded.libraries.get("libandroid.so").external, true);
+  assert.deepEqual(loaded.initializationOrder.map(item => item.soname), ["libandroid.so", "libroot.so"]);
+});
+
+test("refuses packaged ELF images with unresolved native imports", async () => {
+  await assert.rejects(loadPackagedElfLibrarySet({
+    memory: makeMemory(),
+    runtimeManifest: {
+      format: "eaglerrock-runtime-inputs-v1",
+      root: "lib/root.so",
+      unresolvedImports: [{ consumer: "libroot.so", symbol: "missing" }],
+      libraries: [{
+        apkEntry: "lib/root.so", linkerName: "libroot.so",
+        loadBias: "0x7000000000", relocationsApplied: 0,
+        packagedPath: "lib/root.so"
+      }]
+    },
+    readFile: async () => makeLibrary({ soname: "libroot.so" })
+  }), /unresolved native imports/);
+});
+
 test("rejects unsafe package paths before reading any library", async () => {
   let reads = 0;
   await assert.rejects(loadPackagedElfLibrarySet({
