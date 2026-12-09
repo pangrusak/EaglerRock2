@@ -222,6 +222,10 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     [new URL("../src/android/bionic-system.mjs", import.meta.url), path.join(androidDirectory, "bionic-system.mjs")],
     [new URL("../src/android/bionic-files.mjs", import.meta.url), path.join(androidDirectory, "bionic-files.mjs")],
     [new URL("../src/android/opfs-storage.mjs", import.meta.url), path.join(androidDirectory, "opfs-storage.mjs")],
+    [new URL("../src/android/bionic-jni.mjs", import.meta.url), path.join(androidDirectory, "bionic-jni.mjs")],
+    [new URL("../src/android/bionic-jni-shared-state.mjs", import.meta.url), path.join(androidDirectory, "bionic-jni-shared-state.mjs")],
+    [new URL("../src/android/bionic-jni-monitors.mjs", import.meta.url), path.join(androidDirectory, "bionic-jni-monitors.mjs")],
+    [new URL("../src/android/android-java-framework.mjs", import.meta.url), path.join(androidDirectory, "android-java-framework.mjs")],
     [new URL("../src/android/bionic-tls.mjs", import.meta.url), path.join(androidDirectory, "bionic-tls.mjs")],
     [new URL("../src/elf/reader.mjs", import.meta.url), path.join(elfDirectory, "reader.mjs")],
     [new URL("../src/elf/constants.mjs", import.meta.url), path.join(elfDirectory, "constants.mjs")],
@@ -249,6 +253,11 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     bionicSystemModule: "android/bionic-system.mjs",
     bionicFileModule: "android/bionic-files.mjs",
     opfsStorageModule: "android/opfs-storage.mjs",
+    bionicJniModule: "android/bionic-jni.mjs",
+    bionicJniSharedStateModule: "android/bionic-jni-shared-state.mjs",
+    bionicJniMonitorsModule: "android/bionic-jni-monitors.mjs",
+    androidJavaFrameworkModule: "android/android-java-framework.mjs",
+    androidApiLevel: 35,
     bionicTlsModule: "android/bionic-tls.mjs",
     guestMemoryModule: "runtime/guest-memory.mjs",
     elfReaderModule: "elf/reader.mjs",
@@ -279,7 +288,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     relocatedLibraries: copiedLibraries,
     blockers: [
       "Normal browser game startup remains gated by the non-bootable status; the opt-in runtime probe now loads the PAK module graph and attempts ELF constructors, but no Android process lifecycle or game loop is wired.",
-      "The Bionic memory/string, bounded heap, static TLS template, initial pthread mutex/condition/rwlock synchronization and key/value slots, POSIX file-descriptor subset and optional OPFS persistence are present; pthread_create/join, per-thread TLS lifecycle/destructors, JNI and many Android APIs remain incomplete.",
+      "The Bionic memory/string, bounded heap, static TLS template, initial pthread mutex/condition/rwlock synchronization and key/value slots, POSIX file-descriptor subset, optional OPFS persistence, partial JNI invocation tables and Java system/File bridges are present; pthread_create/join, per-thread TLS lifecycle/destructors, Activity/AssetManager and much of the Android Java API remain incomplete.",
       "The actual APK constructor chain has not yet been validated; unresolved imports, unsupported relocations or guest instructions will stop the probe at the first real failure.",
       "Android activity lifecycle, graphics, audio, input, persistent storage integration, and Bedrock game startup are not yet complete."
     ]
