@@ -10,6 +10,7 @@ import { createBionicFileSystem, registerBionicFileImports } from "../android/bi
 import { createOpfsFileStore } from "../android/opfs-storage.mjs";
 import { registerBionicJniRuntime } from "../android/bionic-jni.mjs";
 import { registerAndroidJavaFramework } from "../android/android-java-framework.mjs";
+import { createAndroidGameActivityRuntime } from "../android/android-game-activity.mjs";
 import { createBionicAssetManager } from "../android/bionic-assets.mjs";
 
 function parseJsonBytes(bytes, label) {
@@ -172,6 +173,26 @@ export async function createPackagedGuestRuntime({
   };
   const jniRuntime = registerBionicJniRuntime(jniHost);
   jniHost.jniRuntime = jniRuntime;
+  jniHost.maxDispatches = maxGuestDispatches;
+  jniHost.androidAppPaths = {
+    internalDataPath: "/data/user/0/com.mojang.minecraftpe/files",
+    externalDataPath: "/storage/emulated/0/Android/data/com.mojang.minecraftpe/files",
+    obbPath: "/storage/emulated/0/Android/obb/com.mojang.minecraftpe"
+  };
+  jniHost.callGuestFunctionAsync = async (address, args) => {
+    const result = await runtime.invokeGuest(address, { args });
+    return Object.freeze({ value: result.x0, dispatches: result.dispatches, result });
+  };
+  jniHost.callRegisteredNativeAsync = async (className, methodName, signature, receiver, args = []) => {
+    const methods = jniRuntime.registeredNatives.get(className);
+    const method = Array.isArray(methods)
+      ? methods.find(item => item.name === methodName && item.signature === signature) : null;
+    if (!method) throw new Error("APK has not registered native method " + className + "." + methodName + signature);
+    const result = await runtime.invokeGuest(method.address, {
+      args: [jniRuntime.jniEnvPointer, BigInt(receiver), ...args]
+    });
+    return Object.freeze({ value: result.x0, dispatches: result.dispatches, result });
+  };
   const assetManager = createBionicAssetManager({
     readAsset: path => readFile("assets/" + path),
     listAssets: listFiles,
@@ -187,6 +208,29 @@ export async function createPackagedGuestRuntime({
     filesystem: javaFileSystem,
     onLog: (level, message) => logFileOutput(2, "[" + level + "] " + message)
   });
+  const gameActivityClass = "com/google/androidgamesdk/GameActivity";
+  const gameActivityMethods = jniRuntime.registeredNatives.get(gameActivityClass);
+  const gameActivityInitializer = Array.isArray(gameActivityMethods)
+    ? gameActivityMethods.find(method => method.name === "initializeNativeCode"
+      && method.signature === "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/content/res/AssetManager;[BLandroid/content/res/Configuration;)J")
+    : null;
+  const jniNativeExports = new Map();
+  if (gameActivityInitializer) {
+    jniNativeExports.set("Java_com_google_androidgamesdk_GameActivity_initializeNativeCode", {
+      address: gameActivityInitializer.address
+    });
+  }
+  jniHost.jniNativeExports = jniNativeExports;
+  const androidGameActivityRuntime = gameActivityInitializer
+    ? createAndroidGameActivityRuntime(jniHost, {
+      activity: javaActivity,
+      assetManager: javaAssetManager,
+      internalDataPath: jniHost.androidAppPaths.internalDataPath,
+      externalDataPath: jniHost.androidAppPaths.externalDataPath,
+      obbPath: jniHost.androidAppPaths.obbPath,
+      maxDispatches: maxGuestDispatches
+    })
+    : null;
   let jniOnLoadState = "not-started";
   async function invokeJniOnLoad() {
     if (jniOnLoadState !== "not-started") throw new Error("JNI_OnLoad has already been attempted");
@@ -227,6 +271,14 @@ export async function createPackagedGuestRuntime({
     javaActivity,
     bionicAssetImports,
     androidJavaFrameworkRuntime,
+    androidGameActivityRuntime,
+    gameActivityBootstrapAvailable: androidGameActivityRuntime !== null,
+    initializeGameActivity: async () => {
+      if (!androidGameActivityRuntime) {
+        throw new Error("APK JNI_OnLoad did not register GameActivity.initializeNativeCode; cannot start the Android game process");
+      }
+      return androidGameActivityRuntime.initializeNativeCodeAsync();
+    },
     invokeJniOnLoad,
     get jniOnLoadState() { return jniOnLoadState; },
     androidApiLevel: configuredApiLevel,
