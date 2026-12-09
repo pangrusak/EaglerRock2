@@ -69,7 +69,7 @@ The writer uses the imported harness loader's raw group offsets, Brotli kind-1 e
 npm run serve:web
 ```
 
-The ERPAK001 development shell is separate from the imported harness PAK format. After a successful APK build, run `npm run serve:harness` from the repository root and open `http://localhost:8000/?proxy=`. The launcher defaults to EaglerRock artifact mode, loads the generated index, package metadata, and PAK files from `/artifacts/`, downloads and caches the PAK, then stops with the exact boot blockers recorded by the build instead of pretending the game started. The PAK-to-runtime loader is now packaged and tested, but the browser launcher does not yet call it.
+The ERPAK001 development shell is separate from the imported harness PAK format. After a successful APK build, run `npm run serve:harness` from the repository root and open `http://localhost:8000/?proxy=`. The launcher defaults to EaglerRock artifact mode, loads the generated index, package metadata, and PAK files from `/artifacts/`, downloads and caches the PAK, then stops with the exact boot blockers recorded by the build instead of pretending the game started. The opt-in `?runtimeProbe=1&music=0&proxy=` diagnostic mode loads the PAK module graph, maps relocated ELF libraries, registers implemented Bionic imports, and attempts the ELF constructor chain. It stops and reports the first real blocker; it does not launch Android or claim a playable game.
 
 ## Tests
 
