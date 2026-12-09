@@ -215,7 +215,8 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     [new URL("../src/elf/reader.mjs", import.meta.url), path.join(elfDirectory, "reader.mjs")],
     [new URL("../src/elf/constants.mjs", import.meta.url), path.join(elfDirectory, "constants.mjs")],
     [new URL("../src/elf/dynamic-linker.mjs", import.meta.url), path.join(elfDirectory, "dynamic-linker.mjs")],
-    [new URL("../src/elf/linker-scope.mjs", import.meta.url), path.join(elfDirectory, "linker-scope.mjs")]
+    [new URL("../src/elf/linker-scope.mjs", import.meta.url), path.join(elfDirectory, "linker-scope.mjs")],
+    [new URL("../src/elf/loader.mjs", import.meta.url), path.join(elfDirectory, "loader.mjs")]
   ]) {
     const source = fileURLToPath(sourceUrl);
     const stat = await lstat(source);
@@ -232,6 +233,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     elfReaderModule: "elf/reader.mjs",
     elfDynamicLinkerModule: "elf/dynamic-linker.mjs",
     elfLinkScopeModule: "elf/linker-scope.mjs",
+    elfLoaderModule: "elf/loader.mjs",
     apkManifest: apkManifestCopied ? "eaglerrock-apk-manifest.json" : null,
     androidResourcesRoot: copiedAndroidResources ? "assets/android-resources/" : null,
     root: plan.root,
