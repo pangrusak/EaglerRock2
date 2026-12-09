@@ -8,14 +8,14 @@ const ROOT_BIAS = 0x7000000000n;
 const DEP_BIAS = 0x7000100000n;
 
 function makeLibrary({ soname, needed = null, definedTarget = false, relocation = false,
-  constructors = false, relocationType = 257 } = {}) {
+  constructors = false, relocationType = 257, noDynamic = false } = {}) {
   const bytes = new Uint8Array(1024);
   const view = new DataView(bytes.buffer);
   bytes.set(ELF.MAGIC);
   view.setUint8(4, 2); view.setUint8(5, 1); view.setUint8(6, 1);
   view.setUint16(16, ELF.ET_DYN, true); view.setUint16(18, ELF.EM_AARCH64, true);
   view.setUint32(20, 1, true); view.setBigUint64(32, 64n, true);
-  view.setUint16(52, 64, true); view.setUint16(54, 56, true); view.setUint16(56, 2, true);
+  view.setUint16(52, 64, true); view.setUint16(54, 56, true); view.setUint16(56, noDynamic ? 1 : 2, true);
 
   // One file-backed PT_LOAD segment, with spare zero-filled BSS at the end.
   view.setUint32(64, ELF.PT_LOAD, true); view.setUint32(68, ELF.PF_R | ELF.PF_W | ELF.PF_X, true);
@@ -79,12 +79,14 @@ function makeLibrary({ soname, needed = null, definedTarget = false, relocation 
     view.setBigUint64(finiArrayOffset + 8, ROOT_BIAS + 0x1350n, true);
   }
 
-  view.setUint32(120, ELF.PT_DYNAMIC, true);
-  view.setBigUint64(128, BigInt(dynamicOffset), true);
-  view.setBigUint64(136, 0x1000n + BigInt(dynamicOffset), true);
-  view.setBigUint64(152, BigInt(tags.length * 16), true);
-  view.setBigUint64(160, BigInt(tags.length * 16), true);
-  view.setBigUint64(168, 8n, true);
+  if (!noDynamic) {
+    view.setUint32(120, ELF.PT_DYNAMIC, true);
+    view.setBigUint64(128, BigInt(dynamicOffset), true);
+    view.setBigUint64(136, 0x1000n + BigInt(dynamicOffset), true);
+    view.setBigUint64(152, BigInt(tags.length * 16), true);
+    view.setBigUint64(160, BigInt(tags.length * 16), true);
+    view.setBigUint64(168, 8n, true);
+  }
   return bytes;
 }
 
@@ -92,6 +94,18 @@ function makeMemory() {
   const wasm = new WebAssembly.Memory({ initial: 1, maximum: 32, shared: true });
   return createGuestMemoryMapper({ memory: wasm, maximumBytes: 2 * 1024 * 1024 });
 }
+
+
+test("loads an ET_DYN image with no PT_DYNAMIC segment", () => {
+  const plain = makeLibrary({ soname: "libplain.so", noDynamic: true });
+  const loaded = loadElfLibrarySet({
+    memory: makeMemory(),
+    rootName: "libplain.so",
+    libraries: [{ name: "libplain.so", bytes: plain, loadBias: ROOT_BIAS }]
+  });
+  assert.equal(loaded.libraries.get("libplain.so").relocationsApplied, 0);
+  assert.deepEqual(loaded.initializationOrder.map(item => item.soname), ["libplain.so"]);
+});
 
 test("maps all dependencies before resolving and applying cross-library relocations", () => {
   const dependency = makeLibrary({ soname: "libdep.so", definedTarget: true });
