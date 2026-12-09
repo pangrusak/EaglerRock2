@@ -179,6 +179,18 @@ export function loadElfLibrarySet({
       }));
       continue;
     }
+    if (library.elf.tlsSegments.length > 1) {
+      throw new ElfFormatError("Multiple PT_TLS segments in one library are not supported: " + library.soname);
+    }
+    const tlsSegment = library.elf.tlsSegments[0] ?? null;
+    const tls = tlsSegment ? Object.freeze({
+      moduleId: Number(library.tlsModuleId),
+      fileSize: tlsSegment.fileSize,
+      memorySize: tlsSegment.memorySize,
+      alignment: tlsSegment.alignment,
+      templateAddress: "0x" + (library.loadBias + BigInt(tlsSegment.virtualAddress)).toString(16),
+      virtualAddress: "0x" + BigInt(tlsSegment.virtualAddress).toString(16)
+    }) : null;
     const initArray = readPointerArray(memory, library.loadBias, library.dynamic.initArray, library.soname + " DT_INIT_ARRAY");
     const finiArray = readPointerArray(memory, library.loadBias, library.dynamic.finiArray, library.soname + " DT_FINI_ARRAY");
     const init = library.dynamic.init === null || library.dynamic.init === 0n ? null : library.loadBias + library.dynamic.init;
@@ -192,6 +204,7 @@ export function loadElfLibrarySet({
       entry: library.elf.entry === 0 ? null : library.loadBias + BigInt(library.elf.entry),
       mapping: library.mapping,
       tlsModuleId: library.tlsModuleId,
+      tls,
       init,
       initArray: Object.freeze(initArray),
       fini,
