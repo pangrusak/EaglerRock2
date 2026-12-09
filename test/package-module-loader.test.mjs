@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
+import "../harness/eaglerrock/package-module-loader.js";
+const {
   collectPackageModuleGraph,
   packageModuleSpecifiers,
   resolvePackageModulePath,
   rewritePackageModuleImports
-} from "../harness/eaglerrock/package-module-loader.mjs";
+} = globalThis.EaglerRockPackageModuleLoader;
 
 const encoder=new TextEncoder();
 
