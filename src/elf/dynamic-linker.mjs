@@ -57,7 +57,7 @@ function makeVaddrReader(bytes, elf) {
 }
 
 /** Parse the PT_DYNAMIC metadata needed to construct a dependency graph and apply RELA relocations. */
-export function parseElfDynamic(bytes, elf) {
+export function parseElfDynamic(bytes, elf, { metadataOnly = false } = {}) {
   if (!(bytes instanceof Uint8Array) || !elf || !Array.isArray(elf.loadSegments)) {
     throw new TypeError("parseElfDynamic requires ELF bytes and parseElf64 metadata");
   }
@@ -113,11 +113,21 @@ export function parseElfDynamic(bytes, elf) {
   }
   const stringAt = value => readCString(strings, checkedNumber(value, "Dynamic string index"), strings.length, "dynamic");
   const needed = neededOffsets.map(stringAt);
+  const sonameOffset = one(DT.SONAME);
+  const soname = sonameOffset === null ? null : stringAt(sonameOffset);
+  if (metadataOnly) {
+    return Object.freeze({
+      needed: Object.freeze(needed), soname, symbols: Object.freeze([]),
+      symbolTableComplete: true, relocations: Object.freeze([]),
+      init: one(DT.INIT), fini: one(DT.FINI),
+      initArray: array(DT.INIT_ARRAY, DT.INIT_ARRAYSZ, "DT_INIT_ARRAY"),
+      finiArray: array(DT.FINI_ARRAY, DT.FINI_ARRAYSZ, "DT_FINI_ARRAY"),
+      metadataOnly: true
+    });
+  }
   for (const tag of [DT.VERSYM, DT.VERNEED, DT.VERNEEDNUM]) {
     if (tags.has(tag)) throw new ElfFormatError("ELF symbol version metadata is not yet supported", { tag });
   }
-  const sonameOffset = one(DT.SONAME);
-  const soname = sonameOffset === null ? null : stringAt(sonameOffset);
 
   for (const tag of [DT.REL, DT.RELSZ, DT.RELENT, DT.RELR, DT.RELRSZ, DT.RELRENT,
     DT.ANDROID_REL, DT.ANDROID_RELSZ, DT.ANDROID_RELA, DT.ANDROID_RELASZ,
