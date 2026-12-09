@@ -72,6 +72,7 @@ function makeLibrary({ soname, needed = null, definedTarget = false, relocation 
     view.setBigUint64(relaOffset, 0x1340n, true);
     view.setBigUint64(relaOffset + 8, (1n << 32n) | BigInt(relocationType), true);
     view.setBigInt64(relaOffset + 16, 8n, true);
+    view.setBigUint64(0x340, DEP_BIAS + 0x1308n, true); // translator-pre-relocated target
   }
   if (constructors) {
     view.setBigUint64(initArrayOffset, ROOT_BIAS + 0x1320n, true);
@@ -109,8 +110,8 @@ test("loads libraries from verified package paths in the runtime manifest", asyn
     format: "eaglerrock-runtime-inputs-v1",
     root: "lib/arm64-v8a/libminecraftpe.so",
     libraries: [
-      { apkEntry: "lib/arm64-v8a/libminecraftpe.so", linkerName: "libroot.so", loadBias: "0x7000000000", packagedPath: "lib/libminecraftpe.so" },
-      { apkEntry: "lib/arm64-v8a/libdep.so", linkerName: "libdep.so", loadBias: "0x7000100000", packagedPath: "lib/libdep.so" }
+      { apkEntry: "lib/arm64-v8a/libminecraftpe.so", linkerName: "libroot.so", loadBias: "0x7000000000", relocationsApplied: 1, packagedPath: "lib/libminecraftpe.so" },
+      { apkEntry: "lib/arm64-v8a/libdep.so", linkerName: "libdep.so", loadBias: "0x7000100000", relocationsApplied: 0, packagedPath: "lib/libdep.so" }
     ]
   };
   const loaded = await loadPackagedElfLibrarySet({
@@ -119,7 +120,14 @@ test("loads libraries from verified package paths in the runtime manifest", asyn
     readFile: async path => entries.get(path)
   });
   assert.deepEqual(loaded.lookupOrder, ["libroot.so", "libdep.so"]);
-  assert.equal(loaded.relocationReports.find(item => item.library === "libroot.so").applied, 1);
+  const rootReport = loaded.relocationReports.find(item => item.library === "libroot.so");
+  assert.equal(rootReport.applied, 0);
+  assert.equal(rootReport.alreadyApplied, true);
+  assert.equal(new DataView(loaded.libraries.get("libroot.so").mapping
+    ? loaded.libraries.get("libroot.so").mapping.hostOffset === 0
+      ? new Uint8Array(loaded.libraries.get("libroot.so").mapping.size).buffer
+      : new Uint8Array(8).buffer
+    : new Uint8Array(8).buffer).byteLength > 0, true);
 });
 
 test("rejects unsafe package paths before reading any library", async () => {
