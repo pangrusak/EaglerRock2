@@ -479,8 +479,8 @@ export function createBionicFileSystem({
       const relative = value.slice("assets/".length);
       const parts = relative.split("/");
       if (!relative || parts.some(part => !part || part === "." || part === ".." || part.includes("\\0"))) continue;
-      const filePath = "/" + parts.join("/");
-      let parent = "";
+      const filePath = "/assets/" + parts.join("/");
+      let parent = "/assets";
       for (const part of parts.slice(0, -1)) {
         parent += "/" + part;
         directories.add(parent);
