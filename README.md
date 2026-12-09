@@ -18,6 +18,7 @@ Implemented:
 - Bounded Bionic memory/string imports and a first-fit guest heap with allocation/free/coalescing, calloc/realloc, aligned allocation, POSIX allocation, usable-size reporting, and strict invalid/double-free detection.
 - An explicit Bionic pthread synchronization subset for shared-memory mutexes, rwlocks, spinlocks, attributes, thread identity and yielding; contended blocking calls return `ENOTSUP` on the browser UI thread rather than freezing it.
 - Bionic process, clock, nanosleep, uname, sysconf, hostname, and secure-random imports with AArch64 structure layouts and POSIX errno behavior.
+- A bounded POSIX file-descriptor/VFS subset for APK asset reads, guest file creation and updates, stat/seek/truncate/rename, with automatic OPFS-backed persistence when the browser supports it.
 - Sequential async ELF constructor/finalizer driving through translated guest entrypoints; constructor failures stop startup and cannot be retried blindly.
 - Tested WASM function-module combiner, now used to bundle translated functions into address-dispatched shared-memory modules.
 - Deterministic ERPAK001 development package builder and browser reader.
