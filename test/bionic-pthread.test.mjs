@@ -78,11 +78,11 @@ test("registers and executes pthread mutex and rwlock imports using guest shared
   assert.equal((await runtime.invokeGuest(0x7000003054n,{args:[onceAddress,0x7000001000n]})).x0,0n);
   assert.equal(new DataView(guestMemory.readGuest(onceAddress,4).buffer).getInt32(0,true),2);
   assert.equal((await runtime.invokeGuest(0x7000003054n,{args:[onceAddress,0x7000001000n]})).x0,0n);
-  guestMemory.writeGuest(base+96n,new TextEncoder().encode("render-main\\0"));
+  guestMemory.writeGuest(base+96n,new TextEncoder().encode("render-main\0"));
   assert.equal((await runtime.invokeGuest(0x7000003058n,{args:[1n,base+96n]})).x0,0n);
   assert.equal((await runtime.invokeGuest(0x7000003060n,{args:[]})).x0,1n);
   assert.equal((await runtime.invokeGuest(0x700000305cn,{args:[1n,base+112n,16n]})).x0,0n);
-  assert.equal(new TextDecoder().decode(guestMemory.readGuest(base+112n,12)),"render-main\\0");
+  assert.equal(new TextDecoder().decode(guestMemory.readGuest(base+112n,12)),"render-main\0");
   runtime.close();
 });
 
