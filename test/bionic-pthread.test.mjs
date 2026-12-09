@@ -23,7 +23,9 @@ test("registers and executes pthread mutex and rwlock imports using guest shared
     ["pthread_rwlock_wrlock",0x7000003018n],["pthread_rwlock_unlock",0x700000301cn],
     ["pthread_rwlock_trywrlock",0x7000003020n],
     ["pthread_mutexattr_init",0x7000003024n],["pthread_mutexattr_settype",0x7000003028n],
-    ["pthread_mutexattr_destroy",0x700000302cn]
+    ["pthread_mutexattr_destroy",0x700000302cn],
+    ["pthread_key_create",0x7000003030n],["pthread_setspecific",0x7000003034n],
+    ["pthread_getspecific",0x7000003038n],["pthread_key_delete",0x700000303cn]
   ].map(([name,address])=>({name,address:"0x"+address.toString(16)}));
   const report=registerBionicPthreadImports(runtime,stubs);
   assert.equal(report.registered.length,stubs.length);
