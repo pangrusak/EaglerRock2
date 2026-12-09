@@ -124,6 +124,7 @@ test("loads libraries from verified package paths in the runtime manifest", asyn
   const rootReport = loaded.relocationReports.find(item => item.library === "libroot.so");
   assert.equal(rootReport.applied, 0);
   assert.equal(rootReport.alreadyApplied, true);
+  assert.equal(rootReport.translatedApplied, 1);
   assert.equal(new DataView(memory.readGuest(ROOT_BIAS + 0x1340n, 8).buffer).getBigUint64(0, true),
     DEP_BIAS + 0x1308n);
 });
