@@ -61,7 +61,11 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
       importStubs: [
         { name: "__tls_get_addr", address: "0x7000003000" },
         { name: "malloc", address: "0x7000003004" },
-        { name: "free", address: "0x7000003008" }
+        { name: "free", address: "0x7000003008" },
+        { name: "pthread_mutex_init", address: "0x700000300c" },
+        { name: "pthread_mutex_lock", address: "0x7000003010" },
+        { name: "pthread_mutex_trylock", address: "0x7000003014" },
+        { name: "pthread_mutex_unlock", address: "0x7000003018" }
       ]
     }))],
     ["code/eaglerrock-dispatch-manifest.json", new TextEncoder().encode(JSON.stringify({
@@ -93,6 +97,13 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.deepEqual(loaded.bionicTlsImports.registered, ["__tls_get_addr"]);
   assert.equal(loaded.bionicMemoryImports.delegated[0].name, "__tls_get_addr");
   assert.deepEqual(loaded.bionicHeapImports.registered.map(item => item.name), ["malloc", "free"]);
+  assert.deepEqual(loaded.bionicPthreadImports.registered, ["pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock"]);
+  const mutexAddress = tlsIndexAddress + 16n;
+  loaded.guestMemory.mapRegion({ guestAddress: mutexAddress, size: 16, permissions: "rw", name: "pthread-mutex" });
+  assert.equal((await loaded.runtime.invokeGuest(0x700000300cn, { args: [mutexAddress] })).x0, 0n);
+  assert.equal((await loaded.runtime.invokeGuest(0x7000003010n, { args: [mutexAddress] })).x0, 0n);
+  assert.equal((await loaded.runtime.invokeGuest(0x7000003014n, { args: [mutexAddress] })).x0, 16n);
+  assert.equal((await loaded.runtime.invokeGuest(0x7000003018n, { args: [mutexAddress] })).x0, 0n);
   const heapPointer = await loaded.runtime.invokeGuest(0x7000003004n, { args: [96n] });
   assert.ok(heapPointer.x0 > 0n);
   await loaded.runtime.invokeGuest(0x7000003008n, { args: [heapPointer.x0] });
