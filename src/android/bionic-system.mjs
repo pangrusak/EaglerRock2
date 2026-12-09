@@ -44,9 +44,7 @@ function readTimespec(guest, address) {
   if (seconds < 0n || nanoseconds < 0n || nanoseconds >= 1_000_000_000n) {
     throw new RangeError("timespec has invalid seconds or nanoseconds");
   }
-  const total = seconds * 1_000_000_000n + nanoseconds;
-  if (total > MAX_SLEEP_NS) throw new RangeError("sleep duration exceeds the one-year runtime limit");
-  return total;
+  return seconds * 1_000_000_000n + nanoseconds;
 }
 
 async function sleepNanoseconds(total) {
@@ -159,6 +157,7 @@ export function registerBionicSystemImports(runtime, importStubs, {
     async nanosleep(guest) {
       try {
         const duration = readTimespec(guest, guest.getX(0));
+        if (duration > MAX_SLEEP_NS) throw new RangeError("sleep duration exceeds the one-year runtime limit");
         await sleepNanoseconds(duration);
         guest.setX(0, 0n);
       } catch (error) {
@@ -179,6 +178,7 @@ export function registerBionicSystemImports(runtime, importStubs, {
           const nowNs = BigInt(Math.floor(now * 1_000_000));
           duration = requested > nowNs ? requested - nowNs : 0n;
         }
+        if (duration > MAX_SLEEP_NS) return guest.setX(0, BigInt(EINVAL));
         await sleepNanoseconds(duration);
         guest.setX(0, 0n);
       } catch (error) {
