@@ -104,8 +104,7 @@ export function registerBionicSystemImports(runtime, importStubs, {
         [0, 131072], // _SC_ARG_MAX
         [2, 100], // _SC_CLK_TCK
         [4, 1024], // _SC_OPEN_MAX
-        [29, PAGE_SIZE], // _SC_PAGESIZE
-        [30, PAGE_SIZE], // _SC_PAGE_SIZE
+        [30, PAGE_SIZE], // _SC_PAGESIZE / _SC_PAGE_SIZE
         [83, 1], // _SC_NPROCESSORS_CONF: single execution agent currently exposed
         [84, 1] // _SC_NPROCESSORS_ONLN
       ]);
@@ -212,7 +211,8 @@ export function registerBionicSystemImports(runtime, importStubs, {
     const address = BigInt(stub.address), key = address.toString(16) + ":" + stub.name;
     if (seen.has(key)) continue;
     seen.add(key);
-    const handler = handlers[stub.name];
+    const handler = stub.name === "android_get_device_api_level" && apiLevel === null
+      ? null : handlers[stub.name];
     if (!handler) { unhandled.push({ name: stub.name, address: "0x" + address.toString(16) }); continue; }
     runtime.registerImport(address, handler, stub.name);
     registered.push({ name: stub.name, address: "0x" + address.toString(16) });
