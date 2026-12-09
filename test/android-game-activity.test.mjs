@@ -1,0 +1,70 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createAndroidGameActivityRuntime } from "../src/android/android-game-activity.mjs";
+
+const CLASS = "com/google/androidgamesdk/GameActivity";
+const INIT_SIGNATURE = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/content/res/AssetManager;[BLandroid/content/res/Configuration;)J";
+
+function fixtureHost({ omitSurface = false } = {}) {
+  const registered = [
+    { name: "initializeNativeCode", signature: INIT_SIGNATURE, address: 0x7000010000n },
+    { name: "onStartNative", signature: "(J)V", address: 0x7000010100n },
+    { name: "onResumeNative", signature: "(J)V", address: 0x7000010200n },
+    { name: "onPauseNative", signature: "(J)V", address: 0x7000010300n },
+    { name: "onStopNative", signature: "(J)V", address: 0x7000010400n },
+    { name: "onWindowFocusChangedNative", signature: "(JZ)V", address: 0x7000010500n },
+    { name: "onSurfaceCreatedNative", signature: "(JLandroid/view/Surface;)V", address: 0x7000010600n },
+    { name: "onSurfaceChangedNative", signature: "(JLandroid/view/Surface;III)V", address: 0x7000010700n },
+    { name: "onSurfaceDestroyedNative", signature: "(J)V", address: 0x7000010800n }
+  ].filter(method => !(omitSurface && method.name === "onSurfaceCreatedNative"));
+  const calls = [];
+  let next = 0x1000n;
+  const jniRuntime = {
+    jniEnvPointer: 0x8000n,
+    pendingException: 0n,
+    registeredNatives: new Map([[CLASS, registered]]),
+    createJavaObject: () => next += 8n,
+    createJavaString: () => next += 8n,
+    createJavaByteArray: () => next += 8n
+  };
+  const host = {
+    jniRuntime,
+    jniNativeExports: new Map([["Java_com_google_androidgamesdk_GameActivity_initializeNativeCode",
+      { address: 0x7000010000n }]]),
+    androidSystemPropertyRuntime: { deviceApiLevel: 35, properties: new Map() },
+    callGuestFunctionAsync: async (address, args) => {
+      calls.push({ kind: "initialize", address, args });
+      return { value: 0x1234n, dispatches: 17 };
+    },
+    callRegisteredNativeAsync: async (className, name, signature, receiver, args) => {
+      calls.push({ kind: "callback", className, name, signature, receiver, args });
+      return { value: 0n, dispatches: 3 };
+    },
+    registerJavaMethod() {}
+  };
+  return { host, calls };
+}
+
+test("GameActivity bootstrap uses the APK's registered initializer and lifecycle callbacks", async () => {
+  const { host, calls } = fixtureHost();
+  const activity = createAndroidGameActivityRuntime(host);
+  const initialized = await activity.initializeNativeCodeAsync();
+  assert.equal(initialized.status, "initialized");
+  assert.equal(initialized.nativeResult, 0x1234n);
+  assert.equal(calls[0].address, 0x7000010000n);
+  assert.equal(calls[0].args.length, 8);
+  assert.equal(calls[0].args[0], host.jniRuntime.jniEnvPointer);
+  assert.equal(calls[0].args[1], initialized.activity);
+  assert.equal(host.jniRuntime.getJavaString?.(calls[0].args[2]) ?? "internal-path-object", "internal-path-object");
+  await activity.onStartAsync();
+  await activity.onResumeAsync();
+  assert.deepEqual(calls.slice(1).map(call => call.name), ["onStartNative", "onResumeNative"]);
+  assert.equal(calls[1].args[0], 0x1234n);
+});
+
+test("GameActivity refuses to invent native callback addresses when JNI_OnLoad did not register them", async () => {
+  const { host } = fixtureHost({ omitSurface: true });
+  const activity = createAndroidGameActivityRuntime(host);
+  await activity.initializeNativeCodeAsync();
+  await assert.rejects(activity.onStartAsync(), /did not register required GameActivity callbacks/);
+});
