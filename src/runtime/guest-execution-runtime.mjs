@@ -178,6 +178,24 @@ export function createGuestExecutionRuntime({
     return guestAddress;
   }
 
+  function registerRuntimeImport(address, handler, name) {
+    assertOpen();
+    const guestAddress = asUint64(address, "Runtime import address");
+    if ((guestAddress & 3n) !== 0n) throw new RangeError("Runtime import address must be 4-byte aligned");
+    if (typeof handler !== "function") throw new TypeError("Runtime import handler must be a function");
+    if (typeof name !== "string" || !name) throw new TypeError("Runtime import name must be non-empty");
+    mapper.guestToOffset(guestAddress, 4);
+    if (imports.has(guestAddress)) throw new RangeError("An import handler is already registered at 0x" + guestAddress.toString(16));
+    for (const batch of dispatchManifest.batches) {
+      if (guestAddress >= BigInt(batch.start) && guestAddress < BigInt(batch.end)) {
+        throw new RangeError("Runtime import address overlaps translated WASM code");
+      }
+    }
+    imports.set(guestAddress, handler);
+    importNames.set(guestAddress, name);
+    return guestAddress;
+  }
+
   function createGuestContext() {
     const current = () => new DataView(memory.buffer);
     return Object.freeze({
@@ -304,6 +322,7 @@ export function createGuestExecutionRuntime({
     get stack() { return stack; },
     invokeGuest,
     registerImport,
+    registerRuntimeImport,
     initialize,
     finalize,
     readRegister,
