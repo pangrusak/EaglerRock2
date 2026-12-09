@@ -92,6 +92,7 @@ export function parseElfDynamic(bytes, elf) {
       if (required) throw new ElfFormatError("PT_DYNAMIC is missing required tag " + tag);
       return null;
     }
+    if (values.length !== 1) throw new ElfFormatError("PT_DYNAMIC repeats singleton tag " + tag);
     return values[0];
   };
   const strtab = one(DT.STRTAB, neededOffsets.length > 0 || one(DT.SONAME) !== null);
@@ -104,6 +105,9 @@ export function parseElfDynamic(bytes, elf) {
   }
   const stringAt = value => readCString(strings, checkedNumber(value, "Dynamic string index"), strings.length, "dynamic");
   const needed = neededOffsets.map(stringAt);
+  for (const tag of [DT.VERSYM, DT.VERNEED, DT.VERNEEDNUM]) {
+    if (tags.has(tag)) throw new ElfFormatError("ELF symbol version metadata is not yet supported", { tag });
+  }
   const sonameOffset = one(DT.SONAME);
   const soname = sonameOffset === null ? null : stringAt(sonameOffset);
 
