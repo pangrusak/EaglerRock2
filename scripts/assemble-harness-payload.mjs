@@ -267,7 +267,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     relocatedLibraries: copiedLibraries,
     blockers: [
       "The PAK-to-runtime loader now creates shared memory, maps the relocated ELF set, and wires the guest dispatcher, but the browser launcher does not yet invoke this loader or provide a complete process/thread startup context.",
-      "The ELF loader requires the complete DT_NEEDED closure; Android system-library providers, Bionic imports, full TLS setup, and unsupported relocation families remain incomplete.",
+      "The ELF loader requires the complete DT_NEEDED closure; the Bionic memory/string subset is present, but allocation, pthread/TLS, file-descriptor and JNI providers, plus unsupported relocation families, remain incomplete.",
       "Guest constructors can now be driven through the dispatcher API, but the real APK constructor chain has not yet been exercised; unsupported imports or guest instructions will still stop startup.",
       "Android/JNI, graphics, audio, input, storage, and Bedrock startup adapters are not yet complete."
     ]
