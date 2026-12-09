@@ -12,6 +12,14 @@ function asLoadBias(value, name) {
   return bias;
 }
 
+function assertExecutableAddress(memory, address, label) {
+  const mapping = memory.mappings?.find(item => address >= item.guestStart && address < item.guestEnd);
+  if (!mapping) throw new ElfFormatError(label + " points outside mapped ELF memory", { address: "0x" + address.toString(16) });
+  if (!mapping.permissions.includes("x")) {
+    throw new ElfFormatError(label + " points into a non-executable ELF mapping", { address: "0x" + address.toString(16), mapping: mapping.name });
+  }
+}
+
 function readPointerArray(memory, bias, descriptor, name) {
   if (!descriptor || descriptor.size === 0) return [];
   const start = bias + descriptor.address;
@@ -20,7 +28,10 @@ function readPointerArray(memory, bias, descriptor, name) {
   const pointers = [];
   for (let offset = 0; offset < bytes.byteLength; offset += 8) {
     const address = view.getBigUint64(offset, true);
-    if (address !== 0n) pointers.push(address);
+    if (address !== 0n) {
+      assertExecutableAddress(memory, address, name);
+      pointers.push(address);
+    }
   }
   return pointers;
 }
@@ -132,6 +143,8 @@ export function loadElfLibrarySet({
     const finiArray = readPointerArray(memory, library.loadBias, library.dynamic.finiArray, library.soname + " DT_FINI_ARRAY");
     const init = library.dynamic.init === null || library.dynamic.init === 0n ? null : library.loadBias + library.dynamic.init;
     const fini = library.dynamic.fini === null || library.dynamic.fini === 0n ? null : library.loadBias + library.dynamic.fini;
+    if (init !== null) assertExecutableAddress(memory, init, library.soname + " DT_INIT");
+    if (fini !== null) assertExecutableAddress(memory, fini, library.soname + " DT_FINI");
     loaded.set(library.soname, Object.freeze({
       name: library.name,
       soname: library.soname,
