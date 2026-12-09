@@ -2,7 +2,7 @@ const EINVAL = -22;
 const SUPPORTED_FORMATS = new Set([1, 2, 4]);
 
 function setReturn(guest, value) {
-  host.setX(0, BigInt.asUintN(64, BigInt(value)));
+  guest.setX(0, BigInt.asUintN(64, BigInt(value)));
 }
 
 function normalizeEntries(symbolAddresses) {
