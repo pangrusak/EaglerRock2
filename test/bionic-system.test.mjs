@@ -30,7 +30,7 @@ test("reports deterministic process, page, and uname information",async()=>{
   assert.deepEqual([decode(0),decode(65),decode(260)],["Linux","er2-test","aarch64"]);
   await runtime.invokeGuest(0x700000300cn,{args:[base+512n,16n]});
   assert.equal(new TextDecoder().decode(mapper.readGuest(base+512n,9)).replace(/\0.*$/s,""),"er2-test");
-  const putString=(address,value)=>mapper.writeGuest(address,new TextEncoder().encode(value+"\\0"));
+  const putString=(address,value)=>mapper.writeGuest(address,new TextEncoder().encode(value+"\0"));
   const tag=base+600n, message=base+640n, format=base+680n, word=base+720n;
   putString(tag,"Game"); putString(message,"ready"); putString(word,"Bedrock");
   assert.equal((await runtime.invokeGuest(0x7000003020n,{args:[4n,tag,message]})).x0,1n);
