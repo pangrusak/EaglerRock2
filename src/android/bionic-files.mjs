@@ -445,12 +445,50 @@ export function createBionicFileSystem({
 
   function statInfo(pathValue) {
     const path = normalizeGuestPath(pathValue, cwd);
+    if (deleted.has(path)) return null;
     if (directories.has(path)) return Object.freeze({ kind: "directory", size: 0, modifiedAt: modifiedTimes.get(path) ?? 0 });
     if (knownFiles.has(path) || overlay.has(path)) {
-      return Object.freeze({ kind: "file", size: fileSizes.get(path) ?? overlay.get(path)?.byteLength ?? 0,
+      return Object.freeze({ kind: "file", size: fileSizes.get(path) ?? overlay.get(path)?.byteLength ?? null,
         modifiedAt: modifiedTimes.get(path) ?? 0, writable: writableFiles.has(path) });
     }
     return null;
+  }
+
+  async function statInfoAsync(pathValue, { includeSize = false } = {}) {
+    const path = normalizeGuestPath(pathValue, cwd);
+    let info = statInfo(path);
+    if (!info) {
+      const bytes = await load(path);
+      if (bytes === null) return null;
+      info = statInfo(path);
+    }
+    if (includeSize && info?.kind === "file" && info.size == null) {
+      const bytes = await load(path);
+      if (bytes === null) return null;
+      info = statInfo(path);
+    }
+    return info;
+  }
+
+  async function primePackageAssets(packagePaths = []) {
+    if (!Array.isArray(packagePaths)) throw new TypeError("Package asset index must be an array");
+    directories.add("/assets");
+    let count = 0;
+    for (const value of packagePaths) {
+      if (typeof value !== "string" || !value.startsWith("assets/")) continue;
+      const relative = value.slice("assets/".length);
+      const parts = relative.split("/");
+      if (!relative || parts.some(part => !part || part === "." || part === ".." || part.includes("\\0"))) continue;
+      const filePath = "/" + parts.join("/");
+      let parent = "";
+      for (const part of parts.slice(0, -1)) {
+        parent += "/" + part;
+        directories.add(parent);
+      }
+      knownFiles.add(filePath);
+      count++;
+    }
+    return count;
   }
 
   async function primeStorage() {
@@ -502,7 +540,7 @@ export function createBionicFileSystem({
 
   return Object.freeze({
     open, openAt, read, write, seek, close, stat, statAt, statFd, access, accessAt, getcwd, chdir, unlink, unlinkAt, rename, renameAt, mkdir, mkdirAt, rmdir, fsync, truncate,
-    writeFile, createFile, statInfo, primeStorage,
+    writeFile, createFile, statInfo, statInfoAsync, primePackageAssets, primeStorage,
     stats: () => Object.freeze({ openFiles: descriptors.size, overlayFiles: overlay.size, deletedFiles: deleted.size }),
     closeAll
   });
