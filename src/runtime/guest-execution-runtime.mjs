@@ -180,6 +180,7 @@ export function createGuestExecutionRuntime({
     const current = () => new DataView(memory.buffer);
     return Object.freeze({
       memory,
+      activeThreadContext: Object.freeze({ threadId: 1 }),
       getX: index => readRegister(index),
       setX: (index, value) => writeRegister(index, value),
       getPc: () => current().getBigUint64(statePointer + PC_OFFSET, true),
