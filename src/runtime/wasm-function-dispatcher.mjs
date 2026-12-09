@@ -182,13 +182,13 @@ export function createWasmFunctionDispatcher({
         throw new Error("Translated WASM returned an unknown host handoff status: " + handoff);
       }
       if (nextPc === pc) {
-        return { executed: true, returned: false, reason: "stalled-pc", pc: nextPc, dispatches, callDepth: callStack.length, batch: batch.index };
+        return { executed: true, returned: false, reason: "stalled-pc", pc: nextPc, nextPc, dispatches, callDepth: callStack.length, batch: batch.index };
       }
       // A normal branch or tail call can move directly into another batch.
       // The next loop iteration resolves that PC or reports a true unmapped edge.
     }
 
-    return { executed, returned: false, reason: "dispatch-budget", pc: getPc(), dispatches, callDepth: callStack.length };
+    return { executed, returned: false, reason: "dispatch-budget", pc: getPc(), nextPc: getPc(), dispatches, callDepth: callStack.length };
   }
 
   return Object.freeze({
