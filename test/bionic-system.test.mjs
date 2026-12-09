@@ -21,7 +21,7 @@ test("reports deterministic process, page, and uname information",async()=>{
   assert.equal(report.registered.length,stubs.length);
   assert.equal((await runtime.invokeGuest(0x7000003000n)).x0,1n);
   assert.equal((await runtime.invokeGuest(0x7000003004n)).x0,4096n);
-  assert.equal((await runtime.invokeGuest(0x7000003010n,{args:[29n]})).x0,4096n);
+  assert.equal((await runtime.invokeGuest(0x7000003010n,{args:[30n]})).x0,4096n);
   await runtime.invokeGuest(0x7000003008n,{args:[base]});
   const uname=mapper.readGuest(base,390);
   const decode=offset=>new TextDecoder().decode(uname.slice(offset,offset+65)).replace(/\0.*$/s,"");
