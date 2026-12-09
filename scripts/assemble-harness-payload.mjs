@@ -207,11 +207,17 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
 
   const runtimeDirectory = path.join(code, "runtime");
   const elfDirectory = path.join(code, "elf");
+  const androidDirectory = path.join(code, "android");
   await mkdir(runtimeDirectory, { recursive: true });
   await mkdir(elfDirectory, { recursive: true });
+  await mkdir(androidDirectory, { recursive: true });
   for (const [sourceUrl, target] of [
     [new URL("../src/runtime/wasm-function-dispatcher.mjs", import.meta.url), path.join(runtimeDirectory, "wasm-function-dispatcher.mjs")],
     [new URL("../src/runtime/guest-memory.mjs", import.meta.url), path.join(runtimeDirectory, "guest-memory.mjs")],
+    [new URL("../src/runtime/guest-execution-runtime.mjs", import.meta.url), path.join(runtimeDirectory, "guest-execution-runtime.mjs")],
+    [new URL("../src/runtime/package-runtime.mjs", import.meta.url), path.join(runtimeDirectory, "package-runtime.mjs")],
+    [new URL("../src/android/bionic-memory.mjs", import.meta.url), path.join(androidDirectory, "bionic-memory.mjs")],
+    [new URL("../src/android/bionic-tls.mjs", import.meta.url), path.join(androidDirectory, "bionic-tls.mjs")],
     [new URL("../src/elf/reader.mjs", import.meta.url), path.join(elfDirectory, "reader.mjs")],
     [new URL("../src/elf/constants.mjs", import.meta.url), path.join(elfDirectory, "constants.mjs")],
     [new URL("../src/elf/dynamic-linker.mjs", import.meta.url), path.join(elfDirectory, "dynamic-linker.mjs")],
@@ -230,6 +236,10 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
   const runtimeManifest = {
     format: "eaglerrock-runtime-inputs-v1",
     dispatcherModule: "runtime/wasm-function-dispatcher.mjs",
+    executionRuntimeModule: "runtime/guest-execution-runtime.mjs",
+    packageRuntimeModule: "runtime/package-runtime.mjs",
+    bionicMemoryModule: "android/bionic-memory.mjs",
+    bionicTlsModule: "android/bionic-tls.mjs",
     guestMemoryModule: "runtime/guest-memory.mjs",
     elfReaderModule: "elf/reader.mjs",
     elfDynamicLinkerModule: "elf/dynamic-linker.mjs",
@@ -258,9 +268,9 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     wasmBatches: dispatch.moduleCount,
     relocatedLibraries: copiedLibraries,
     blockers: [
-      "Browser boot glue does not yet create guest memory, invoke the ELF library-set loader, initialize thread state, and drive the generated WASM dispatch loop.",
-      "The ELF loader requires the complete DT_NEEDED closure; Android system-library providers, Bionic imports, full TLS setup, and unsupported relocation families remain incomplete.",
-      "The loader exposes constructor/finalizer callbacks, but the guest execution engine is not yet connected to execute those functions.",
+      "The PAK-to-runtime loader now creates shared memory, maps the relocated ELF set, and wires the guest dispatcher, but the browser launcher does not yet invoke this loader or provide a complete process/thread startup context.",
+      "The ELF loader requires the complete DT_NEEDED closure; the Bionic memory/string subset is present, but allocation, pthread/TLS, file-descriptor and JNI providers, plus unsupported relocation families, remain incomplete.",
+      "Guest constructors can now be driven through the dispatcher API, but the real APK constructor chain has not yet been exercised; unsupported imports or guest instructions will still stop startup.",
       "Android/JNI, graphics, audio, input, storage, and Bedrock startup adapters are not yet complete."
     ]
   };

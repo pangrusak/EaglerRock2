@@ -89,6 +89,14 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.equal(runtime.libraries[0].packagedPath, "lib/libminecraftpe.so");
     assert.ok(await readFile(path.join(payload, "code", "runtime", "guest-memory.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "runtime", "wasm-function-dispatcher.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "runtime", "guest-execution-runtime.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "runtime", "package-runtime.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "bionic-memory.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "bionic-tls.mjs")));
+    assert.equal(runtime.bionicTlsModule, "android/bionic-tls.mjs");
+    assert.equal(runtime.bionicMemoryModule, "android/bionic-memory.mjs");
+    assert.equal(runtime.executionRuntimeModule, "runtime/guest-execution-runtime.mjs");
+    assert.equal(runtime.packageRuntimeModule, "runtime/package-runtime.mjs");
     assert.ok(await readFile(path.join(payload, "code", "elf", "reader.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "elf", "constants.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "elf", "dynamic-linker.mjs")));

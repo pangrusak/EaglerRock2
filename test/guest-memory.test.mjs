@@ -72,3 +72,47 @@ test("requires shared memory for the dispatcher-compatible configuration", () =>
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 });
   assert.throws(() => createGuestMemoryMapper({ memory }), /Shared WebAssembly.Memory/);
 });
+
+test("maps guest addresses to exact linear-memory offsets when a guest base is configured", () => {
+  const base = 0x6ffff00000n;
+  const memory = sharedMemory(2, 16);
+  const mapper = createGuestMemoryMapper({
+    memory,
+    maximumBytes: 16 * 65536,
+    linearBaseGuestAddress: base
+  });
+  const mapping = mapper.mapRegion({
+    guestAddress: base + 0x10000n,
+    size: 32,
+    permissions: "rw",
+    name: "linear-image"
+  });
+  assert.equal(mapping.hostOffset, 0x10000);
+  assert.equal(mapper.guestToOffset(base + 0x10008n), 0x10008);
+  mapper.writeGuest(base + 0x10008n, new Uint8Array([7, 8]));
+  assert.deepEqual([...new Uint8Array(memory.buffer, 0x10008, 2)], [7, 8]);
+  assert.throws(() => mapper.mapRegion({
+    guestAddress: base - 16n,
+    size: 16,
+    name: "below-window"
+  }), /outside or misaligned/);
+});
+
+test("runtime allocations skip reserved import-stub address ranges", () => {
+  const base = 0x6ffff00000n;
+  const mapper = createGuestMemoryMapper({
+    memory: sharedMemory(2, 16),
+    maximumBytes: 16 * 65536,
+    linearBaseGuestAddress: base,
+    reservedGuestRanges: [{ start: base + 0xf000n, end: base + 0x11000n }]
+  });
+  const first = mapper.allocateRuntime(0xf000, 16, "runtime-prefix");
+  const second = mapper.allocateRuntime(0x2000, 16, "runtime-after-reservation");
+  assert.equal(first, base);
+  assert.equal(second, base + 0x11000n);
+  assert.throws(() => mapper.mapRegion({
+    guestAddress: base + 0xf000n,
+    size: 16,
+    name: "reserved-import"
+  }), /reserved guest-address range/);
+});

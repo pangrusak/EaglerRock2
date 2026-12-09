@@ -35,7 +35,9 @@ export function createGuestMemoryMapper({
   memory,
   initialRuntimeBytes = 0,
   maximumBytes = 1024 * 1024 * 1024,
-  shared = true
+  shared = true,
+  linearBaseGuestAddress = null,
+  reservedGuestRanges = []
 } = {}) {
   if (!(memory instanceof WebAssembly.Memory)) throw new TypeError("A WebAssembly.Memory is required");
   if (shared && !(memory.buffer instanceof SharedArrayBuffer)) {
@@ -51,6 +53,17 @@ export function createGuestMemoryMapper({
   }
   if (memory.buffer.byteLength > maximumBytes) throw new RangeError("Existing WebAssembly.Memory exceeds maximumBytes");
 
+  const linearBase = linearBaseGuestAddress === null ? null : asAddress(linearBaseGuestAddress, "Linear guest-memory base");
+  if (!Array.isArray(reservedGuestRanges)) throw new TypeError("reservedGuestRanges must be an array");
+  const reserved = reservedGuestRanges.map((range, index) => {
+    const start = asAddress(range?.start, "Reserved range start");
+    const end = asAddress(range?.end, "Reserved range end");
+    if (end <= start) throw new RangeError("Reserved guest range " + index + " is empty or reversed");
+    return { start, end };
+  }).sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
+  for (let index = 1; index < reserved.length; index++) {
+    if (reserved[index].start < reserved[index - 1].end) throw new RangeError("Reserved guest ranges overlap");
+  }
   const mappings = [];
   let cursor = 0;
   let runtimeCursor = 0;
@@ -91,7 +104,15 @@ export function createGuestMemoryMapper({
         throw new RangeError(name + " overlaps mapped region " + current.name);
       }
     }
-    const hostOffset = alignUp(cursor, alignment);
+    if (reserved.some(range => guestStart < range.end && guestEnd > range.start)) {
+      throw new RangeError(name + " overlaps a reserved guest-address range");
+    }
+    const hostOffset = linearBase === null
+      ? alignUp(cursor, alignment)
+      : Number(guestStart >= linearBase ? guestStart - linearBase : -1n);
+    if (!Number.isSafeInteger(hostOffset) || hostOffset < 0 || hostOffset % alignment !== 0) {
+      throw new RangeError(name + " is outside or misaligned in the configured linear guest window");
+    }
     const hostEnd = hostOffset + length;
     ensureCapacity(hostEnd);
     if (zeroFill) new Uint8Array(memory.buffer, hostOffset, length).fill(0);
@@ -99,15 +120,27 @@ export function createGuestMemoryMapper({
     const mapping = Object.freeze({ name, guestStart, guestEnd, hostOffset, size: length, permissions: access });
     mappings.push(mapping);
     mappings.sort((a, b) => a.guestStart < b.guestStart ? -1 : a.guestStart > b.guestStart ? 1 : 0);
-    cursor = hostEnd;
+    cursor = Math.max(cursor, hostEnd);
     return mapping;
   }
 
   function allocateRuntime(size, alignment = 16, name = "runtime") {
     const length = asSize(size, "Runtime allocation size");
-    const hostOffset = alignUp(cursor, alignment);
+    let hostOffset = alignUp(cursor, alignment);
+    let guestAddress = linearBase === null
+      ? 0xffff000000000000n + BigInt(hostOffset)
+      : linearBase + BigInt(hostOffset);
+    for (;;) {
+      const conflict = reserved.find(range => guestAddress < range.end && guestAddress + BigInt(length) > range.start);
+      if (!conflict) break;
+      if (linearBase !== null) {
+        hostOffset = alignUp(Number(conflict.end - linearBase), alignment);
+        guestAddress = linearBase + BigInt(hostOffset);
+      } else {
+        guestAddress = (conflict.end + BigInt(alignment - 1)) & ~BigInt(alignment - 1);
+      }
+    }
     ensureCapacity(hostOffset + length);
-    const guestAddress = 0xffff000000000000n + BigInt(hostOffset);
     const mapping = mapRegion({ guestAddress, size: length, permissions: "rw", zeroFill: true, alignment, name });
     runtimeCursor = Math.max(runtimeCursor, hostOffset + length);
     return mapping.guestStart;
@@ -176,6 +209,8 @@ export function createGuestMemoryMapper({
     setTpidrEl0(value) { tpidrEl0 = asAddress(value, "TPIDR_EL0"); },
     getTpidrEl0() { return tpidrEl0; },
     get mappings() { return mappings.slice(); },
+    get linearBaseGuestAddress() { return linearBase; },
+    get reservedGuestRanges() { return reserved.map(range => ({ ...range })); },
     get usedBytes() { return cursor; },
     get runtimeBytes() { return runtimeCursor; },
     get capacityBytes() { return memory.buffer.byteLength }

@@ -1,0 +1,319 @@
+import { createGuestMemoryMapper } from "./guest-memory.mjs";
+import { createWasmFunctionDispatcher } from "./wasm-function-dispatcher.mjs";
+
+const REGISTER_COUNT = 31;
+const SP_OFFSET = 31 * 8;
+const PC_OFFSET = 32 * 8;
+const NZCV_OFFSET = 264;
+const GUEST_MEMORY_BASE_OFFSET = 272;
+const CALL_STATUS_OFFSET = 280;
+const TPIDR_EL0_OFFSET = 800;
+const EXCLUSIVE_ADDRESS_OFFSET = 808;
+const EXCLUSIVE_SIZE_OFFSET = 816;
+const STATE_BYTES = 824;
+
+function asUint64(value, label) {
+  let result;
+  try { result = BigInt(value); }
+  catch { throw new TypeError(label + " must be an integer"); }
+  if (result < 0n || result > 0xffffffffffffffffn) {
+    throw new RangeError(label + " is outside uint64");
+  }
+  return result;
+}
+
+/**
+ * Owns the first executable browser-side guest runtime layer:
+ * shared memory, guest-address mapping, register state, and lazy WASM dispatch.
+ *
+ * This is deliberately a function-entry execution engine, not an Android
+ * process emulator. Callers must supply a fully prepared dispatch manifest.
+ */
+export function createGuestExecutionRuntime({
+  memory = null,
+  initialMemoryPages = 256,
+  maximumMemoryPages = 32767,
+  maximumCachedBatches = 16,
+  guestMemoryBase,
+  importStubs = [],
+  maxGuestDispatches = 1_000_000,
+  stackBytes = 8 * 1024 * 1024,
+  dispatchManifest,
+  loadBytes,
+  guestMemory = null,
+  librarySet = null
+} = {}) {
+  if (memory === null) {
+    if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 1
+        || !Number.isSafeInteger(maximumMemoryPages)
+        || maximumMemoryPages < initialMemoryPages || maximumMemoryPages > 32767) {
+      throw new RangeError("Shared memory page limits must satisfy 1 <= initial <= maximum <= 32767");
+    }
+    memory = new WebAssembly.Memory({
+      initial: initialMemoryPages,
+      maximum: maximumMemoryPages,
+      shared: true
+    });
+  }
+  if (guestMemoryBase === undefined || guestMemoryBase === null) {
+    throw new TypeError("guestMemoryBase from the APK link plan is required for translated guest loads and stores");
+  }
+  const linearBase = asUint64(guestMemoryBase, "Guest memory base");
+  if (!(memory instanceof WebAssembly.Memory) || !(memory.buffer instanceof SharedArrayBuffer)) {
+    throw new TypeError("Guest execution requires shared WebAssembly.Memory");
+  }
+  if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
+  if (!Number.isSafeInteger(stackBytes) || stackBytes < 4096 || stackBytes > 256 * 1024 * 1024) {
+    throw new RangeError("stackBytes must be between 4 KiB and 256 MiB");
+  }
+  if (!Number.isSafeInteger(maxGuestDispatches) || maxGuestDispatches < 1 || maxGuestDispatches > 10_000_000) {
+    throw new RangeError("maxGuestDispatches must be between 1 and 10000000");
+  }
+  if (librarySet !== null && !Array.isArray(librarySet.initializationOrder)) {
+    throw new TypeError("librarySet must be the result of loadElfLibrarySet");
+  }
+
+  const declaredStubs = new Map();
+  const reservedGuestRanges = [];
+  for (const stub of importStubs) {
+    if (!stub || typeof stub.name !== "string" || !stub.name) throw new TypeError("Malformed import stub name");
+    const address = asUint64(stub.address, "Import stub address");
+    const end = address + 4n;
+    if ((address & 3n) !== 0n || end > 0x10000000000000000n || declaredStubs.has(address)) {
+      throw new RangeError("Import stub addresses must be unique, aligned uint64 ranges");
+    }
+    declaredStubs.set(address, stub);
+    reservedGuestRanges.push({ start: address, end });
+  }
+
+  const mapper = guestMemory ?? createGuestMemoryMapper({
+    memory,
+    maximumBytes: maximumMemoryPages * 65536,
+    shared: true,
+    linearBaseGuestAddress: linearBase,
+    reservedGuestRanges
+  });
+  if (mapper.memory !== memory || typeof mapper.allocateRuntime !== "function"
+      || typeof mapper.guestToOffset !== "function"
+      || mapper.linearBaseGuestAddress !== linearBase) {
+    throw new TypeError("guestMemory must be a mapper backed by the supplied shared memory");
+  }
+
+  const stateGuestAddress = mapper.allocateRuntime(STATE_BYTES, 16, "aarch64-register-state");
+  const statePointer = mapper.guestToOffset(stateGuestAddress, STATE_BYTES);
+  const view = () => new DataView(memory.buffer);
+  const dispatcher = createWasmFunctionDispatcher({
+    memory,
+    manifest: dispatchManifest,
+    loadBytes,
+    maxCachedBatches: maximumCachedBatches
+  });
+
+  let closed = false;
+  let invocationActive = false;
+  let initialized = false;
+  let finalized = false;
+  let initializationFailed = false;
+  let invocationCount = 0;
+  let stack = null;
+  const imports = new Map();
+
+  function assertOpen() {
+    if (closed) throw new Error("Guest execution runtime is closed");
+  }
+
+  function writeRegister(index, value) {
+    assertOpen();
+    if (!Number.isSafeInteger(index) || index < 0 || index >= REGISTER_COUNT) {
+      throw new RangeError("AArch64 general-purpose register index must be 0 through 30");
+    }
+    view().setBigUint64(statePointer + index * 8, asUint64(value, "x" + index), true);
+  }
+
+  function readRegister(index) {
+    assertOpen();
+    if (!Number.isSafeInteger(index) || index < 0 || index >= REGISTER_COUNT) {
+      throw new RangeError("AArch64 general-purpose register index must be 0 through 30");
+    }
+    return view().getBigUint64(statePointer + index * 8, true);
+  }
+
+
+  function ensureStack() {
+    assertOpen();
+    if (stack) return stack;
+    const start = mapper.allocateRuntime(stackBytes, 16, "aarch64-guest-stack");
+    stack = Object.freeze({
+      start,
+      end: start + BigInt(stackBytes),
+      size: stackBytes,
+      top: start + BigInt(stackBytes)
+    });
+    return stack;
+  }
+
+
+  function registerImport(address, handler, name) {
+    assertOpen();
+    const guestAddress = asUint64(address, "Import address");
+    if ((guestAddress & 3n) !== 0n) throw new RangeError("Import address must be 4-byte aligned");
+    if (typeof handler !== "function") throw new TypeError("Import handler must be a function");
+    if (typeof name !== "string" || !name) throw new TypeError("Import name must be non-empty");
+    const declared = declaredStubs.get(guestAddress);
+    if (importStubs.length > 0 && !declared) {
+      throw new RangeError("Import address is not declared by the APK link plan: 0x" + guestAddress.toString(16));
+    }
+    if (declared && declared.name !== name) {
+      throw new RangeError("Import handler name does not match the declared stub at 0x" + guestAddress.toString(16));
+    }
+    if (imports.has(guestAddress)) throw new RangeError("An import handler is already registered at 0x" + guestAddress.toString(16));
+    for (const batch of dispatchManifest.batches) {
+      if (guestAddress >= BigInt(batch.start) && guestAddress < BigInt(batch.end)) {
+        throw new RangeError("Host import address overlaps translated WASM code");
+      }
+    }
+    imports.set(guestAddress, handler);
+    return guestAddress;
+  }
+
+  function createGuestContext() {
+    const current = () => new DataView(memory.buffer);
+    return Object.freeze({
+      memory,
+      getX: index => readRegister(index),
+      setX: (index, value) => writeRegister(index, value),
+      getPc: () => current().getBigUint64(statePointer + PC_OFFSET, true),
+      setPc: value => current().setBigUint64(statePointer + PC_OFFSET, asUint64(value, "PC"), true),
+      getSp: () => current().getBigUint64(statePointer + SP_OFFSET, true),
+      setSp: value => current().setBigUint64(statePointer + SP_OFFSET, asUint64(value, "SP"), true),
+      getNzcv: () => current().getBigUint64(statePointer + NZCV_OFFSET, true),
+      getTpidrEl0: () => mapper.getTpidrEl0?.() ?? 0n,
+      setNzcv: value => current().setBigUint64(statePointer + NZCV_OFFSET, asUint64(value, "NZCV"), true),
+      readGuest: (address, size) => mapper.readGuest(address, size),
+      writeGuest: (address, bytes) => mapper.writeGuest(address, bytes),
+      guestOffset: (address, size = 1) => mapper.guestToOffset(address, size)
+    });
+  }
+
+  async function invokeGuest(address, {
+    args = [],
+    stackPointer = null
+  } = {}) {
+    assertOpen();
+    if (invocationActive) throw new Error("Reentrant guest invocation is not supported yet");
+    if (!Array.isArray(args) || args.length > 8) {
+      throw new RangeError("Guest invocation accepts at most eight integer arguments (x0-x7)");
+    }
+    const pc = asUint64(address, "Guest entrypoint");
+    const sp = stackPointer === null ? ensureStack().top : asUint64(stackPointer, "Guest stack pointer");
+    invocationActive = true;
+    try {
+      const registers = view();
+      new Uint8Array(memory.buffer, statePointer, STATE_BYTES).fill(0);
+      for (let index = 0; index < args.length; index++) {
+        writeRegister(index, args[index]);
+      }
+      registers.setBigUint64(statePointer + SP_OFFSET, sp, true);
+      registers.setBigUint64(statePointer + PC_OFFSET, pc, true);
+      registers.setBigUint64(statePointer + 30 * 8, 0xfffffffffffffff0n, true);
+      registers.setBigUint64(statePointer + NZCV_OFFSET, 0n, true);
+      registers.setBigUint64(statePointer + GUEST_MEMORY_BASE_OFFSET, linearBase, true);
+      registers.setBigUint64(statePointer + CALL_STATUS_OFFSET, 0n, true);
+      registers.setBigUint64(statePointer + TPIDR_EL0_OFFSET, mapper.getTpidrEl0?.() ?? 0n, true);
+      registers.setBigUint64(statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
+      registers.setBigUint64(statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
+
+      const result = await dispatcher.run(statePointer, {
+        imports,
+        createGuestContext,
+        maxDispatches: maxGuestDispatches
+      });
+      if (!result.returned) {
+        throw new RangeError("Guest execution did not return cleanly (reason=" + result.reason
+          + ", pc=0x" + BigInt(result.pc).toString(16)
+          + ", dispatches=" + result.dispatches + ", callDepth=" + result.callDepth + ")");
+      }
+      invocationCount++;
+      return Object.freeze({
+        x0: readRegister(0),
+        x1: readRegister(1),
+        pc: result.nextPc,
+        entrypoint: pc,
+        batch: result.batch ?? null,
+        dispatches: result.dispatches,
+        invocation: invocationCount
+      });
+    } finally {
+      invocationActive = false;
+    }
+  }
+
+  async function initialize() {
+    assertOpen();
+    if (!librarySet) throw new Error("No linked ELF library set was supplied; constructors cannot be run");
+    if (initialized || initializationFailed) throw new Error("Guest library initialization has already been attempted");
+    if (finalized) throw new Error("Guest runtime has already been finalized");
+    try {
+      for (const library of librarySet.initializationOrder) {
+        if (library.external) continue;
+        if (library.init !== null) await invokeGuest(library.init);
+        for (const address of library.initArray) await invokeGuest(address);
+      }
+      initialized = true;
+      return true;
+    } catch (error) {
+      // Constructors are not safely restartable after partial execution.
+      initializationFailed = true;
+      throw error;
+    }
+  }
+
+  async function finalize() {
+    assertOpen();
+    if (!librarySet || !initialized) {
+      throw new Error("Guest finalization requires a successfully initialized ELF library set");
+    }
+    if (finalized) throw new Error("Guest library finalizers have already run");
+    for (const library of librarySet.finalizationOrder) {
+      if (library.external) continue;
+      for (const address of library.finiArray.slice().reverse()) await invokeGuest(address);
+      if (library.fini !== null) await invokeGuest(library.fini);
+    }
+    finalized = true;
+    return true;
+  }
+
+  return Object.freeze({
+    memory,
+    guestMemory: mapper,
+    stateGuestAddress,
+    statePointer,
+    guestMemoryBase: linearBase,
+    getTpidrEl0: () => mapper.getTpidrEl0?.() ?? 0n,
+    get stack() { return stack; },
+    invokeGuest,
+    registerImport,
+    initialize,
+    finalize,
+    readRegister,
+    writeRegister,
+    stats() {
+      return Object.freeze({
+        invocations: invocationCount,
+        initialized,
+        finalized,
+        closed,
+        registeredImports: imports.size,
+        declaredImportStubs: declaredStubs.size,
+        dispatcher: dispatcher.stats()
+      });
+    },
+    close() {
+      if (invocationActive) throw new Error("Cannot close the runtime during guest execution");
+      if (closed) return false;
+      dispatcher.clear();
+      closed = true;
+      return true;
+    }
+  });
+}
