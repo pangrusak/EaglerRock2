@@ -174,6 +174,29 @@ export async function createPackagedGuestRuntime({
     filesystem: javaFileSystem,
     onLog: (level, message) => logFileOutput(2, "[" + level + "] " + message)
   });
+  let jniOnLoadState = "not-started";
+  async function invokeJniOnLoad() {
+    if (jniOnLoadState !== "not-started") throw new Error("JNI_OnLoad has already been attempted");
+    jniOnLoadState = "running";
+    const rootLibrary = librarySet.libraries.get(librarySet.root);
+    const entry = rootLibrary?.exports?.find(symbol => symbol.name === "JNI_OnLoad" && symbol.type === 2);
+    if (!entry) {
+      jniOnLoadState = "not-exported";
+      return Object.freeze({ called: false, reason: "root-library-does-not-export-JNI_OnLoad" });
+    }
+    try {
+      const result = await runtime.invokeGuest(entry.address, { args: [jniRuntime.javaVmPointer, 0n] });
+      const version = Number(BigInt.asIntN(32, result.x0));
+      if (![0x00010001, 0x00010002, 0x00010004, 0x00010006].includes(version)) {
+        throw new Error("JNI_OnLoad returned an unsupported JNI version: 0x" + version.toString(16));
+      }
+      jniOnLoadState = "complete";
+      return Object.freeze({ called: true, library: rootLibrary.soname, address: entry.address, version });
+    } catch (error) {
+      jniOnLoadState = "failed";
+      throw error;
+    }
+  }
 
   return Object.freeze({
     runtime,
@@ -187,6 +210,8 @@ export async function createPackagedGuestRuntime({
     jniRuntime,
     jniHost,
     androidJavaFrameworkRuntime,
+    invokeJniOnLoad,
+    get jniOnLoadState() { return jniOnLoadState; },
     androidApiLevel: configuredApiLevel,
     fileStorage: activeFileStorage,
     fileStorageError,
