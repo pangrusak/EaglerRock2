@@ -183,6 +183,19 @@ export function loadElfLibrarySet({
       throw new ElfFormatError("Multiple PT_TLS segments in one library are not supported: " + library.soname);
     }
     const tlsSegment = library.elf.tlsSegments[0] ?? null;
+    const exports = Object.freeze((library.dynamic.symbols ?? [])
+      .filter(symbol => symbol.name && symbol.sectionIndex !== 0
+        && (symbol.binding === 1 || symbol.binding === 2)
+        && (symbol.visibility === 0 || symbol.visibility === 3))
+      .map(symbol => Object.freeze({
+        name: symbol.name,
+        value: symbol.value,
+        size: symbol.size,
+        type: symbol.type,
+        binding: symbol.binding,
+        visibility: symbol.visibility,
+        address: library.loadBias + BigInt(symbol.value)
+      })));
     const tls = tlsSegment ? Object.freeze({
       moduleId: Number(library.tlsModuleId),
       fileSize: tlsSegment.fileSize,
@@ -205,6 +218,7 @@ export function loadElfLibrarySet({
       mapping: library.mapping,
       tlsModuleId: library.tlsModuleId,
       tls,
+      exports,
       init,
       initArray: Object.freeze(initArray),
       fini,
