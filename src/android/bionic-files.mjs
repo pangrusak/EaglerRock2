@@ -108,6 +108,8 @@ export function createBionicFileSystem({
   const overlay = new Map();
   const deleted = new Set();
   const knownFiles = new Set();
+  const fileSizes = new Map();
+  const modifiedTimes = new Map();
   const directories = new Set(["/"]);
   const standard = new Map([
     [0, { kind: "stdin", offset: 0n }],
@@ -136,6 +138,9 @@ export function createBionicFileSystem({
   async function flush(file) {
     if (!file.dirty) return;
     overlay.set(file.path, file.bytes);
+    knownFiles.add(file.path);
+    fileSizes.set(file.path, file.bytes.byteLength);
+    modifiedTimes.set(file.path, Date.now());
     deleted.delete(file.path);
     if (storage?.writeFile) await storage.writeFile(file.path, file.bytes);
     file.dirty = false;
@@ -347,6 +352,7 @@ export function createBionicFileSystem({
     }
     if (storage?.removeDirectory) await storage.removeDirectory(path);
     directories.delete(path);
+    modifiedTimes.delete(path);
     return 0;
   }
 
@@ -356,6 +362,8 @@ export function createBionicFileSystem({
     if (await load(path) === null) throw Object.assign(new Error("File not found"), { errno: ENOENT });
     overlay.delete(path);
     knownFiles.delete(path);
+    fileSizes.delete(path);
+    modifiedTimes.delete(path);
     deleted.add(path);
     if (storage?.deleteFile) await storage.deleteFile(path);
     return 0;
@@ -368,22 +376,93 @@ export function createBionicFileSystem({
     if (bytes === null) throw Object.assign(new Error("Source file not found"), { errno: ENOENT });
     overlay.set(newPath, bytes);
     knownFiles.add(newPath);
+    fileSizes.set(newPath, bytes.byteLength);
+    modifiedTimes.set(newPath, Date.now());
     deleted.delete(newPath);
     if (storage?.writeFile) await storage.writeFile(newPath, bytes);
     overlay.delete(oldPath);
     knownFiles.delete(oldPath);
+    fileSizes.delete(oldPath);
+    modifiedTimes.delete(oldPath);
     deleted.add(oldPath);
     if (storage?.deleteFile) await storage.deleteFile(oldPath);
     return 0;
   }
 
-  async function mkdir(pathValue) {
+  async function mkdir(pathValue, { recursive = false } = {}) {
     const path = normalizeGuestPath(pathValue, cwd);
-    if (directories.has(path)) throw Object.assign(new Error("Directory exists"), { errno: EEXIST });
+    if (directories.has(path)) return recursive ? 0 : (() => { throw Object.assign(new Error("Directory exists"), { errno: EEXIST }); })();
+    if (recursive) {
+      const parts = path.split("/").filter(Boolean);
+      let current = "";
+      for (const part of parts) {
+        current += "/" + part;
+        if (!directories.has(current)) {
+          if (storage?.mkdir) await storage.mkdir(current);
+          directories.add(current);
+        }
+      }
+      return 0;
+    }
     if (!directories.has(parentPath(path))) throw Object.assign(new Error("Parent directory does not exist"), { errno: ENOENT });
     if (storage?.mkdir) await storage.mkdir(path);
     directories.add(path);
     return 0;
+  }
+
+  async function writeFile(pathValue, bytes) {
+    const path = normalizeGuestPath(pathValue, cwd);
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_FILE_BYTES) {
+      throw Object.assign(new Error("Invalid or oversized file content"), { errno: EINVAL });
+    }
+    if (directories.has(path)) throw Object.assign(new Error("Path is a directory"), { errno: EISDIR });
+    await mkdir(parentPath(path), { recursive: true });
+    const copy = bytes.slice();
+    overlay.set(path, copy);
+    knownFiles.add(path);
+    fileSizes.set(path, copy.byteLength);
+    modifiedTimes.set(path, Date.now());
+    deleted.delete(path);
+    if (storage?.writeFile) await storage.writeFile(path, copy);
+    return true;
+  }
+
+  async function createFile(pathValue) {
+    const path = normalizeGuestPath(pathValue, cwd);
+    if (statInfo(path) !== null || await load(path) !== null) return false;
+    return writeFile(path, new Uint8Array());
+  }
+
+  function statInfo(pathValue) {
+    const path = normalizeGuestPath(pathValue, cwd);
+    if (directories.has(path)) return Object.freeze({ kind: "directory", size: 0, modifiedAt: modifiedTimes.get(path) ?? 0 });
+    if (knownFiles.has(path) || overlay.has(path)) {
+      return Object.freeze({ kind: "file", size: fileSizes.get(path) ?? overlay.get(path)?.byteLength ?? 0,
+        modifiedAt: modifiedTimes.get(path) ?? 0 });
+    }
+    return null;
+  }
+
+  async function primeStorage() {
+    if (!storage?.listDirectory) return 0;
+    let count = 0;
+    async function visit(directory) {
+      const entries = await storage.listDirectory(directory);
+      for (const entry of entries) {
+        const path = (directory === "/" ? "" : directory) + "/" + entry.name;
+        if (entry.kind === "directory") {
+          directories.add(path);
+          await visit(path);
+        } else {
+          knownFiles.add(path);
+          const info = await storage.stat?.(path);
+          if (info) { fileSizes.set(path, info.size); modifiedTimes.set(path, info.modifiedAt ?? 0); }
+          count++;
+        }
+      }
+    }
+    await visit("/");
+    return count;
   }
 
   async function fsync(fd) {
@@ -411,6 +490,7 @@ export function createBionicFileSystem({
 
   return Object.freeze({
     open, openAt, read, write, seek, close, stat, statAt, statFd, access, accessAt, getcwd, chdir, unlink, unlinkAt, rename, renameAt, mkdir, mkdirAt, rmdir, fsync, truncate,
+    writeFile, createFile, statInfo, primeStorage,
     stats: () => Object.freeze({ openFiles: descriptors.size, overlayFiles: overlay.size, deletedFiles: deleted.size }),
     closeAll
   });
