@@ -60,7 +60,7 @@ export async function loadPackagedElfLibrarySet({
     if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
       throw new TypeError("Package reader did not return non-empty ELF bytes for " + path);
     }
-    return { name: library.linkerName, bytes, loadBias, apkEntry: library.apkEntry };
+    return { name: library.linkerName, bytes, loadBias, apkEntry: library.apkEntry, relocationsApplied: library.relocationsApplied };
   }));
 
   const root = inputs.find(library => library.apkEntry === runtimeManifest.root);
@@ -71,7 +71,7 @@ export async function loadPackagedElfLibrarySet({
   }
   return loadElfLibrarySet({
     memory,
-    libraries: inputs.map(({ name, bytes, loadBias }) => ({ name, bytes, loadBias })),
+    libraries: inputs.map(({ name, bytes, loadBias, relocationsApplied }) => ({ name, bytes, loadBias, relocationsApplied })),
     rootName: root.name,
     resolveTlsOffset,
     relocationsAlreadyApplied: true,
