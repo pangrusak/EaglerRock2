@@ -24,7 +24,9 @@ test("service worker caches and serves EaglerRock PAK byte ranges", () => {
   assert.match(worker, /key === "cronus-package"/);
 });
 
-test("offline shell SHA-256 exactly matches the launcher bytes", () => {
+test("offline shell SHA-256 exactly matches the launcher bytes", async () => {
+  const html = await readFile(new URL("../harness/eaglerock/index.html", import.meta.url), "utf8");
+  const worker = await readFile(new URL("../harness/eaglerock/sw.js", import.meta.url), "utf8");
   assert.equal(worker.match(/const INDEX_SHA256 = "([a-f0-9]+)";/)[1],
     createHash("sha256").update(html).digest("hex"));
   assert.match(worker, /path: "\.\/package-module-loader\.js"/);
