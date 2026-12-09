@@ -184,6 +184,7 @@ export function registerBionicPthreadImports(runtime, importStubs) {
   const attributes = new Map();
   const keys = new Map();
   const threadSpecific = new Map();
+  const conditionWaiters = new Map();
   let nextKey = 1;
   function valuesFor(guest) {
     const tid = threadId(guest);
@@ -234,6 +235,41 @@ export function registerBionicPthreadImports(runtime, importStubs) {
     pthread_rwlock_wrlock(guest) { setReturn(guest, rwlock(guest, guest.getX(0), "write")); },
     pthread_rwlock_trywrlock(guest) { setReturn(guest, rwlock(guest, guest.getX(0), "write", true)); },
     pthread_rwlock_unlock(guest) { setReturn(guest, rwlock(guest, guest.getX(0), "unlock")); },
+    pthread_cond_init(guest) {
+      try {
+        const pointer = guest.getX(0), state = word(guest, pointer);
+        if (!state) return setReturn(guest, EINVAL);
+        Atomics.store(state, 0, 0);
+        conditionWaiters.set(pointer.toString(), 0);
+        setReturn(guest, 0);
+      } catch { setReturn(guest, EINVAL); }
+    },
+    pthread_cond_destroy(guest) {
+      const pointer = guest.getX(0);
+      if ((conditionWaiters.get(pointer.toString()) ?? 0) !== 0) return setReturn(guest, EBUSY);
+      conditionWaiters.delete(pointer.toString());
+      setReturn(guest, 0);
+    },
+    pthread_cond_signal(guest) {
+      try {
+        const state = word(guest, guest.getX(0));
+        if (!state) return setReturn(guest, EINVAL);
+        Atomics.add(state, 0, 1);
+        Atomics.notify(state, 0, 1);
+        setReturn(guest, 0);
+      } catch { setReturn(guest, EINVAL); }
+    },
+    pthread_cond_broadcast(guest) {
+      try {
+        const state = word(guest, guest.getX(0));
+        if (!state) return setReturn(guest, EINVAL);
+        Atomics.add(state, 0, 1);
+        Atomics.notify(state, 0);
+        setReturn(guest, 0);
+      } catch { setReturn(guest, EINVAL); }
+    },
+    async pthread_cond_wait(guest) { await conditionWait(guest, false); },
+    async pthread_cond_timedwait(guest) { await conditionWait(guest, true); },
     pthread_spin_init(guest) { try { writeU32(guest, guest.getX(0), 0); setReturn(guest, 0); } catch { setReturn(guest, EINVAL); } },
     pthread_spin_destroy(guest) {
       try { setReturn(guest, readU32(guest, guest.getX(0)) === 0 ? 0 : EBUSY); } catch { setReturn(guest, EINVAL); }
@@ -278,6 +314,44 @@ export function registerBionicPthreadImports(runtime, importStubs) {
     pthread_equal(guest) { setReturn(guest, guest.getX(0) === guest.getX(1) ? 1 : 0); },
     sched_yield(guest) { setReturn(guest, 0); }
   };
+
+  async function conditionWait(guest, timed) {
+    const condition = guest.getX(0), mutex = guest.getX(1);
+    try {
+      if (typeof Atomics.waitAsync !== "function") return setReturn(guest, ENOTSUP);
+      const conditionWord = word(guest, condition);
+      const mutexWords = mutexMetadata(guest, mutex);
+      if (Atomics.load(mutexWords.recursion, 0) > 1) return setReturn(guest, EINVAL);
+      let timeout = Infinity;
+      if (timed) {
+        const pointer = guest.getX(2);
+        if (pointer === 0n) return setReturn(guest, EINVAL);
+        const bytes = guest.readGuest(pointer, 16);
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const seconds = view.getBigInt64(0, true), nanoseconds = view.getBigInt64(8, true);
+        if (seconds < 0n || nanoseconds < 0n || nanoseconds >= 1_000_000_000n) return setReturn(guest, EINVAL);
+        const deadlineMs = Number(seconds) * 1000 + Number(nanoseconds) / 1_000_000;
+        timeout = Math.max(0, deadlineMs - Date.now());
+      }
+      const expected = Atomics.load(conditionWord, 0);
+      const unlocked = mutexUnlock(guest, mutex);
+      if (unlocked !== 0) return setReturn(guest, unlocked);
+      const key = condition.toString();
+      conditionWaiters.set(key, (conditionWaiters.get(key) ?? 0) + 1);
+      let waitResult;
+      try {
+        const waiting = Atomics.waitAsync(conditionWord, 0, expected, timeout);
+        waitResult = waiting.async ? await waiting.value : waiting.value;
+      } finally {
+        conditionWaiters.set(key, Math.max(0, (conditionWaiters.get(key) ?? 1) - 1));
+      }
+      const relock = mutexLock(guest, mutex);
+      if (relock !== 0) return setReturn(guest, relock);
+      setReturn(guest, timed && waitResult === "timed-out" ? 110 : 0);
+    } catch {
+      setReturn(guest, EINVAL);
+    }
+  }
 
   const registered = [], unhandled = [], seen = new Set();
   for (const stub of importStubs) {
