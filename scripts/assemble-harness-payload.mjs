@@ -212,6 +212,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
   for (const [sourceUrl, target] of [
     [new URL("../src/runtime/wasm-function-dispatcher.mjs", import.meta.url), path.join(runtimeDirectory, "wasm-function-dispatcher.mjs")],
     [new URL("../src/runtime/guest-memory.mjs", import.meta.url), path.join(runtimeDirectory, "guest-memory.mjs")],
+    [new URL("../src/runtime/guest-execution-runtime.mjs", import.meta.url), path.join(runtimeDirectory, "guest-execution-runtime.mjs")],
     [new URL("../src/elf/reader.mjs", import.meta.url), path.join(elfDirectory, "reader.mjs")],
     [new URL("../src/elf/constants.mjs", import.meta.url), path.join(elfDirectory, "constants.mjs")],
     [new URL("../src/elf/dynamic-linker.mjs", import.meta.url), path.join(elfDirectory, "dynamic-linker.mjs")],
@@ -230,6 +231,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
   const runtimeManifest = {
     format: "eaglerrock-runtime-inputs-v1",
     dispatcherModule: "runtime/wasm-function-dispatcher.mjs",
+    executionRuntimeModule: "runtime/guest-execution-runtime.mjs",
     guestMemoryModule: "runtime/guest-memory.mjs",
     elfReaderModule: "elf/reader.mjs",
     elfDynamicLinkerModule: "elf/dynamic-linker.mjs",
@@ -258,9 +260,9 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     wasmBatches: dispatch.moduleCount,
     relocatedLibraries: copiedLibraries,
     blockers: [
-      "Browser boot glue does not yet create guest memory, invoke the ELF library-set loader, initialize thread state, and drive the generated WASM dispatch loop.",
+      "The guest execution runtime foundation exists, but the browser launcher does not yet instantiate it, load the ELF library set, or supply a process/thread startup context.",
       "The ELF loader requires the complete DT_NEEDED closure; Android system-library providers, Bionic imports, full TLS setup, and unsupported relocation families remain incomplete.",
-      "The loader exposes constructor/finalizer callbacks, but the guest execution engine is not yet connected to execute those functions.",
+      "Guest constructors can now be driven through the dispatcher API, but the real APK constructor chain has not yet been exercised; unsupported imports or guest instructions will still stop startup.",
       "Android/JNI, graphics, audio, input, storage, and Bedrock startup adapters are not yet complete."
     ]
   };
