@@ -95,6 +95,8 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.equal(runtime.elfDynamicLinkerModule, "elf/dynamic-linker.mjs");
     assert.ok(await readFile(path.join(payload, "code", "elf", "linker-scope.mjs")));
     assert.equal(runtime.elfLinkScopeModule, "elf/linker-scope.mjs");
+    assert.ok(await readFile(path.join(payload, "code", "elf", "loader.mjs")));
+    assert.equal(runtime.elfLoaderModule, "elf/loader.mjs");
     assert.equal(runtime.androidResourcesRoot, "assets/android-resources/");
     assert.equal(runtime.apkManifest, "eaglerrock-apk-manifest.json");
     const status = JSON.parse(await readFile(path.join(payload, "code", "eaglerrock-boot-status.json"), "utf8"));
