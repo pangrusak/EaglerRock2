@@ -32,6 +32,7 @@ function parseJsonBytes(bytes, label) {
  */
 export async function createPackagedGuestRuntime({
   readFile,
+  listFiles = async () => [],
   runtimeManifestPath = "eaglerrock-runtime-manifest.json",
   initialMemoryPages = 256,
   maximumMemoryPages = 32767,
