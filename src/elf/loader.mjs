@@ -127,7 +127,7 @@ export function loadElfLibrarySet({
   }
 
   const loaded = new Map();
-  for (const library of parsed) {
+  for (const library of scope.libraries) {
     const initArray = readPointerArray(memory, library.loadBias, library.dynamic.initArray, library.soname + " DT_INIT_ARRAY");
     const finiArray = readPointerArray(memory, library.loadBias, library.dynamic.finiArray, library.soname + " DT_FINI_ARRAY");
     const init = library.dynamic.init === null || library.dynamic.init === 0n ? null : library.loadBias + library.dynamic.init;
