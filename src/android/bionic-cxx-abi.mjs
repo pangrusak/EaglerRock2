@@ -1,0 +1,184 @@
+/**
+ * Bionic-compatible subset of the Itanium C++ ABI used by Android shared libraries.
+ *
+ * Destructor callbacks are retained per DSO and invoked in reverse registration
+ * order by __cxa_finalize. Guard words use shared-memory atomics; recursive
+ * initialization on the same guest thread is reported instead of silently
+ * pretending the static object was initialized.
+ */
+
+const EINVAL = 22;
+const ENOTSUP = 95;
+const MAX_ATEXIT = 65536;
+const GUARD_INITIALIZED = 1;
+const GUARD_IN_PROGRESS = 0x100;
+
+function threadId(guest) {
+  const id = Number(guest.activeThreadContext?.threadId ?? 1);
+  if (!Number.isSafeInteger(id) || id < 1) throw new RangeError("Invalid C++ ABI guest thread ID");
+  return id;
+}
+
+function guardWord(guest, pointer) {
+  if (pointer === 0n || (pointer & 7n) !== 0n) throw new RangeError("C++ guard pointer must be nonzero and 8-byte aligned");
+  if (!(guest.memory instanceof WebAssembly.Memory)
+      || !(guest.memory.buffer instanceof SharedArrayBuffer)
+      || typeof guest.guestOffset !== "function") {
+    throw new RangeError("C++ guard requires shared WebAssembly memory");
+  }
+  const offset = guest.guestOffset(pointer, 8);
+  if ((offset & 7) !== 0) throw new RangeError("C++ guard storage is not 8-byte aligned");
+  return new Int32Array(guest.memory.buffer, offset, 2);
+}
+
+export function registerBionicCxxAbiImports(runtime, importStubs) {
+  if (!runtime || typeof runtime.registerImport !== "function" || !Array.isArray(importStubs)) {
+    throw new TypeError("A guest runtime and C++ ABI import stubs are required");
+  }
+
+  const destructors = [];
+  const threadDestructors = new Map();
+  const guardOwners = new Map();
+  const registered = [], unhandled = [], seen = new Set();
+
+  const handlers = {
+    __cxa_atexit(guest) {
+      const destructor = guest.getX(0), argument = guest.getX(1), dso = guest.getX(2);
+      if (destructor === 0n || destructors.length >= MAX_ATEXIT) {
+        guest.setX(0, BigInt(EINVAL));
+        return;
+      }
+      destructors.push({ destructor, argument, dso, called: false });
+      guest.setX(0, 0n);
+    },
+
+    async __cxa_finalize(guest) {
+      const dso = guest.getX(0);
+      for (let index = destructors.length - 1; index >= 0; index--) {
+        const entry = destructors[index];
+        if (entry.called || (dso !== 0n && entry.dso !== dso)) continue;
+        entry.called = true;
+        await guest.callGuestFunction(entry.destructor, [entry.argument]);
+      }
+      guest.setX(0, 0n);
+    },
+
+    async __cxa_guard_acquire(guest) {
+      const pointer = guest.getX(0);
+      let words;
+      try { words = guardWord(guest, pointer); }
+      catch { guest.setX(0, BigInt(EINVAL)); return; }
+      const key = pointer.toString(), tid = threadId(guest);
+      for (;;) {
+        const state = Atomics.load(words, 0);
+        if ((state & GUARD_INITIALIZED) !== 0) {
+          guest.setX(0, 0n);
+          return;
+        }
+        if ((state & GUARD_IN_PROGRESS) !== 0) {
+          if (guardOwners.get(key) === tid) {
+            throw new Error("Recursive C++ static initialization detected at 0x" + pointer.toString(16));
+          }
+          if (typeof Atomics.waitAsync !== "function") {
+            guest.setX(0, BigInt(ENOTSUP));
+            return;
+          }
+          const waiting = Atomics.waitAsync(words, 0, state);
+          if (waiting.async) await waiting.value;
+          continue;
+        }
+        if (Atomics.compareExchange(words, 0, state, state | GUARD_IN_PROGRESS) === state) {
+          guardOwners.set(key, tid);
+          guest.setX(0, 1n);
+          return;
+        }
+      }
+    },
+
+    __cxa_guard_release(guest) {
+      const pointer = guest.getX(0), key = pointer.toString();
+      const words = guardWord(guest, pointer);
+      const owner = guardOwners.get(key);
+      if (owner !== undefined && owner !== threadId(guest)) {
+        throw new Error("C++ guard released by a different guest thread");
+      }
+      Atomics.store(words, 0, (Atomics.load(words, 0) & ~GUARD_IN_PROGRESS) | GUARD_INITIALIZED);
+      guardOwners.delete(key);
+      Atomics.notify(words, 0);
+      guest.setX(0, 0n);
+    },
+
+    __cxa_guard_abort(guest) {
+      const pointer = guest.getX(0), key = pointer.toString();
+      const words = guardWord(guest, pointer);
+      const owner = guardOwners.get(key);
+      if (owner !== undefined && owner !== threadId(guest)) {
+        throw new Error("C++ guard aborted by a different guest thread");
+      }
+      Atomics.store(words, 0, Atomics.load(words, 0) & ~GUARD_IN_PROGRESS);
+      guardOwners.delete(key);
+      Atomics.notify(words, 0);
+      guest.setX(0, 0n);
+    },
+
+    __cxa_thread_atexit(guest) { return registerThreadDestructor(guest); },
+    __cxa_thread_atexit_impl(guest) { return registerThreadDestructor(guest); },
+
+    __cxa_pure_virtual() {
+      throw new Error("C++ pure virtual function was invoked");
+    },
+    __cxa_deleted_virtual() {
+      throw new Error("C++ deleted virtual function was invoked");
+    }
+  };
+
+  function registerThreadDestructor(guest) {
+    const destructor = guest.getX(0), argument = guest.getX(1), dso = guest.getX(2);
+    if (destructor === 0n) { guest.setX(0, BigInt(EINVAL)); return; }
+    const tid = threadId(guest);
+    let entries = threadDestructors.get(tid);
+    if (!entries) { entries = []; threadDestructors.set(tid, entries); }
+    if (entries.length >= MAX_ATEXIT) { guest.setX(0, BigInt(EINVAL)); return; }
+    entries.push({ destructor, argument, dso, called: false });
+    guest.setX(0, 0n);
+  }
+
+  async function cleanupThread(guest) {
+    const tid = threadId(guest), entries = threadDestructors.get(tid) ?? [];
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const entry = entries[index];
+      if (entry.called) continue;
+      entry.called = true;
+      await guest.callGuestFunction(entry.destructor, [entry.argument]);
+    }
+    threadDestructors.delete(tid);
+    return entries.length;
+  }
+
+  for (const stub of importStubs) {
+    if (!stub || typeof stub.name !== "string" || stub.address === undefined) {
+      throw new TypeError("Malformed C++ ABI import stub");
+    }
+    const address = BigInt(stub.address), key = address.toString(16) + ":" + stub.name;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const handler = handlers[stub.name];
+    if (!handler) {
+      unhandled.push({ name: stub.name, address: "0x" + address.toString(16) });
+      continue;
+    }
+    runtime.registerImport(address, handler, stub.name);
+    registered.push({ name: stub.name, address: "0x" + address.toString(16) });
+  }
+
+  return Object.freeze({
+    registered: Object.freeze(registered),
+    unhandled: Object.freeze(unhandled),
+    stats: () => Object.freeze({
+      registeredDestructors: destructors.filter(entry => !entry.called).length,
+      registeredThreadDestructors: [...threadDestructors.values()].reduce((sum, entries) => sum + entries.filter(entry => !entry.called).length, 0),
+      initializedGuards: guardOwners.size
+    }),
+    cleanupThread
+  });
+}
