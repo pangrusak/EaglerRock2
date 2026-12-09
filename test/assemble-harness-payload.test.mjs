@@ -94,6 +94,8 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-memory.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-heap.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-pthread.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "bionic-system.mjs")));
+    assert.equal(runtime.bionicSystemModule, "android/bionic-system.mjs");
     assert.equal(runtime.bionicPthreadModule, "android/bionic-pthread.mjs");
     assert.equal(runtime.bionicHeapModule, "android/bionic-heap.mjs");
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-tls.mjs")));
