@@ -16,9 +16,10 @@ test("reports deterministic process, page, and uname information",async()=>{
   const base=0x6ffff02000n;
   mapper.mapRegion({guestAddress:base,size:1024,permissions:"rw",name:"system-test"});
   mapper.setTpidrEl0(base);
-  const stubs=[["getpid",0x7000003000n],["getpagesize",0x7000003004n],["uname",0x7000003008n],["gethostname",0x700000300cn],["sysconf",0x7000003010n]]
+  const stubs=[["getpid",0x7000003000n],["getpagesize",0x7000003004n],["uname",0x7000003008n],["gethostname",0x700000300cn],["sysconf",0x7000003010n],["__android_log_write",0x7000003020n],["__android_log_print",0x7000003024n],["__android_log_buf_write",0x7000003028n],["__android_log_is_loggable",0x700000302cn],["__android_log_set_minimum_priority",0x7000003030n],["__android_log_get_minimum_priority",0x7000003034n]]
     .map(([name,address])=>({name,address:"0x"+address.toString(16)}));
-  const report=registerBionicSystemImports(runtime,stubs,{hostname:"er2-test",monotonicNow:()=>1234.5,realtimeNow:()=>1700000000123});
+  const logs=[];
+  const report=registerBionicSystemImports(runtime,stubs,{hostname:"er2-test",monotonicNow:()=>1234.5,realtimeNow:()=>1700000000123,onLog:entry=>logs.push(entry)});
   assert.equal(report.registered.length,stubs.length);
   assert.equal((await runtime.invokeGuest(0x7000003000n)).x0,1n);
   assert.equal((await runtime.invokeGuest(0x7000003004n)).x0,4096n);
@@ -29,6 +30,21 @@ test("reports deterministic process, page, and uname information",async()=>{
   assert.deepEqual([decode(0),decode(65),decode(260)],["Linux","er2-test","aarch64"]);
   await runtime.invokeGuest(0x700000300cn,{args:[base+512n,16n]});
   assert.equal(new TextDecoder().decode(mapper.readGuest(base+512n,9)).replace(/\0.*$/s,""),"er2-test");
+  const putString=(address,value)=>mapper.writeGuest(address,new TextEncoder().encode(value+"\\0"));
+  const tag=base+600n, message=base+640n, format=base+680n, word=base+720n;
+  putString(tag,"Game"); putString(message,"ready"); putString(word,"Bedrock");
+  assert.equal((await runtime.invokeGuest(0x7000003020n,{args:[4n,tag,message]})).x0,1n);
+  putString(format,"%s:%d/%llx");
+  assert.equal((await runtime.invokeGuest(0x7000003024n,{args:[5n,tag,format,word,42n,0x1234n]})).x0,17n);
+  assert.equal((await runtime.invokeGuest(0x7000003028n,{args:[1n,6n,tag,message]})).x0,1n);
+  assert.deepEqual(logs.map(entry=>[entry.priority,entry.tag,entry.message]),[
+    [4,"Game","ready"],[5,"Game","Bedrock:42/1234"],[6,"Game","ready"]
+  ]);
+  assert.equal((await runtime.invokeGuest(0x700000302cn,{args:[5n,tag,0n]})).x0,1n);
+  assert.equal((await runtime.invokeGuest(0x7000003030n,{args:[6n]})).x0,2n);
+  assert.equal((await runtime.invokeGuest(0x7000003034n)).x0,6n);
+  assert.equal((await runtime.invokeGuest(0x700000302cn,{args:[5n,tag,0n]})).x0,0n);
+
   assert.equal((await runtime.invokeGuest(0x700000300cn,{args:[base+600n,3n]})).x0,0xffffffffffffffffn);
   assert.equal(new DataView(mapper.readGuest(base+0x100n,4).buffer).getInt32(0,true),36);
   runtime.close();
