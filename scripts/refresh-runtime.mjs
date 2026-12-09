@@ -3,7 +3,6 @@ import { brotliCompressSync, constants as zc } from "node:zlib";
 import { access, cp, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 const work = path.resolve(process.argv[2] ?? "build/android");
 const payload = path.join(work, "payload");
@@ -166,7 +165,12 @@ async function rebuildMainPakIncrementally(index, metadata, oldPakPath, outputPa
         }
         nextIndex[key] = [group, groupOffset, packed.length, 1,
           previous && previous[0] === group && !changedPaths.has(key) ? previous[4] : (await lstat(file.absolute)).size];
-        await outputPak.write(packed, 0, packed.length, mainCursor);
+        let written = 0;
+        while (written < packed.length) {
+          const result = await outputPak.write(packed, written, packed.length - written, mainCursor + written);
+          if (result.bytesWritten <= 0) throw new Error("Unable to write refreshed PAK entry: " + key);
+          written += result.bytesWritten;
+        }
         groupOffset += packed.length;
         mainCursor += packed.length;
         writtenEntries++;
@@ -213,8 +217,8 @@ async function main() {
   const groups = {};
   for (const group of ["code", "lib", "assets"]) {
     const directory = path.join(payload, group);
-    await regularFile(path.join(directory, group === "code" ? "eaglerrock-runtime-manifest.json" : (await readdir(directory))[0]));
     groups[group] = await walk(directory);
+    if (groups[group].length === 0) throw new TypeError("Required package group is empty: " + group);
   }
   const changedPaths = new Set([
     ...runtimeFiles.map(([, target]) => target),
@@ -234,7 +238,7 @@ async function main() {
     ...metadata,
     size: patched.size,
     version: mainVersion,
-    groups: patched.groups,
+    groups: { ...patched.groups, ...(metadata.groups?.extra ? { extra: metadata.groups.extra } : {}) },
     boot: { bootable: false, blockers }
   };
   await writeFile(path.join(staging, "eaglerrock-index.json"), JSON.stringify(patched.index));
