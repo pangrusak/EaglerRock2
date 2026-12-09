@@ -58,7 +58,11 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
       }],
       unresolvedImports: [],
       externalDependencies: [],
-      importStubs: [{ name: "__tls_get_addr", address: "0x7000003000" }]
+      importStubs: [
+        { name: "__tls_get_addr", address: "0x7000003000" },
+        { name: "malloc", address: "0x7000003004" },
+        { name: "free", address: "0x7000003008" }
+      ]
     }))],
     ["code/eaglerrock-dispatch-manifest.json", new TextEncoder().encode(JSON.stringify({
       format: "eaglerrock-wasm-dispatch-v1",
@@ -87,6 +91,11 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.equal(loaded.tls.threadPointer & 0xffffn, 0n);
   assert.deepEqual(loaded.bionicTlsImports.registered, ["__tls_get_addr"]);
   assert.equal(loaded.bionicMemoryImports.delegated[0].name, "__tls_get_addr");
+  assert.deepEqual(loaded.bionicHeapImports.registered.map(item => item.name), ["malloc", "free"]);
+  const heapPointer = await loaded.runtime.invokeGuest(0x7000003004n, { args: [96n] });
+  assert.ok(heapPointer.x0 > 0n);
+  await loaded.runtime.invokeGuest(0x7000003008n, { args: [heapPointer.x0] });
+  assert.equal(loaded.bionicHeap.stats().liveAllocations, 0);
   const tlsIndexAddress = 0x6ffff00000n + 0x2000n;
   loaded.guestMemory.mapRegion({ guestAddress: tlsIndexAddress, size: 16, permissions: "rw", name: "tls-index" });
   const tlsIndex = new Uint8Array(16), tlsIndexView = new DataView(tlsIndex.buffer);
