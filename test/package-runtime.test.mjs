@@ -65,7 +65,10 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
         { name: "pthread_mutex_init", address: "0x700000300c" },
         { name: "pthread_mutex_lock", address: "0x7000003010" },
         { name: "pthread_mutex_trylock", address: "0x7000003014" },
-        { name: "pthread_mutex_unlock", address: "0x7000003018" }
+        { name: "pthread_mutex_unlock", address: "0x7000003018" },
+        { name: "open", address: "0x7000003020" },
+        { name: "read", address: "0x7000003024" },
+        { name: "close", address: "0x7000003028" }
       ]
     }))],
     ["eaglerrock-dispatch-manifest.json", new TextEncoder().encode(JSON.stringify({
@@ -74,6 +77,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
       batches: [{ file: "wasm/batch-000000.wasm", start: "0x7000001000", end: "0x7000001004", functions: 1 }]
     }))],
     ["lib/libfixture.so", fixtureElf()],
+    ["assets/fixture.txt", new TextEncoder().encode("Bedrock!")],
     ["wasm/batch-000000.wasm", emptyRunModule()]
   ]);
   const loaded = await createPackagedGuestRuntime({
@@ -98,6 +102,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.equal(loaded.bionicMemoryImports.delegated[0].name, "__tls_get_addr");
   assert.deepEqual(loaded.bionicHeapImports.registered.map(item => item.name), ["malloc", "free"]);
   assert.deepEqual(loaded.bionicPthreadImports.registered.map(item => item.name), ["pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock"]);
+  assert.deepEqual(loaded.bionicFileImports.registered.map(item => item.name), ["open", "read", "close"]);
   const tlsIndexAddress = 0x6ffff00000n + 0x2000n;
   loaded.guestMemory.mapRegion({ guestAddress: tlsIndexAddress, size: 16, permissions: "rw", name: "tls-index" });
   const mutexAddress = tlsIndexAddress + 16n;
@@ -106,6 +111,15 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.equal((await loaded.runtime.invokeGuest(0x7000003010n, { args: [mutexAddress] })).x0, 0n);
   assert.equal((await loaded.runtime.invokeGuest(0x7000003014n, { args: [mutexAddress] })).x0, 16n);
   assert.equal((await loaded.runtime.invokeGuest(0x7000003018n, { args: [mutexAddress] })).x0, 0n);
+  const fileMemoryAddress = tlsIndexAddress + 32n;
+  loaded.guestMemory.mapRegion({ guestAddress: fileMemoryAddress, size: 256, permissions: "rw", name: "file-io-test" });
+  loaded.guestMemory.writeGuest(fileMemoryAddress, new TextEncoder().encode("/assets/fixture.txt\\0"));
+  const opened = await loaded.runtime.invokeGuest(0x7000003020n, { args: [fileMemoryAddress, 0n, 0n] });
+  assert.equal(opened.x0, 3n);
+  const fileRead = await loaded.runtime.invokeGuest(0x7000003024n, { args: [opened.x0, fileMemoryAddress + 128n, 8n] });
+  assert.equal(fileRead.x0, 8n);
+  assert.equal(new TextDecoder().decode(loaded.guestMemory.readGuest(fileMemoryAddress + 128n, 8)), "Bedrock!");
+  assert.equal((await loaded.runtime.invokeGuest(0x7000003028n, { args: [opened.x0] })).x0, 0n);
   const heapPointer = await loaded.runtime.invokeGuest(0x7000003004n, { args: [96n] });
   assert.ok(heapPointer.x0 > 0n);
   await loaded.runtime.invokeGuest(0x7000003008n, { args: [heapPointer.x0] });
