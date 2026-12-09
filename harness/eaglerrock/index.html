@@ -1478,9 +1478,17 @@ window.cronusProgram = (async () => {
           + loaded.bionicTlsImports.registered.length) + " host imports");
       ui("stage", "Running ELF constructors", "ELF constructors returned");
       await loaded.initialize();
-      say("ELF constructors completed. This probe does not start Android or launch the game.");
+      say("ELF constructors completed.");
+      ui("stage", "Calling root JNI_OnLoad", "JNI_OnLoad returned");
+      const jniLoad = await loaded.invokeJniOnLoad();
+      if (jniLoad.called) {
+        say("JNI_OnLoad returned JNI version 0x" + jniLoad.version.toString(16) + " from " + jniLoad.library);
+      } else {
+        say("JNI_OnLoad was not exported by the root library.");
+      }
+      say("This probe does not start Android or launch the game.");
       ui("stage", "Runtime probe completed", "Runtime probe completed");
-      ui("detail", "Guest ELF initialization returned with JNI 1.6 and the synthetic Android API " + loaded.androidApiLevel + " profile. Activity, AssetManager, graphics, audio, input and Bedrock startup remain incomplete.");
+      ui("detail", "Guest ELF initialization and the root JNI_OnLoad attempt returned with JNI 1.6 and the synthetic Android API " + loaded.androidApiLevel + " profile. Activity, AssetManager, graphics, audio, input and Bedrock startup remain incomplete.");
     } catch (error) {
       console.error("[EaglerRock runtime probe]", error);
       say("runtime probe stopped: " + (error?.stack || String(error)));
