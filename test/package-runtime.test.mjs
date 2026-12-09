@@ -43,7 +43,7 @@ function emptyRunModule() {
 
 test("loads a verified runtime manifest, relocated ELF set, and dispatches a packaged WASM entry", async () => {
   const files = new Map([
-    ["code/eaglerrock-runtime-manifest.json", new TextEncoder().encode(JSON.stringify({
+    ["eaglerrock-runtime-manifest.json", new TextEncoder().encode(JSON.stringify({
       format: "eaglerrock-runtime-inputs-v1",
       sharedMemory: true,
       guestMemoryBase: "0x6ffff00000",
@@ -68,13 +68,13 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
         { name: "pthread_mutex_unlock", address: "0x7000003018" }
       ]
     }))],
-    ["code/eaglerrock-dispatch-manifest.json", new TextEncoder().encode(JSON.stringify({
+    ["eaglerrock-dispatch-manifest.json", new TextEncoder().encode(JSON.stringify({
       format: "eaglerrock-wasm-dispatch-v1",
       sharedMemory: true,
       batches: [{ file: "wasm/batch-000000.wasm", start: "0x7000001000", end: "0x7000001004", functions: 1 }]
     }))],
     ["lib/libfixture.so", fixtureElf()],
-    ["code/wasm/batch-000000.wasm", emptyRunModule()]
+    ["wasm/batch-000000.wasm", emptyRunModule()]
   ]);
   const loaded = await createPackagedGuestRuntime({
     readFile: async path => {
