@@ -80,7 +80,8 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
     },
     initialMemoryPages: 16,
     maximumMemoryPages: 32,
-    stackBytes: 4096
+    stackBytes: 4096,
+    heapOptions: { initialChunkBytes: 4096, maximumChunkBytes: 4096, maximumHeapBytes: 8192 }
   });
   assert.equal(loaded.librarySet.root, "libfixture.so");
   assert.equal(loaded.tls.modules.size, 1);
