@@ -14,7 +14,10 @@
     "build:harness-pak": "node scripts/build-harness-pak.mjs",
     "build:pak": "node scripts/build-pak.mjs",
     "serve:web": "node scripts/serve-web.mjs",
-    "serve:harness": "python harness/eaglerrock/server.py"
+    "serve:harness": "python harness/eaglerrock/server.py",
+    "refresh:runtime": "node scripts/refresh-runtime.mjs"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  }
 }
