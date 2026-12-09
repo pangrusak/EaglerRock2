@@ -1474,7 +1474,7 @@ window.cronusProgram = (async () => {
       const loaded = await imported.module.createPackagedGuestRuntime({ readFile, listFiles });
       say("mapped " + loaded.librarySet.libraries.size + " ELF libraries; registered "
         + (loaded.bionicMemoryImports.registered.length + loaded.bionicHeapImports.registered.length
-          + loaded.bionicPthreadImports.registered.length + loaded.bionicSystemImports.registered.length
+          + loaded.bionicPthreadImports.registered.length + loaded.bionicCxxAbiImports.registered.length + loaded.bionicSystemImports.registered.length
           + loaded.bionicFileImports.registered.length + loaded.bionicAssetImports.registered.length
           + loaded.bionicTlsImports.registered.length + loaded.jniRuntime.registered.length) + " host imports (including JNI table functions)");
       ui("stage", "Running ELF constructors", "ELF constructors returned");
