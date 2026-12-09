@@ -3,7 +3,7 @@ import { ELF, ElfFormatError } from "./constants.mjs";
 const DT = Object.freeze({
   NULL: 0, NEEDED: 1, PLTRELSZ: 2, HASH: 4, STRTAB: 5, SYMTAB: 6, GNU_HASH: 0x6ffffef5,
   RELA: 7, RELASZ: 8, RELAENT: 9, STRSZ: 10, SYMENT: 11,
-  SONAME: 14, REL: 17, RELSZ: 18, RELENT: 19, PLTREL: 20,
+  SONAME: 14, INIT: 12, FINI: 13, REL: 17, RELSZ: 18, RELENT: 19, PLTREL: 20,
   JMPREL: 23, INIT_ARRAY: 25, FINI_ARRAY: 26, INIT_ARRAYSZ: 27,
   FINI_ARRAYSZ: 28, FLAGS: 30, RELACOUNT: 0x6ffffff9,
   FLAGS_1: 0x6ffffffb, VERSYM: 0x6ffffff0, VERNEED: 0x6ffffffe,
@@ -62,7 +62,7 @@ export function parseElfDynamic(bytes, elf) {
     throw new TypeError("parseElfDynamic requires ELF bytes and parseElf64 metadata");
   }
   if (!elf.dynamicSegments?.length) {
-    return Object.freeze({ needed: Object.freeze([]), soname: null, symbols: Object.freeze([]), relocations: Object.freeze([]), initArray: null, finiArray: null });
+    return Object.freeze({ needed: Object.freeze([]), soname: null, symbols: Object.freeze([]), relocations: Object.freeze([]), init: null, fini: null, initArray: null, finiArray: null });
   }
   if (elf.dynamicSegments.length !== 1) throw new ElfFormatError("ELF must contain exactly one PT_DYNAMIC segment");
   const vaddrToOffset = makeVaddrReader(bytes, elf);
@@ -224,7 +224,9 @@ export function parseElfDynamic(bytes, elf) {
   };
   return Object.freeze({
     needed: Object.freeze(needed), soname, relocations: Object.freeze(relocations),
-    symbols: Object.freeze(symbols), symbolTableComplete, initArray: array(DT.INIT_ARRAY, DT.INIT_ARRAYSZ, "DT_INIT_ARRAY"),
+    symbols: Object.freeze(symbols), symbolTableComplete,
+    init: one(DT.INIT), fini: one(DT.FINI),
+    initArray: array(DT.INIT_ARRAY, DT.INIT_ARRAYSZ, "DT_INIT_ARRAY"),
     finiArray: array(DT.FINI_ARRAY, DT.FINI_ARRAYSZ, "DT_FINI_ARRAY"),
     flags: one(DT.FLAGS), flags1: one(DT.FLAGS_1)
   });
@@ -255,6 +257,7 @@ export function applyAarch64Relocations(host, elf, dynamic, {
   const symbolValue = relocation => {
     const symbol = symbols.get(relocation.symbolIndex);
     if (!symbol) throw new ElfFormatError("Relocation references missing symbol index " + relocation.symbolIndex);
+    if (symbol.sectionIndex === 0xfff1) return symbol.value; // SHN_ABS is not load-biased.
     if (symbol.sectionIndex !== 0) return bias + symbol.value;
     const resolved = resolveSymbol(symbol.name, symbol);
     if (resolved === null || resolved === undefined) {
