@@ -97,3 +97,22 @@ test("maps guest addresses to exact linear-memory offsets when a guest base is c
     name: "below-window"
   }), /outside or misaligned/);
 });
+
+test("runtime allocations skip reserved import-stub address ranges", () => {
+  const base = 0x6ffff00000n;
+  const mapper = createGuestMemoryMapper({
+    memory: sharedMemory(2, 16),
+    maximumBytes: 16 * 65536,
+    linearBaseGuestAddress: base,
+    reservedGuestRanges: [{ start: base + 0xf000n, end: base + 0x11000n }]
+  });
+  const first = mapper.allocateRuntime(0xf000, 16, "runtime-prefix");
+  const second = mapper.allocateRuntime(0x2000, 16, "runtime-after-reservation");
+  assert.equal(first, base);
+  assert.equal(second, base + 0x11000n);
+  assert.throws(() => mapper.mapRegion({
+    guestAddress: base + 0xf000n,
+    size: 16,
+    name: "reserved-import"
+  }), /reserved guest-address range/);
+});
