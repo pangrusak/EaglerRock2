@@ -1,0 +1,103 @@
+import { createGuestMemoryMapper } from "./guest-memory.mjs";
+import { createGuestExecutionRuntime } from "./guest-execution-runtime.mjs";
+import { loadPackagedElfLibrarySet } from "../elf/package-loader.mjs";
+
+function parseJsonBytes(bytes, label) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
+    throw new TypeError("Package reader returned invalid " + label + " bytes");
+  }
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch (error) {
+    throw new TypeError("Invalid " + label + " JSON: " + error.message);
+  }
+}
+
+/**
+ * Construct the runtime directly from verified PAK entries.
+ *
+ * readFile(path) must return a verified Uint8Array from the package reader.
+ * Runtime JSON and WASM batch paths are under code/; relocated ELF paths are
+ * resolved by the runtime manifest (normally lib/<name>).
+ */
+export async function createPackagedGuestRuntime({
+  readFile,
+  runtimeManifestPath = "code/eaglerrock-runtime-manifest.json",
+  initialMemoryPages = 256,
+  maximumMemoryPages = 32767,
+  maximumCachedBatches = 16,
+  maxGuestDispatches = 1_000_000,
+  stackBytes = 8 * 1024 * 1024
+} = {}) {
+  if (typeof readFile !== "function") throw new TypeError("A verified package readFile(path) callback is required");
+  if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 16
+      || !Number.isSafeInteger(maximumMemoryPages)
+      || maximumMemoryPages < initialMemoryPages || maximumMemoryPages > 32767) {
+    throw new RangeError("Shared-memory page limits must satisfy 16 <= initial <= maximum <= 32767");
+  }
+
+  const runtimeManifest = parseJsonBytes(
+    await readFile(runtimeManifestPath), "runtime manifest");
+  if (runtimeManifest?.format !== "eaglerrock-runtime-inputs-v1"
+      || runtimeManifest.sharedMemory !== true
+      || typeof runtimeManifest.dispatchManifest !== "string"
+      || typeof runtimeManifest.guestMemoryBase !== "string") {
+    throw new TypeError("Unsupported EaglerRock runtime manifest");
+  }
+  const dispatchPath = "code/" + runtimeManifest.dispatchManifest;
+  const dispatchManifest = parseJsonBytes(await readFile(dispatchPath), "dispatch manifest");
+
+  const memory = new WebAssembly.Memory({
+    initial: initialMemoryPages,
+    maximum: maximumMemoryPages,
+    shared: true
+  });
+  const importStubs = runtimeManifest.importStubs ?? [];
+  if (!Array.isArray(importStubs)) throw new TypeError("Runtime manifest importStubs must be an array");
+  const reservedGuestRanges = importStubs.map(stub => {
+    let address;
+    try { address = BigInt(stub.address); }
+    catch { throw new TypeError("Runtime manifest contains an invalid import-stub address"); }
+    if (address < 0n || address > 0xfffffffffffffffbn || (address & 3n) !== 0n) {
+      throw new RangeError("Runtime manifest import-stub address is not an aligned uint64 range");
+    }
+    return { start: address, end: address + 4n };
+  });
+
+  const guestMemory = createGuestMemoryMapper({
+    memory,
+    maximumBytes: maximumMemoryPages * 65536,
+    shared: true,
+    linearBaseGuestAddress: BigInt(runtimeManifest.guestMemoryBase),
+    reservedGuestRanges
+  });
+  const librarySet = await loadPackagedElfLibrarySet({
+    memory: guestMemory,
+    runtimeManifest,
+    readFile
+  });
+  const runtime = createGuestExecutionRuntime({
+    memory,
+    guestMemory,
+    guestMemoryBase: BigInt(runtimeManifest.guestMemoryBase),
+    librarySet,
+    importStubs,
+    dispatchManifest,
+    loadBytes: file => readFile("code/" + file),
+    maximumMemoryPages,
+    maximumCachedBatches,
+    maxGuestDispatches,
+    stackBytes
+  });
+
+  return Object.freeze({
+    runtime,
+    guestMemory,
+    librarySet,
+    runtimeManifest,
+    dispatchManifest,
+    initialize: () => runtime.initialize(),
+    finalize: () => runtime.finalize(),
+    close: () => runtime.close()
+  });
+}
