@@ -27,3 +27,11 @@ test("runtime probe avoids optional extra package and music downloads",()=>{
   assert.match(html,/if \(layout\.extra && !runtimeProbe\)/);
   assert.match(html,/if \(!runtimeProbe && q\.get\("music"\) !== "0"\)/);
 });
+
+test("runtime probe attempts the APK-registered GameActivity initializer after JNI_OnLoad",()=>{
+  const jni=html.indexOf("await loaded.invokeJniOnLoad()");
+  const available=html.indexOf("loaded.gameActivityBootstrapAvailable",jni);
+  const initialize=html.indexOf("await loaded.initializeGameActivity()",available);
+  assert.ok(jni>=0 && available>jni && initialize>available);
+  assert.match(html,/did not register GameActivity\\.initializeNativeCode/);
+});
