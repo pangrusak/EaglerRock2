@@ -268,10 +268,40 @@ export function registerBionicMemoryImports(runtime, importStubs) {
       if (length > destinationSize) throw new RangeError("__strncpy_chk destination overflow");
       handlers.strncpy(guest);
     },
+    __strcat_chk(guest) {
+      const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
+      const destinationSize = lengthArgument(guest.getX(2), "strcat destination size");
+      const current = readCString(guest, dst, destinationSize);
+      if (!src.terminated || !current.terminated
+          || current.bytes.length + src.bytes.length + 1 > destinationSize) {
+        throw new RangeError("__strcat_chk destination overflow");
+      }
+      const output = new Uint8Array(current.bytes.length + src.bytes.length + 1);
+      output.set(current.bytes);
+      output.set(src.bytes, current.bytes.length);
+      writeBytes(guest, dst, output);
+      returnValue(guest, dst);
+    },
+    __strncat_chk(guest) {
+      const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
+      const maximum = lengthArgument(guest.getX(2), "strncat maximum");
+      const destinationSize = lengthArgument(guest.getX(3), "strncat destination size");
+      const current = readCString(guest, dst, destinationSize);
+      if (!src.terminated || !current.terminated) throw new RangeError("__strncat_chk destination overflow");
+      const append = src.bytes.subarray(0, maximum);
+      if (current.bytes.length + append.length + 1 > destinationSize) {
+        throw new RangeError("__strncat_chk destination overflow");
+      }
+      const output = new Uint8Array(current.bytes.length + append.length + 1);
+      output.set(current.bytes);
+      output.set(append, current.bytes.length);
+      writeBytes(guest, dst, output);
+      returnValue(guest, dst);
+    },
     __strlen_chk(guest) {
-      const result = readCString(guest, guest.getX(0));
-      const objectSize = lengthArgument(guest.getX(1), "strlen object size");
-      if (!result.terminated || result.bytes.length >= objectSize) throw new RangeError("__strlen_chk object-size overflow");
+      const objectSize = lengthArgument(guest.getX(1), "strlen object size", MAX_C_STRING);
+      const result = readCString(guest, guest.getX(0), objectSize);
+      if (!result.terminated) throw new RangeError("__strlen_chk object-size overflow");
       returnValue(guest, result.bytes.length);
     }
   };
