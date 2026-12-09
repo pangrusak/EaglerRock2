@@ -163,7 +163,7 @@ export function loadElfLibrarySet({
 
   const initializationOrder = scope.initializationOrder.map(name => loaded.get(name));
   const finalizationOrder = initializationOrder.slice().reverse();
-  let initializersStarted = false;
+  let initializersState = "not-started";
   let finalizersStarted = false;
 
   const result = {
@@ -179,17 +179,23 @@ export function loadElfLibrarySet({
     },
     runInitializers(invokeGuest) {
       if (typeof invokeGuest !== "function") throw new TypeError("runInitializers requires an invokeGuest callback");
-      if (initializersStarted) throw new Error("ELF initializers have already been started");
-      initializersStarted = true;
-      for (const library of initializationOrder) {
-        if (library.init !== null) invokeGuest(library.init);
-        for (const address of library.initArray) invokeGuest(address);
+      if (initializersState !== "not-started") throw new Error("ELF initializers have already been started");
+      initializersState = "running";
+      try {
+        for (const library of initializationOrder) {
+          if (library.init !== null) invokeGuest(library.init);
+          for (const address of library.initArray) invokeGuest(address);
+        }
+        initializersState = "complete";
+        return initializationOrder.length;
+      } catch (error) {
+        initializersState = "failed";
+        throw error;
       }
-      return initializationOrder.length;
     },
     runFinalizers(invokeGuest) {
       if (typeof invokeGuest !== "function") throw new TypeError("runFinalizers requires an invokeGuest callback");
-      if (!initializersStarted) throw new Error("ELF finalizers cannot run before initialization");
+      if (initializersState !== "complete") throw new Error("ELF finalizers require successful initialization");
       if (finalizersStarted) throw new Error("ELF finalizers have already been started");
       finalizersStarted = true;
       for (const library of finalizationOrder) {
