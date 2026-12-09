@@ -441,3 +441,73 @@ Therefore, the correct current conclusion is:
 The uploaded `cronus.bin` is now fully identified as JavaScript loader source. To disassemble execution logic, the next required artifact is the actual main WASM binary loaded by this JS (the file supplied to Emscripten's `instantiateWasm`/streaming instantiation path), plus any relevant `cold/NNNNN.wasm` shards.
 
 The most productive next analysis is to inspect the remaining cold prefetch scheduler and the loader's main-WASM instantiation path, then obtain the WASM module itself for function signatures, imports, exports, globals, tables, and code-body disassembly.
+
+
+## G. Boot preload and demand-prefetch scheduler
+
+Direct inspection of the loader's remaining cold-loader code adds two distinct prefetch paths.
+
+### G.1 Explicit boot preload
+
+Lines 63–104 support a preload range configured by `CRONUS_COLD_PRELOAD=first,count` (or `Module.cronusPreload`). The optional `CRONUS_CODE_VERSION` value is appended to shard URLs as a query parameter.
+
+During `preRun`, the loader:
+- Adds an Emscripten run dependency named `cronus-preload`.
+- Compiles shard modules using either a custom `self.cronusCompileModules` helper or `WebAssembly.compileStreaming(fetch(url))`.
+- Runs three `pump()` loops concurrently.
+- Collects successful compiled modules as `{cmd:"cronusModule", sid, gen:0, module}`.
+- Wraps `PThread.loadWasmModuleToWorker` so each newly initialized worker receives all preloaded module messages.
+- Logs the number of modules preloaded and failures.
+- Removes the run dependency after preload compilation finishes.
+
+This is a startup barrier: the Emscripten run dependency prevents normal startup from passing this preRun phase until the configured boot preload work has completed. It does not instantiate the shard modules at this point; it compiles them and arranges to distribute the compiled modules to workers.
+
+### G.2 Demand-prefetch path
+
+Lines 8077–8177 implement a second scheduler:
+- It receives a shard range, query suffix, generation-table pointer, limit pointer, worker activity arrays, and a slot count.
+- It maintains a queue, a maximum of three simultaneous `WebAssembly.compileStreaming` fetch/compile operations, and counters for requested/completed/failed modules.
+- The effective upper bound is `Math.min(end, HEAPU32[limit >>> 2])`.
+- It skips shards whose requested generation entry is already nonzero.
+- If `self.cronusCompileModules` exists, it batches URL requests through that helper; otherwise it queues work for the three-wide streaming compiler.
+- A successful module is cached in the scheduler's `compiled[sid]` map with generation 0, then shared to workers.
+- The share routine uses the worker activity timestamp and pointer table to target workers active within the last 5 seconds.
+- Failures are counted and logged; completion is logged when all requested work has arrived.
+
+The exact semantics of the generation array are still only partially known: this code checks whether its entry is zero before requesting compilation, and the arrival callback checks that the entry still equals the callback generation before caching. The later load path compares the cache entry's generation to its requested generation.
+
+### G.3 Held boot-module range
+
+Lines 8106–8128 provide an optional integration with `self.cronusHold`:
+- It requests a held packed range spanning the first through last shard URLs.
+- If successful, the returned held object is sent to unused workers, active pthread workers, and optional sharing hooks.
+- `Module.cronusColdDropHeld()` later broadcasts a `cronusSpan` message with a null URL, clears the held object, calls optional release hooks, and logs that the packed boot modules were released after the first world.
+
+This suggests a separate compressed/packed boot-module delivery or retention optimization layered alongside the compiled-module cache. The actual implementation of `cronusHold`, `cronusShareHeld`, and `cronusDropHold` is outside the visible behavior established here and should be traced before assuming the exact storage format or memory ownership.
+
+## H. Updated architecture conclusions
+
+The loader source supports a more precise lifecycle model:
+
+1. **Preload/fetch:** acquire shard bytes, either through the configured preload helper, streaming fetch, a synchronous read helper/XHR, or an in-memory source.
+2. **Compile:** produce a `WebAssembly.Module`, optionally with a generation-specific custom section.
+3. **Cache/share:** retain the compiled module in a shard cache and send it to eligible worker instances.
+4. **Instantiate:** create a fresh `WebAssembly.Instance` for the shard using the main module exports and memory imports.
+5. **Install:** save the original table stub once and replace the slot with the shard entrypoint.
+6. **Unload dispatch:** restore the original table stub without directly deleting the module cache entry.
+7. **Prune cache:** delete stale per-shard cache references based on a generation table in guest memory.
+8. **Collect:** optionally create memory pressure and rely on garbage collection; no deterministic compiled-code release is guaranteed.
+
+The loader therefore separates code compilation/cache residency from dispatch-table residency. It also separates compiled module sharing from per-worker instance creation.
+
+## I. Evidence still unavailable from this artifact
+
+Despite the deeper source inspection, this file still does not contain:
+- The WASM code bodies for `cronus_jump`, `cronus_unwind_jump`, or the missing-shard stub.
+- The main module's actual binary import/export type metadata.
+- The concrete shared-memory limits and memory type flags from the binary.
+- The actual table element type, limits, and function-index layout.
+- The code or data segments that implement CPU state, trap handling, or dispatch.
+- The implementations behind optional custom hooks such as `cronusCompileModules` and `cronusHold`.
+
+The next useful repository artifact is the actual main `.wasm` file referenced by the loader's Emscripten instantiation path. The `cold/NNNNN.wasm` files are also valuable, but the main binary should be acquired first because it defines the engine exports and shared ABI used by the shards.
