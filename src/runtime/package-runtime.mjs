@@ -11,6 +11,7 @@ import { createOpfsFileStore } from "../android/opfs-storage.mjs";
 import { registerBionicJniRuntime } from "../android/bionic-jni.mjs";
 import { registerAndroidJavaFramework } from "../android/android-java-framework.mjs";
 import { createAndroidGameActivityRuntime } from "../android/android-game-activity.mjs";
+import { createAndroidNativeWindow, registerAndroidNativeWindowImports } from "../android/android-native-window.mjs";
 import { createBionicAssetManager } from "../android/bionic-assets.mjs";
 
 function parseJsonBytes(bytes, label) {
@@ -43,7 +44,10 @@ export async function createPackagedGuestRuntime({
   heapOptions = {},
   fileStorage = null,
   logFileOutput = () => {},
-  androidApiLevel = null
+  androidApiLevel = null,
+  canvas = null,
+  surfaceWidth = 1280,
+  surfaceHeight = 720
 } = {}) {
   if (typeof readFile !== "function") throw new TypeError("A verified package readFile(path) callback is required");
   if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 16
@@ -174,6 +178,16 @@ export async function createPackagedGuestRuntime({
   const jniRuntime = registerBionicJniRuntime(jniHost);
   jniHost.jniRuntime = jniRuntime;
   jniHost.maxDispatches = maxGuestDispatches;
+  if (!Number.isSafeInteger(surfaceWidth) || surfaceWidth <= 0
+      || !Number.isSafeInteger(surfaceHeight) || surfaceHeight <= 0) {
+    throw new RangeError("Native window dimensions must be positive integers");
+  }
+  jniHost.androidNativeWindowRuntime = null;
+  const nativeWindowRuntime = canvas != null || typeof globalThis.OffscreenCanvas === "function"
+    ? createAndroidNativeWindow(jniHost, { canvas, width: surfaceWidth, height: surfaceHeight })
+    : null;
+  jniHost.androidNativeWindowRuntime = nativeWindowRuntime;
+  const nativeWindowImports = registerAndroidNativeWindowImports(jniHost, importStubs);
   jniHost.androidAppPaths = {
     internalDataPath: "/data/user/0/com.mojang.minecraftpe/files",
     externalDataPath: "/storage/emulated/0/Android/data/com.mojang.minecraftpe/files",
@@ -306,6 +320,6 @@ export async function createPackagedGuestRuntime({
     dispatchManifest,
     initialize: () => runtime.initialize(),
     finalize: () => runtime.finalize(),
-    close: () => { bionicFileSystem.closeAll(); assetManager.closeAll(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
+    close: () => { bionicFileSystem.closeAll(); assetManager.closeAll(); nativeWindowRuntime?.destroy(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
   });
 }
