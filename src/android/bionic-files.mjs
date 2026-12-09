@@ -141,7 +141,7 @@ export function createBionicFileSystem({
       }
     }
     try {
-      const packaged = await readPackageFile(path.replace(/^\\//, ""));
+      const packaged = await readPackageFile(path.startsWith("/") ? path.slice(1) : path);
       if (packaged instanceof Uint8Array) {
         knownFiles.add(path);
         fileSizes.set(path, packaged.byteLength);
