@@ -27,7 +27,7 @@ function parseJsonBytes(bytes, label) {
  */
 export async function createPackagedGuestRuntime({
   readFile,
-  runtimeManifestPath = "code/eaglerrock-runtime-manifest.json",
+  runtimeManifestPath = "eaglerrock-runtime-manifest.json",
   initialMemoryPages = 256,
   maximumMemoryPages = 32767,
   maximumCachedBatches = 16,
@@ -50,7 +50,7 @@ export async function createPackagedGuestRuntime({
       || typeof runtimeManifest.guestMemoryBase !== "string") {
     throw new TypeError("Unsupported EaglerRock runtime manifest");
   }
-  const dispatchPath = "code/" + runtimeManifest.dispatchManifest;
+  const dispatchPath = runtimeManifest.dispatchManifest;
   const dispatchManifest = parseJsonBytes(await readFile(dispatchPath), "dispatch manifest");
 
   const memory = new WebAssembly.Memory({
@@ -99,7 +99,7 @@ export async function createPackagedGuestRuntime({
     librarySet,
     importStubs,
     dispatchManifest,
-    loadBytes: file => readFile("code/" + file),
+    loadBytes: file => readFile(file),
     maximumMemoryPages,
     maximumCachedBatches,
     maxGuestDispatches,
