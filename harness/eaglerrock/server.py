@@ -109,6 +109,30 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.end_headers()
 
+    def do_POST(self):
+        request_path = unquote(urlsplit(self.path).path)
+        if request_path == "/__cronus/out":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 0:
+                self.rfile.read(length)
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_error(404, "Not found")
+
+    def do_POST(self):
+        request_path = unquote(urlsplit(self.path).path)
+        if request_path == "/__cronus/out":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 0:
+                self.rfile.read(length)
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_error(404, "Not found")
+
 if __name__ == "__main__":
     print("EaglerRock: http://localhost:8000/")
     print("Generated APK artifacts are served from /artifacts/ when present.")

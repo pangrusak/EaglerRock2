@@ -240,6 +240,16 @@ export async function createPackagedGuestRuntime({
     allocateRuntime: guestMemory.allocateRuntime
   });
   const bionicAssetImports = assetManager.register(runtime, importStubs);
+  const fallbackImportLog = new Set();
+  const fallbackImports = runtime.registerFallbackImports((stub, guestAddress) => {
+    const symbol = stub?.symbol ?? stub?.name ?? ("0x" + guestAddress.toString(16));
+    if (fallbackImportLog.has(symbol)) return;
+    fallbackImportLog.add(symbol);
+    logFileOutput(5, "[imports] fallback stub invoked: " + symbol + " @0x" + guestAddress.toString(16));
+  });
+  if (fallbackImports.registered > 0) {
+    logFileOutput(5, "[imports] registered " + fallbackImports.registered + " fallback import stubs (return 0)");
+  }
   const javaAssetManager = jniRuntime.createJavaObject("android/content/res/AssetManager");
   const javaActivity = jniRuntime.createJavaObject("com/mojang/minecraftpe/MainActivity");
   const androidJavaFrameworkRuntime = registerAndroidJavaFramework(jniHost, {
@@ -352,6 +362,7 @@ export async function createPackagedGuestRuntime({
     androidInputRuntime,
     inputImports,
     inputBinding,
+    fallbackImports,
     get androidGameActivityRuntime() { return androidGameActivityRuntime; },
     get gameActivityLifecycleBinding() { return gameActivityLifecycleBinding; },
     get gameActivityBootstrapAvailable() {
@@ -397,6 +408,13 @@ export async function createPackagedGuestRuntime({
       await bionicCxxAbiImports.finalizeAll((address, args) => runtime.invokeGuest(address, { args }));
       return result;
     },
+    stats: () => Object.freeze({
+      ...runtime.stats(),
+      fallbackImports: fallbackImports.registered,
+      unresolvedImports: librarySet.unresolvedImports?.length ?? 0,
+      unresolvedStubbedImports: librarySet.unresolvedStubbedImports?.length ?? 0,
+      unresolvedWeakImports: librarySet.unresolvedWeakImports?.length ?? 0
+    }),
     close: () => { gameActivityLifecycleBinding?.dispose(); inputBinding?.dispose(); androidInputRuntime.destroy(); bionicFileSystem.closeAll(); assetManager.closeAll(); nativeWindowRuntime?.destroy(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
   });
 }

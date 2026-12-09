@@ -198,7 +198,14 @@ export function createGuestExecutionRuntime({
     if ((guestAddress & 3n) !== 0n) throw new RangeError("Runtime import address must be 4-byte aligned");
     if (typeof handler !== "function") throw new TypeError("Runtime import handler must be a function");
     if (typeof name !== "string" || !name) throw new TypeError("Runtime import name must be non-empty");
-    mapper.guestToOffset(guestAddress, 4);
+    const declared = declaredStubs.get(guestAddress);
+    if (declared) {
+      if (declared.name !== name) {
+        throw new RangeError("Runtime import handler name does not match the declared stub at 0x" + guestAddress.toString(16));
+      }
+    } else {
+      mapper.guestToOffset(guestAddress, 4);
+    }
     if (imports.has(guestAddress)) throw new RangeError("An import handler is already registered at 0x" + guestAddress.toString(16));
     for (const batch of dispatchManifest.batches) {
       if (guestAddress >= BigInt(batch.start) && guestAddress < BigInt(batch.end)) {
@@ -370,6 +377,26 @@ export function createGuestExecutionRuntime({
     return true;
   }
 
+  function registerFallbackImports(onCall = null) {
+    assertOpen();
+    let registered = 0;
+    const names = [];
+    const fallback = (stub, guestAddress) => async context => {
+      if (typeof onCall === "function") onCall(stub, guestAddress, context);
+      context?.setX?.(0, 0n);
+      return 0n;
+    };
+    for (const [guestAddress, stub] of declaredStubs) {
+      if (imports.has(guestAddress)) continue;
+      const name = stub?.name ?? stub?.symbol ?? ("stub@" + guestAddress.toString(16));
+      imports.set(guestAddress, fallback(stub, guestAddress));
+      importNames.set(guestAddress, name);
+      registered++;
+      if (names.length < 32) names.push(name);
+    }
+    return Object.freeze({ registered, names: Object.freeze(names) });
+  }
+
   return Object.freeze({
     memory,
     guestMemory: mapper,
@@ -386,6 +413,7 @@ export function createGuestExecutionRuntime({
     callGuestFunctionAsync: callGuestFunction,
     registerImport,
     registerRuntimeImport,
+    registerFallbackImports,
     initialize,
     finalize,
     readRegister,

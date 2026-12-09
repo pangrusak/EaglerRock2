@@ -121,6 +121,25 @@ export function loadElfLibrarySet({
       loadBias: 0n, external: true, dynamic: { needed: [], symbols: [], relocations: [], init: null, fini: null, initArray: null, finiArray: null }
     };
   });
+  const autoExternalized = [];
+  if (relocationsAlreadyApplied) {
+    const queue = [root.soname];
+    const seen = new Set(queue);
+    for (let i = 0; i < queue.length; i++) {
+      const current = bySoname.get(queue[i]);
+      if (!current) continue;
+      for (const dep of current.needed ?? []) {
+        if (seen.has(dep) || bySoname.has(dep) || externalNames.has(dep)) continue;
+        seen.add(dep);
+        externalNames.add(dep);
+        autoExternalized.push(dep);
+        externalRecords.push({
+          name: dep, soname: dep, needed: [], symbols: [], symbolTableComplete: true,
+          loadBias: 0n, external: true, dynamic: { needed: [], symbols: [], relocations: [], init: null, fini: null, initArray: null, finiArray: null }
+        });
+      }
+    }
+  }
   const scope = createElfLinkScope([...parsed, ...externalRecords], root.soname);
 
   // Every reachable PT_LOAD image is mapped before symbol resolution, so
@@ -237,6 +256,7 @@ export function loadElfLibrarySet({
     root: root.soname,
     relocationsAlreadyApplied,
     externalDependencies: Object.freeze([...externalNames]),
+    autoExternalizedDependencies: Object.freeze(autoExternalized),
     libraries: loaded,
     lookupOrder: scope.order,
     initializationOrder: Object.freeze(initializationOrder),

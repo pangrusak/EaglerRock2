@@ -27,13 +27,33 @@ export async function loadPackagedElfLibrarySet({
   }
   const unresolvedImports = runtimeManifest.unresolvedImports ?? [];
   if (!Array.isArray(unresolvedImports)) throw new TypeError("Runtime manifest unresolvedImports must be an array");
-  if (unresolvedImports.length > 0) {
-    throw new ElfFormatError("Cannot load APK package with unresolved native imports", { count: unresolvedImports.length });
-  }
   const externalDependencies = runtimeManifest.externalDependencies ?? [];
   if (!Array.isArray(externalDependencies)) throw new TypeError("Runtime manifest externalDependencies must be an array");
   const importStubs = runtimeManifest.importStubs ?? [];
   if (!Array.isArray(importStubs)) throw new TypeError("Runtime manifest importStubs must be an array");
+  const stubbedSymbols = new Set();
+  for (const stub of importStubs) {
+    if (typeof stub?.symbol === "string" && stub.symbol) stubbedSymbols.add(stub.symbol);
+    if (typeof stub?.name === "string" && stub.name) stubbedSymbols.add(stub.name);
+  }
+  const missingStrong = [];
+  const unresolvedWeak = [];
+  const unresolvedStubbed = [];
+  for (const item of unresolvedImports) {
+    const symbol = typeof item === "string" ? item : item?.symbol;
+    const weak = item?.weak === true;
+    const hasStub = typeof symbol === "string" && stubbedSymbols.has(symbol);
+    if (hasStub) unresolvedStubbed.push(item);
+    else if (weak) unresolvedWeak.push(item);
+    else missingStrong.push(item);
+  }
+  if (missingStrong.length > 0) {
+    const names = missingStrong.map(item => (typeof item === "string" ? item : item?.symbol)).filter(Boolean).slice(0, 12);
+    throw new ElfFormatError("Cannot load APK package with unresolved native imports missing stubs", {
+      count: missingStrong.length,
+      symbols: names
+    });
+  }
 
   const seenPaths = new Set();
   const inputs = await Promise.all(runtimeManifest.libraries.map(async library => {
@@ -72,7 +92,9 @@ export async function loadPackagedElfLibrarySet({
   return Object.freeze({
     ...loaded,
     importStubs: Object.freeze(importStubs.slice()),
-    unresolvedImports: Object.freeze([]),
+    unresolvedImports: Object.freeze(unresolvedImports.slice()),
+    unresolvedStubbedImports: Object.freeze(unresolvedStubbed.slice()),
+    unresolvedWeakImports: Object.freeze(unresolvedWeak.slice()),
     externalDependencies: Object.freeze(externalDependencies.slice())
   });
 }

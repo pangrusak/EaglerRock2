@@ -152,7 +152,7 @@ test("accepts declared external DT_NEEDED libraries for pre-relocated images", a
   assert.deepEqual(loaded.initializationOrder.map(item => item.soname), ["libandroid.so", "libroot.so"]);
 });
 
-test("refuses packaged ELF images with unresolved native imports", async () => {
+test("refuses packaged ELF images with unresolved native imports missing stubs", async () => {
   await assert.rejects(loadPackagedElfLibrarySet({
     memory: makeMemory(),
     runtimeManifest: {
@@ -166,7 +166,31 @@ test("refuses packaged ELF images with unresolved native imports", async () => {
       }]
     },
     readFile: async () => makeLibrary({ soname: "libroot.so" })
-  }), /unresolved native imports/);
+  }), /missing stubs/);
+});
+
+test("allows unresolved weak/stubbed imports when runtime fallbacks can handle them", async () => {
+  const root = makeLibrary({ soname: "libroot.so" });
+  const loaded = await loadPackagedElfLibrarySet({
+    memory: makeMemory(),
+    runtimeManifest: {
+      format: "eaglerrock-runtime-inputs-v1",
+      root: "lib/root.so",
+      unresolvedImports: [
+        { consumer: "libroot.so", symbol: "weak_missing", weak: true },
+        { consumer: "libroot.so", symbol: "stubbed_missing", weak: false }
+      ],
+      importStubs: [{ symbol: "stubbed_missing", name: "stubbed_missing", address: "0x7020000010" }],
+      libraries: [{
+        apkEntry: "lib/root.so", linkerName: "libroot.so",
+        loadBias: "0x7000000000", relocationsApplied: 0,
+        packagedPath: "lib/root.so"
+      }]
+    },
+    readFile: async () => root
+  });
+  assert.equal(loaded.unresolvedStubbedImports.length, 1);
+  assert.equal(loaded.unresolvedWeakImports.length, 1);
 });
 
 test("rejects unsafe package paths before reading any library", async () => {

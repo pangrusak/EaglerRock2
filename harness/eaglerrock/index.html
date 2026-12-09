@@ -1206,20 +1206,31 @@ window.cronusProgram = (async () => {
         last = [now, got];
         ui("progress", got / layout.size, `${Math.round(got / 1e6)} of ${mb} MB, ${(rate / 1e3).toFixed(1)} MB/s`);
       }, 500);
-      const counted = res.body.pipeThrough(new TransformStream({ transform(chunk, out) {
-        got += chunk.length;
-        out.enqueue(chunk);
-      } }));
+      const parts = [];
       try {
-        await cache.put(key, new Response(counted, { headers: res.headers }));
+        const reader = res.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          parts.push(value);
+          got += value.length;
+        }
       } finally {
         clearInterval(shown);
       }
       ui("progress", null, `${mb} MB at ${(layout.size / (performance.now() - t) / 1e3).toFixed(1)} MB/s`);
+      const blob = new Blob(parts, { type: res.headers.get("content-type") || "application/octet-stream" });
+      parts.length = 0;
       ui("stage", "Storing the game for next time", "Stored the game for next time");
-      for (const old of await cache.keys())
-        if (old.url !== key && old.url.replace(/[?#].*$/s, "") === url.replace(/[?#].*$/s, "")) await cache.delete(old);
-      hit = await cache.match(key);
+      try {
+        await cache.put(key, new Response(blob, { headers: { "Content-Type": blob.type, "Content-Length": String(blob.size) } }));
+        for (const old of await cache.keys())
+          if (old.url !== key && old.url.replace(/[?#].*$/s, "") === url.replace(/[?#].*$/s, "")) await cache.delete(old);
+      } catch (e) {
+        console.warn("[EaglerRock] could not store game in cache:", e);
+        say("could not store game in browser cache (will re-download next time): " + (e && e.message ? e.message : e));
+      }
+      hit = new Response(blob, { headers: { "Content-Type": blob.type } });
       say(`downloaded the game package (${mb} MB) in ${Math.round(performance.now() - t)} ms`);
     } else {
       bootMetrics.cache.main = 'hit';
@@ -1465,7 +1476,7 @@ window.cronusProgram = (async () => {
         if (!(bytes instanceof Uint8Array)) throw new Error("PAK entry is missing or unreadable: " + path);
         return bytes;
       };
-      const listFiles = async (prefix) => Object.keys(index).filter(path => path.startsWith(prefix));
+      const listFiles = async (prefix) => Object.keys(index || {}).filter(path => path.startsWith(prefix));
       const imported = await globalThis.EaglerRockPackageModuleLoader.loadPackageModuleGraph({
         readFile,
         rootPath: "runtime/package-runtime.mjs"
@@ -1577,9 +1588,13 @@ window.cronusProgram = (async () => {
   };
   const from = 'scriptDirectory = new URL(".", _scriptName).href;';
   markBoot('glue_fetch_start');
-  const glue = await (await fetch(`${program}.js`)).text();
-  markBoot('glue_fetch_end');
-  if (!glue.includes(from)) throw new Error(`${program}.js no longer sets scriptDirectory the way single.js expects`);
+  if (artifactMode) {
+    say("artifact mode: skipping " + program + ".js glue fetch");
+  } else {
+    const glue = await (await fetch(`${program}.js`)).text();
+    markBoot('glue_fetch_end');
+    if (!glue.includes(from)) throw new Error(`${program}.js no longer sets scriptDirectory the way single.js expects`);
+  }
   markBoot('index_ready');
   bootMetrics.counts.packedEntries = packed;
   bootMetrics.marks.index_build_ms = Math.round(performance.now() - t0);
@@ -2870,7 +2885,7 @@ var Module = (() => {
       });
     };
   })();
-  setTimeout(launch);
+  if (new URLSearchParams(window.__EAGLER_PAGE_QUERY ?? location.search).get("runtimeProbe") !== "1") setTimeout(launch);
   window.cronusFrames = 0;
   const KEYS = { Space: 62, Enter: 66, Backspace: 67, Tab: 61, Escape: 111, ShiftLeft: 59,
     ShiftRight: 60, ControlLeft: 113, ControlRight: 114, AltLeft: 57, AltRight: 58, ArrowUp: 19,

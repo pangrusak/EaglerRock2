@@ -16,18 +16,18 @@ const CACHE_PREFIX = "eaglerock-app-";
 const PACKAGE_CACHE = "eaglerrock-package";
 
 const INDEX_URL = new URL("./index.html", SCOPE).href;
-const INDEX_BYTES = 1887583;
-const INDEX_SHA256 = "fd0498d683ecca9ca491fbd33f9618ca9c6b1854d8c0c085dff32efb7ecb1eb2";
+const INDEX_BYTES = 1892313;
+const INDEX_SHA256 = "a2cd405b8c117f819c63fee28201052b9066562c4f801fc56b3ef91e099d9c95";
 
 // The cache name follows the launcher build, so an updated hash also retires
 // the previous offline shell on activation instead of mixing two builds.
 const CACHE_NAME = `${CACHE_PREFIX}${INDEX_SHA256.slice(0, 12)}`;
 
 const SHELL = [
-  { path: "./manifest.webmanifest", type: "application/manifest+json", size: 543,
-    sha256: "f57ea3d00055a945d9a77f40db4c2202459474ca41258807205a86618e34064a" },
-  { path: "./package-module-loader.js", type: "text/javascript", size: 4880,
-    sha256: "8ed393bf1ab18b9a171269caa9881ad01eadc8650857e1ed13720be985f16834" },
+  { path: "./manifest.webmanifest", type: "application/manifest+json", size: 567,
+    sha256: "1a3b9f2d57917413b3e080baf4db645e5a689f74b977ca193b035a7e9f9aa5d5" },
+  { path: "./package-module-loader.js", type: "text/javascript", size: 5004,
+    sha256: "66e90c9292d45cdcafa6a8f5ab6ccc0fa679b9feb3e03f408d08673755c5ebd7" },
   { path: "./icons/icon-192.png", type: "image/png", size: 5051,
     sha256: "3d2462ab5de8aff72b7f55aea7485b106f307af89d3d6f0bbd3cb0829b687bb5" },
   { path: "./icons/icon-512.png", type: "image/png", size: 14727,

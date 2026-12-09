@@ -1294,6 +1294,7 @@ window.cronusProgram = (async () => {
       ui("detail", `${mb} MB`);
       return URL.createObjectURL(blob);
     }
+    if (artifactMode) throw new Error(`Missing local package ${plain}; expected it under /artifacts/`);
     await checkExtra(plain, layout.version);
     ui("stage", "Downloading the rarely used game files", "Downloaded the rarely used game files");
     const t = performance.now(), res = await fetch(plain);
@@ -1465,7 +1466,7 @@ window.cronusProgram = (async () => {
         if (!(bytes instanceof Uint8Array)) throw new Error("PAK entry is missing or unreadable: " + path);
         return bytes;
       };
-      const listFiles = async (prefix) => Object.keys(index).filter(path => path.startsWith(prefix));
+      const listFiles = async (prefix) => Object.keys(index || {}).filter(path => path.startsWith(prefix));
       const imported = await globalThis.EaglerRockPackageModuleLoader.loadPackageModuleGraph({
         readFile,
         rootPath: "runtime/package-runtime.mjs"
@@ -1582,9 +1583,13 @@ window.cronusProgram = (async () => {
   };
   const from = 'scriptDirectory = new URL(".", _scriptName).href;';
   markBoot('glue_fetch_start');
-  const glue = await (await fetch(`${program}.js`)).text();
-  markBoot('glue_fetch_end');
-  if (!glue.includes(from)) throw new Error(`${program}.js no longer sets scriptDirectory the way single.js expects`);
+  if (artifactMode) {
+    say("artifact mode: skipping " + program + ".js glue fetch");
+  } else {
+    const glue = await (await fetch(`${program}.js`)).text();
+    markBoot('glue_fetch_end');
+    if (!glue.includes(from)) throw new Error(`${program}.js no longer sets scriptDirectory the way single.js expects`);
+  }
   markBoot('index_ready');
   bootMetrics.counts.packedEntries = packed;
   bootMetrics.marks.index_build_ms = Math.round(performance.now() - t0);
@@ -2875,7 +2880,7 @@ var Module = (() => {
       });
     };
   })();
-  setTimeout(launch);
+  if (!runtimeProbe) setTimeout(launch);
   window.cronusFrames = 0;
   const KEYS = { Space: 62, Enter: 66, Backspace: 67, Tab: 61, Escape: 111, ShiftLeft: 59,
     ShiftRight: 60, ControlLeft: 113, ControlRight: 114, AltLeft: 57, AltRight: 58, ArrowUp: 19,
