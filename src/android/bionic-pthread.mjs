@@ -1,0 +1,226 @@
+const EBUSY = 16;
+const EINVAL = 22;
+const EPERM = 1;
+const EDEADLK = 35;
+const ENOTSUP = 95;
+
+function setReturn(guest, value) {
+  guest.setX(0, BigInt.asUintN(64, BigInt(value)));
+}
+
+function word(host, address) {
+  if (!(host.memory instanceof WebAssembly.Memory)
+      || !(host.memory.buffer instanceof SharedArrayBuffer)
+      || typeof host.guestOffset !== "function") return null;
+  const offset = host.guestOffset(address, 4);
+  if ((offset & 3) !== 0) throw new RangeError("pthread synchronization word is not 4-byte aligned");
+  return new Int32Array(host.memory.buffer, offset, 1);
+}
+
+function readU32(host, address) {
+  const bytes = host.readGuest(address, 4);
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
+}
+
+function writeU32(host, address, value) {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
+  host.writeGuest(address, bytes);
+}
+
+function threadId(guest) {
+  const id = Number(guest.activeThreadContext?.threadId ?? 1);
+  if (!Number.isSafeInteger(id) || id < 1 || id > 0x7fffffff) throw new RangeError("Invalid guest thread ID");
+  return id;
+}
+
+function mutexMetadata(guest, pointer) {
+  return { type: word(guest, pointer + 4n), recursion: word(guest, pointer + 8n) };
+}
+
+function mutexInit(guest, pointer, attributes = 0n) {
+  if (pointer === 0n) return EINVAL;
+  let type = 0;
+  if (attributes !== 0n) {
+    const entry = guest.pthreadMutexAttributes.get(attributes);
+    if (!entry) return EINVAL;
+    type = entry.type;
+  }
+  try {
+    const owner = word(guest, pointer);
+    if (!owner) return ENOTSUP;
+    const meta = mutexMetadata(guest, pointer);
+    Atomics.store(owner, 0, 0);
+    Atomics.store(meta.type, 0, type);
+    Atomics.store(meta.recursion, 0, 0);
+    return 0;
+  } catch { return EINVAL; }
+}
+
+function mutexLock(guest, pointer, tryOnly = false) {
+  if (pointer === 0n) return EINVAL;
+  try {
+    const owner = word(guest, pointer);
+    if (!owner) return ENOTSUP;
+    const meta = mutexMetadata(guest, pointer);
+    const tid = threadId(guest);
+    for (;;) {
+      const observed = Atomics.compareExchange(owner, 0, 0, tid);
+      if (observed === 0) {
+        Atomics.store(meta.recursion, 0, 1);
+        return 0;
+      }
+      if (observed === tid) {
+        const type = Atomics.load(meta.type, 0);
+        if (type === 1) {
+          Atomics.add(meta.recursion, 0, 1);
+          return 0;
+        }
+        if (type === 2) return EDEADLK;
+      }
+      if (tryOnly) return EBUSY;
+      // Atomics.wait blocks the calling agent. Never block the browser UI thread.
+      if (typeof document !== "undefined") return ENOTSUP;
+      Atomics.wait(owner, 0, observed);
+    }
+  } catch { return EINVAL; }
+}
+
+function mutexUnlock(guest, pointer) {
+  if (pointer === 0n) return EINVAL;
+  try {
+    const owner = word(guest, pointer);
+    if (!owner) return ENOTSUP;
+    const meta = mutexMetadata(guest, pointer);
+    const tid = threadId(guest);
+    if (Atomics.load(owner, 0) !== tid) return EPERM;
+    const depth = Atomics.load(meta.recursion, 0);
+    if (depth > 1) {
+      Atomics.sub(meta.recursion, 0, 1);
+      return 0;
+    }
+    if (Atomics.compareExchange(owner, 0, tid, 0) !== tid) return EPERM;
+    Atomics.store(meta.recursion, 0, 0);
+    Atomics.notify(owner, 0, 1);
+    return 0;
+  } catch { return EINVAL; }
+}
+
+function rwlock(guest, pointer, mode, tryOnly = false) {
+  try {
+    const state = word(guest, pointer);
+    if (!state) return ENOTSUP;
+    if (mode === "read") {
+      for (;;) {
+        const observed = Atomics.load(state, 0);
+        if (observed >= 0 && observed < 0x7fffffff
+            && Atomics.compareExchange(state, 0, observed, observed + 1) === observed) return 0;
+        if (tryOnly) return EBUSY;
+        if (typeof document !== "undefined") return ENOTSUP;
+        Atomics.wait(state, 0, observed);
+      }
+    }
+    if (mode === "write") {
+      for (;;) {
+        const observed = Atomics.compareExchange(state, 0, 0, -1);
+        if (observed === 0) return 0;
+        if (tryOnly) return EBUSY;
+        if (typeof document !== "undefined") return ENOTSUP;
+        Atomics.wait(state, 0, observed);
+      }
+    }
+    for (;;) {
+      const observed = Atomics.load(state, 0);
+      if (observed === 0) return EPERM;
+      const next = observed < 0 ? 0 : observed - 1;
+      if (Atomics.compareExchange(state, 0, observed, next) === observed) {
+        if (next === 0) Atomics.notify(state, 0);
+        return 0;
+      }
+    }
+  } catch { return EINVAL; }
+}
+
+/**
+ * Explicit single-agent pthread synchronization subset. Shared-memory atomics
+ * are ABI-visible and safe across Workers; blocking operations return ENOTSUP
+ * on the browser UI thread rather than freezing it or pretending to schedule.
+ */
+export function registerBionicPthreadImports(runtime, importStubs) {
+  if (runtime == null || typeof runtime.registerImport !== "function"
+      || !(runtime.memory instanceof WebAssembly.Memory)
+      || typeof runtime.guestMemory?.guestToOffset !== "function") {
+    throw new TypeError("A shared-memory guest runtime is required");
+  }
+  if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
+
+  const attributes = new Map();
+  const handlers = {
+    pthread_mutexattr_init(guest) {
+      const pointer = guest.getX(0);
+      if (!pointer) return setReturn(guest, EINVAL);
+      attributes.set(pointer, { type: 0 });
+      guest.pthreadMutexAttributes = attributes;
+      setReturn(guest, 0);
+    },
+    pthread_mutexattr_destroy(guest) {
+      setReturn(guest, attributes.delete(guest.getX(0)) ? 0 : EINVAL);
+    },
+    pthread_mutexattr_settype(guest) {
+      const entry = attributes.get(guest.getX(0));
+      const type = Number(BigInt.asIntN(32, guest.getX(1)));
+      if (!entry || ![0,1,2].includes(type)) return setReturn(guest, EINVAL);
+      entry.type = type;
+      setReturn(guest, 0);
+    },
+    pthread_mutex_init(guest) { setReturn(guest, mutexInit({ ...guest, pthreadMutexAttributes: attributes }, guest.getX(0), guest.getX(1))); },
+    pthread_mutex_destroy(guest) {
+      try {
+        const pointer = guest.getX(0), owner = word(guest, pointer);
+        if (!owner) return setReturn(guest, EINVAL);
+        if (Atomics.load(owner, 0) !== 0) return setReturn(guest, EBUSY);
+        const meta = mutexMetadata(guest, pointer);
+        Atomics.store(meta.type, 0, 0);
+        Atomics.store(meta.recursion, 0, 0);
+        setReturn(guest, 0);
+      } catch { setReturn(guest, EINVAL); }
+    },
+    pthread_mutex_lock(guest) { setReturn(guest, mutexLock({ ...guest, pthreadMutexAttributes: attributes }, guest.getX(0))); },
+    pthread_mutex_trylock(guest) { setReturn(guest, mutexLock({ ...guest, pthreadMutexAttributes: attributes }, guest.getX(0), true)); },
+    pthread_mutex_unlock(guest) { setReturn(guest, mutexUnlock(guest, guest.getX(0))); },
+    pthread_rwlock_init(guest) {
+      try { writeU32(guest, guest.getX(0), 0); setReturn(guest, 0); } catch { setReturn(guest, EINVAL); }
+    },
+    pthread_rwlock_destroy(guest) {
+      try { setReturn(guest, readU32(guest, guest.getX(0)) === 0 ? 0 : EBUSY); } catch { setReturn(guest, EINVAL); }
+    },
+    pthread_rwlock_rdlock(guest) { setReturn(guest, rwlock(guest, guest.getX(0), "read")); },
+    pthread_rwlock_tryrdlock(guest) { setReturn(guest, rwlock(guest, guest.getX(0), "read", true)); },
+    pthread_rwlock_wrlock(guest) { setReturn(guest, rwlock(guest, guest.getX(0), "write")); },
+    pthread_rwlock_trywrlock(guest) { setReturn(guest, rwlock(guest, guest.getX(0), "write", true)); },
+    pthread_rwlock_unlock(guest) { setReturn(guest, rwlock(guest, guest.getX(0), "unlock")); },
+    pthread_spin_init(guest) { try { writeU32(guest, guest.getX(0), 0); setReturn(guest, 0); } catch { setReturn(guest, EINVAL); } },
+    pthread_spin_destroy(guest) {
+      try { setReturn(guest, readU32(guest, guest.getX(0)) === 0 ? 0 : EBUSY); } catch { setReturn(guest, EINVAL); }
+    },
+    pthread_spin_lock(guest) { setReturn(guest, mutexLock(guest, guest.getX(0))); },
+    pthread_spin_trylock(guest) { setReturn(guest, mutexLock(guest, guest.getX(0), true)); },
+    pthread_spin_unlock(guest) { setReturn(guest, mutexUnlock(guest, guest.getX(0))); },
+    pthread_self(guest) { setReturn(guest, guest.getTpidrEl0?.() ?? 1n); },
+    pthread_equal(guest) { setReturn(guest, guest.getX(0) === guest.getX(1) ? 1 : 0); },
+    sched_yield(guest) { setReturn(guest, 0); }
+  };
+
+  const registered = [], unhandled = [], seen = new Set();
+  for (const stub of importStubs) {
+    if (!stub || typeof stub.name !== "string" || stub.address === undefined) throw new TypeError("Malformed pthread import stub");
+    const address = BigInt(stub.address), key = address.toString(16) + ":" + stub.name;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const handler = handlers[stub.name];
+    if (!handler) { unhandled.push({ name: stub.name, address: "0x" + address.toString(16) }); continue; }
+    runtime.registerImport(address, handler, stub.name);
+    registered.push({ name: stub.name, address: "0x" + address.toString(16) });
+  }
+  return Object.freeze({ registered: Object.freeze(registered), unhandled: Object.freeze(unhandled) });
+}
