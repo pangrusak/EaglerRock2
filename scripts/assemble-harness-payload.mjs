@@ -274,10 +274,10 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     wasmBatches: dispatch.moduleCount,
     relocatedLibraries: copiedLibraries,
     blockers: [
-      "The PAK-to-runtime loader now creates shared memory, maps the relocated ELF set, and wires the guest dispatcher, but the browser launcher does not yet invoke this loader or provide a complete process/thread startup context.",
-      "The ELF loader requires the complete DT_NEEDED closure; the Bionic memory/string subset is present, but allocation, pthread/TLS, file-descriptor and JNI providers, plus unsupported relocation families, remain incomplete.",
-      "Guest constructors can now be driven through the dispatcher API, but the real APK constructor chain has not yet been exercised; unsupported imports or guest instructions will still stop startup.",
-      "Android/JNI, graphics, audio, input, storage, and Bedrock startup adapters are not yet complete."
+      "Normal browser game startup remains gated by the non-bootable status; the opt-in runtime probe now loads the PAK module graph and attempts ELF constructors, but no Android process lifecycle or game loop is wired.",
+      "The Bionic memory/string, bounded heap, static TLS template and initial pthread synchronization subsets are present; pthread_create/join, per-thread TLS lifecycle, file descriptors, JNI and many Android APIs remain incomplete.",
+      "The actual APK constructor chain has not yet been validated; unresolved imports, unsupported relocations or guest instructions will stop the probe at the first real failure.",
+      "Android activity lifecycle, graphics, audio, input, persistent storage integration, and Bedrock game startup are not yet complete."
     ]
   };
   await writeFile(path.join(code, "eaglerrock-boot-status.json"), JSON.stringify(bootStatus, null, 2) + "\n");
