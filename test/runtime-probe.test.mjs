@@ -15,8 +15,9 @@ test("runtime probe reads PAK code entries, imports the packaged module graph, a
   const reader=html.indexOf("cronusFiles({ ...shared, table: table.buffer, decoderBytes: decoder });");
   const probe=html.indexOf("loadPackageModuleGraph",reader);
   const init=html.indexOf("await loaded.initialize()",probe);
+  const jniOnLoad=html.indexOf("await loaded.invokeJniOnLoad()",init);
   const compiler=html.indexOf("const compiler =",reader);
-  assert.ok(reader>=0 && probe>reader && init>probe && compiler>init);
+  assert.ok(reader>=0 && probe>reader && init>probe && jniOnLoad>init && compiler>jniOnLoad);
   assert.match(html,/const bytes = await self\.cronusRead\(path\)/);
   assert.match(html,/rootPath: "runtime\/package-runtime\.mjs"/);
   assert.match(html,/script src="\.\/package-module-loader\.js"/);
