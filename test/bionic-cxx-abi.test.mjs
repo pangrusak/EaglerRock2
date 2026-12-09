@@ -76,3 +76,14 @@ test("C++ pure and deleted virtual calls stop execution explicitly",()=>{
   assert.throws(()=>f.handlers.get("__cxa_pure_virtual")(f.guest),/pure virtual/);
   assert.throws(()=>f.handlers.get("__cxa_deleted_virtual")(f.guest),/deleted virtual/);
 });
+
+test("process shutdown finalizes C++ callbacks that were not handled by a DSO fini routine",async()=>{
+  const f=fixture();
+  await f.invoke("__cxa_atexit",[0x6000n,44n,0xaaa0n]);
+  const count=await f.report.finalizeAll(async(address,args)=>{
+    f.calls.push({address,args});
+  });
+  assert.equal(count,1);
+  assert.deepEqual(f.calls,[{address:0x6000n,args:[44n]}]);
+  assert.equal(await f.report.finalizeAll(async()=>{throw new Error("already finalized");}),0);
+});
