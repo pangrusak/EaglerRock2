@@ -10,6 +10,7 @@ import { createBionicFileSystem, registerBionicFileImports } from "../android/bi
 import { createOpfsFileStore } from "../android/opfs-storage.mjs";
 import { registerBionicJniRuntime } from "../android/bionic-jni.mjs";
 import { registerAndroidJavaFramework } from "../android/android-java-framework.mjs";
+import { createBionicAssetManager } from "../android/bionic-assets.mjs";
 
 function parseJsonBytes(bytes, label) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
@@ -169,8 +170,18 @@ export async function createPackagedGuestRuntime({
   };
   const jniRuntime = registerBionicJniRuntime(jniHost);
   jniHost.jniRuntime = jniRuntime;
+  const assetManager = createBionicAssetManager({
+    readAsset: path => readFile("assets/" + path),
+    listAssets: listFiles,
+    allocateRuntime: guestMemory.allocateRuntime
+  });
+  const bionicAssetImports = assetManager.register(runtime, importStubs);
+  const javaAssetManager = jniRuntime.createJavaObject("android/content/res/AssetManager");
+  const javaActivity = jniRuntime.createJavaObject("com/mojang/minecraftpe/MainActivity");
   const androidJavaFrameworkRuntime = registerAndroidJavaFramework(jniHost, {
     apiLevel: configuredApiLevel ?? 35,
+    activity: javaActivity,
+    assetManager: javaAssetManager,
     filesystem: javaFileSystem,
     onLog: (level, message) => logFileOutput(2, "[" + level + "] " + message)
   });
@@ -209,6 +220,10 @@ export async function createPackagedGuestRuntime({
     bionicFileImports,
     jniRuntime,
     jniHost,
+    assetManager,
+    javaAssetManager,
+    javaActivity,
+    bionicAssetImports,
     androidJavaFrameworkRuntime,
     invokeJniOnLoad,
     get jniOnLoadState() { return jniOnLoadState; },
@@ -223,6 +238,6 @@ export async function createPackagedGuestRuntime({
     dispatchManifest,
     initialize: () => runtime.initialize(),
     finalize: () => runtime.finalize(),
-    close: () => { bionicFileSystem.closeAll(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
+    close: () => { bionicFileSystem.closeAll(); assetManager.closeAll(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
   });
 }
