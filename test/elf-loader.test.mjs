@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createGuestMemoryMapper } from "../src/runtime/guest-memory.mjs";
 import { loadElfLibrarySet } from "../src/elf/loader.mjs";
+import { loadPackagedElfLibrarySet } from "../src/elf/package-loader.mjs";
 import { ELF } from "../src/elf/constants.mjs";
 
 const ROOT_BIAS = 0x7000000000n;
@@ -95,6 +96,45 @@ function makeMemory() {
   return createGuestMemoryMapper({ memory: wasm, maximumBytes: 2 * 1024 * 1024 });
 }
 
+
+
+test("loads libraries from verified package paths in the runtime manifest", async () => {
+  const dependency = makeLibrary({ soname: "libdep.so", definedTarget: true });
+  const root = makeLibrary({ soname: "libroot.so", needed: "libdep.so", relocation: true });
+  const entries = new Map([
+    ["lib/libminecraftpe.so", root],
+    ["lib/libdep.so", dependency]
+  ]);
+  const runtimeManifest = {
+    format: "eaglerrock-runtime-inputs-v1",
+    root: "lib/arm64-v8a/libminecraftpe.so",
+    libraries: [
+      { apkEntry: "lib/arm64-v8a/libminecraftpe.so", linkerName: "libroot.so", loadBias: "0x7000000000", packagedPath: "lib/libminecraftpe.so" },
+      { apkEntry: "lib/arm64-v8a/libdep.so", linkerName: "libdep.so", loadBias: "0x7000100000", packagedPath: "lib/libdep.so" }
+    ]
+  };
+  const loaded = await loadPackagedElfLibrarySet({
+    memory: makeMemory(),
+    runtimeManifest,
+    readFile: async path => entries.get(path)
+  });
+  assert.deepEqual(loaded.lookupOrder, ["libroot.so", "libdep.so"]);
+  assert.equal(loaded.relocationReports.find(item => item.library === "libroot.so").applied, 1);
+});
+
+test("rejects unsafe package paths before reading any library", async () => {
+  let reads = 0;
+  await assert.rejects(loadPackagedElfLibrarySet({
+    memory: makeMemory(),
+    runtimeManifest: {
+      format: "eaglerrock-runtime-inputs-v1",
+      root: "lib/root.so",
+      libraries: [{ apkEntry: "lib/root.so", linkerName: "libroot.so", loadBias: "0x7000000000", packagedPath: "lib/../root.so" }]
+    },
+    readFile: async () => { reads++; return new Uint8Array([1]); }
+  }), /Invalid packaged ELF library path/);
+  assert.equal(reads, 0);
+});
 
 test("loads an ET_DYN image with no PT_DYNAMIC segment", () => {
   const plain = makeLibrary({ soname: "libplain.so", noDynamic: true });
