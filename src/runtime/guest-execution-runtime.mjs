@@ -37,6 +37,7 @@ export function createGuestExecutionRuntime({
   guestMemoryBase,
   importStubs = [],
   maxGuestDispatches = 1_000_000,
+  stackBytes = 8 * 1024 * 1024,
   dispatchManifest,
   loadBytes,
   guestMemory = null,
@@ -62,6 +63,9 @@ export function createGuestExecutionRuntime({
     throw new TypeError("Guest execution requires shared WebAssembly.Memory");
   }
   if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
+  if (!Number.isSafeInteger(stackBytes) || stackBytes < 4096 || stackBytes > 256 * 1024 * 1024) {
+    throw new RangeError("stackBytes must be between 4 KiB and 256 MiB");
+  }
   if (!Number.isSafeInteger(maxGuestDispatches) || maxGuestDispatches < 1 || maxGuestDispatches > 10_000_000) {
     throw new RangeError("maxGuestDispatches must be between 1 and 10000000");
   }
@@ -111,6 +115,7 @@ export function createGuestExecutionRuntime({
   let finalized = false;
   let initializationFailed = false;
   let invocationCount = 0;
+  let stack = null;
   const imports = new Map();
 
   function assertOpen() {
@@ -131,6 +136,20 @@ export function createGuestExecutionRuntime({
       throw new RangeError("AArch64 general-purpose register index must be 0 through 30");
     }
     return view().getBigUint64(statePointer + index * 8, true);
+  }
+
+
+  function ensureStack() {
+    assertOpen();
+    if (stack) return stack;
+    const start = mapper.allocateRuntime(stackBytes, 16, "aarch64-guest-stack");
+    stack = Object.freeze({
+      start,
+      end: start + BigInt(stackBytes),
+      size: stackBytes,
+      top: start + BigInt(stackBytes)
+    });
+    return stack;
   }
 
 
@@ -177,7 +196,7 @@ export function createGuestExecutionRuntime({
 
   async function invokeGuest(address, {
     args = [],
-    stackPointer = 0n
+    stackPointer = null
   } = {}) {
     assertOpen();
     if (invocationActive) throw new Error("Reentrant guest invocation is not supported yet");
@@ -185,7 +204,7 @@ export function createGuestExecutionRuntime({
       throw new RangeError("Guest invocation accepts at most eight integer arguments (x0-x7)");
     }
     const pc = asUint64(address, "Guest entrypoint");
-    const sp = asUint64(stackPointer, "Guest stack pointer");
+    const sp = stackPointer === null ? ensureStack().top : asUint64(stackPointer, "Guest stack pointer");
     invocationActive = true;
     try {
       const registers = view();
@@ -269,6 +288,7 @@ export function createGuestExecutionRuntime({
     stateGuestAddress,
     statePointer,
     guestMemoryBase: linearBase,
+    get stack() { return stack; },
     invokeGuest,
     registerImport,
     initialize,
