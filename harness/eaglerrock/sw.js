@@ -17,7 +17,7 @@ const PACKAGE_CACHE = "eaglerrock-package";
 
 const INDEX_URL = new URL("./index.html", SCOPE).href;
 const INDEX_BYTES = 1886932;
-const INDEX_SHA256 = "c9eb28c62b010e0c8bd28417931862ce39e9f89e1529183a0c0c7611e0ecc38b";
+const INDEX_SHA256 = "0000000000000000000000000000000000000000000000000000000000000000";
 
 // The cache name follows the launcher build, so an updated hash also retires
 // the previous offline shell on activation instead of mixing two builds.
