@@ -29,6 +29,8 @@ test("reports deterministic process, page, and uname information",async()=>{
   assert.deepEqual([decode(0),decode(65),decode(260)],["Linux","er2-test","aarch64"]);
   await runtime.invokeGuest(0x700000300cn,{args:[base+512n,16n]});
   assert.equal(new TextDecoder().decode(mapper.readGuest(base+512n,9)).replace(/\0.*$/s,""),"er2-test");
+  assert.equal((await runtime.invokeGuest(0x700000300cn,{args:[base+600n,3n]})).x0,0xffffffffffffffffn);
+  assert.equal(new DataView(mapper.readGuest(base+0x100n,4).buffer).getInt32(0,true),36);
   runtime.close();
 });
 
