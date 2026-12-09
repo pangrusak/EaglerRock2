@@ -308,6 +308,7 @@ export function registerBionicMemoryImports(runtime, importStubs) {
 
   const registered = [];
   const unhandled = [];
+  const delegated = [];
   const seen = new Set();
   for (const stub of importStubs) {
     if (!stub || typeof stub.name !== "string" || stub.address === undefined) {
@@ -319,7 +320,9 @@ export function registerBionicMemoryImports(runtime, importStubs) {
     seen.add(key);
     const handler = handlers[stub.name];
     if (!handler) {
-      unhandled.push({ name: stub.name, address: "0x" + address.toString(16) });
+      const item = { name: stub.name, address: "0x" + address.toString(16) };
+      if (["__tls_get_addr", "__tlsdesc_resolver"].includes(stub.name)) delegated.push(item);
+      else unhandled.push(item);
       continue;
     }
     runtime.registerImport(address, handler, stub.name);
@@ -327,6 +330,7 @@ export function registerBionicMemoryImports(runtime, importStubs) {
   }
   return Object.freeze({
     registered: Object.freeze(registered),
-    unhandled: Object.freeze(unhandled)
+    unhandled: Object.freeze(unhandled),
+    delegated: Object.freeze(delegated)
   });
 }
