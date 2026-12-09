@@ -303,10 +303,10 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     wasmBatches: dispatch.moduleCount,
     relocatedLibraries: copiedLibraries,
     blockers: [
-      "Normal browser game startup remains gated by the non-bootable status; the opt-in runtime probe loads the PAK module graph, runs ELF constructors and JNI_OnLoad, then attempts GameActivity initialization only when the APK registers its real native entrypoint; no Android process lifecycle or game loop is wired.",
-      "The Bionic memory/string, bounded heap, static TLS template, initial pthread mutex/condition/rwlock synchronization and key/value slots, POSIX file-descriptor subset, OPFS-backed app-data persistence, partial JNI invocation tables, Java system/File bridges and native AAssetManager asset read/seek/directory APIs are present; pthread_create/join, per-thread TLS lifecycle/destructors, full Activity lifecycle and much of the Android Java API remain incomplete.",
-      "The actual APK constructor chain and root JNI_OnLoad have not yet been validated against a real package; unresolved imports, unsupported relocations or guest instructions will stop the probe at the first real failure.",
-      "Android activity lifecycle, graphics, audio, input, and Bedrock game startup are not yet complete."
+      "Normal browser game startup remains gated by the non-bootable status; the opt-in runtime probe loads the PAK module graph, runs ELF constructors and JNI_OnLoad, then attempts the APK-registered GameActivity initializer, lifecycle callbacks and EGL surface creation; this is not a playable game loop.",
+      "The Bionic memory/string, bounded heap, static TLS template, initial pthread mutex/condition/rwlock synchronization and key/value slots, POSIX file-descriptor subset, OPFS-backed app-data persistence, partial JNI invocation tables, Java system/File bridges, native AAssetManager asset read/seek/directory APIs, browser-backed ANativeWindow, EGL/WebGL2, partial GLES3/WebGL2, NDK input queue and browser lifecycle foundations are present; pthread_create/join, per-thread TLS lifecycle/destructors, full Activity lifecycle and much of the Android Java API remain incomplete.",
+      "The actual APK constructor chain, root JNI_OnLoad, GameActivity initializer and graphics surface callbacks have not yet been validated against a real package; unresolved imports, unsupported relocations or guest instructions will stop the probe at the first real failure.",
+      "Full GLES coverage and visible frame presentation, GameActivity MotionEvent/KeyEvent delivery, Android audio, and Bedrock game startup are not yet complete."
     ]
   };
   await writeFile(path.join(code, "eaglerrock-boot-status.json"), JSON.stringify(bootStatus, null, 2) + "\n");
