@@ -72,14 +72,17 @@ test("creates shared guest memory and rejects an entrypoint without translated c
   const runtime = createGuestExecutionRuntime({
     initialMemoryPages: 2,
     maximumMemoryPages: 16,
+    stackBytes: 4096,
     guestMemoryBase: 0x7000000000n,
     dispatchManifest: manifest,
     loadBytes: async () => emptyRunModule()
   });
   assert.ok(runtime.memory.buffer instanceof SharedArrayBuffer);
   assert.equal(runtime.stateGuestAddress, 0x7000000000n);
+  assert.equal(runtime.stack, null);
   await assert.rejects(runtime.invokeGuest(0x7000002000n), /reason=unmapped-pc/);
   assert.equal(runtime.stats().invocations, 0);
+  assert.equal(runtime.stack.size, 4096);
   assert.equal(runtime.close(), true);
   assert.throws(() => runtime.readRegister(0), /outside shared|closed/);
 });
@@ -88,6 +91,7 @@ test("dispatches one translated guest function with its AArch64 argument state",
   const runtime = createGuestExecutionRuntime({
     initialMemoryPages: 16,
     maximumMemoryPages: 16,
+    stackBytes: 4096,
     guestMemoryBase: 0x7000000000n,
     dispatchManifest: manifest,
     loadBytes: async () => emptyRunModule()
@@ -105,6 +109,7 @@ test("validates AArch64 argument count and register bounds", () => {
   const runtime = createGuestExecutionRuntime({
     initialMemoryPages: 2,
     maximumMemoryPages: 16,
+    stackBytes: 4096,
     guestMemoryBase: 0x7000000000n,
     dispatchManifest: manifest,
     loadBytes: async () => emptyRunModule()
@@ -119,6 +124,7 @@ test("dispatches a registered synchronous host import through the guest ABI", as
   const runtime = createGuestExecutionRuntime({
     initialMemoryPages: 2,
     maximumMemoryPages: 16,
+    stackBytes: 4096,
     guestMemoryBase: 0x7000000000n,
     importStubs: [{ name: "test_import", address: "0x7000003000" }],
     dispatchManifest: manifest,
@@ -130,6 +136,7 @@ test("dispatches a registered synchronous host import through the guest ABI", as
   const result = await runtime.invokeGuest(address, { args: [40n] });
   assert.equal(result.x0, 41n);
   assert.equal(runtime.stats().registeredImports, 1);
+  assert.ok(runtime.stack.start >= address + 4n);
   runtime.close();
 });
 
@@ -145,6 +152,7 @@ test("returns from a host import into the caller and resumes translated code", a
   const runtime = createGuestExecutionRuntime({
     initialMemoryPages: 16,
     maximumMemoryPages: 16,
+    stackBytes: 4096,
     guestMemoryBase: 0x7000000000n,
     importStubs: [{ name: "increment", address: "0x7000003000" }],
     dispatchManifest: callManifest,
