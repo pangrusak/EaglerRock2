@@ -92,6 +92,10 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
     heapOptions: { initialChunkBytes: 4096, maximumChunkBytes: 4096, maximumHeapBytes: 8192 }
   });
   assert.equal(loaded.librarySet.root, "libfixture.so");
+  await loaded.initialize();
+  const jniLoad = await loaded.invokeJniOnLoad();
+  assert.equal(jniLoad.called, false);
+  assert.equal(loaded.jniOnLoadState, "not-exported");
   assert.ok(loaded.jniRuntime.jniEnvPointer > 0n);
   assert.ok(loaded.jniRuntime.javaVmPointer > 0n);
   assert.ok(loaded.jniHost.javaMethods.size > 0);
