@@ -11,9 +11,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Verify checked-out offline shell digest inputs
+      - name: Verify offline shell raw-byte digest
         run: |
-          node --input-type=module -e 'import { readFile } from "node:fs/promises"; import { createHash } from "node:crypto"; const html = await readFile("harness/eaglerock/index.html"); const worker = await readFile("harness/eaglerock/sw.js", "utf8"); console.log("index sha256:", createHash("sha256").update(html).digest("hex")); console.log("worker sha256:", worker.match(/const INDEX_SHA256 = "([a-f0-9]+)";/)?.[1]);'
+          node --input-type=module -e 'import { readFile } from "node:fs/promises"; import { createHash } from "node:crypto"; const html = await readFile("harness/eaglerock/index.html"); const worker = await readFile("harness/eaglerock/sw.js", "utf8"); const actual = createHash("sha256").update(html).digest("hex"); const expected = worker.match(/const INDEX_SHA256 = "([a-f0-9]+)";/)?.[1]; console.log("index sha256:", actual); console.log("worker sha256:", expected); if (actual !== expected) throw new Error("Offline shell SHA-256 mismatch");'
       - run: npm test
       - run: npm ci --prefix harness/eaglerrock/relay
       - run: npm run test:relay
