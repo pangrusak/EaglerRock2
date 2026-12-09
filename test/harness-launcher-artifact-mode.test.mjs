@@ -25,10 +25,11 @@ test("service worker caches and serves EaglerRock PAK byte ranges", () => {
 });
 
 test("offline shell SHA-256 exactly matches the launcher bytes", async () => {
-  const html = await readFile(new URL("../harness/eaglerock/index.html", import.meta.url), "utf8");
+  const htmlBytes = await readFile(new URL("../harness/eaglerock/index.html", import.meta.url));
+  const html = htmlBytes.toString("utf8");
   const worker = await readFile(new URL("../harness/eaglerock/sw.js", import.meta.url), "utf8");
   assert.equal(worker.match(/const INDEX_SHA256 = "([a-f0-9]+)";/)[1],
-    createHash("sha256").update(html).digest("hex"));
+    createHash("sha256").update(htmlBytes).digest("hex"));
   assert.match(worker, /path: "\.\/package-module-loader\.js"/);
   assert.equal(Number(worker.match(/path: "\.\/package-module-loader\.js"[^}]*size: (\d+)/s)[1]), moduleLoader.byteLength);
   assert.equal(worker.match(/path: "\.\/package-module-loader\.js"[^}]*sha256: "([a-f0-9]+)"/s)[1],
