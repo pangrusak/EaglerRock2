@@ -184,6 +184,7 @@ export function registerBionicPthreadImports(runtime, importStubs) {
   if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
 
   const attributes = new Map();
+  const threadAttributes = new Map();
   const keys = new Map();
   const threadSpecific = new Map();
   const conditionWaiters = new Map();
@@ -196,6 +197,48 @@ export function registerBionicPthreadImports(runtime, importStubs) {
     return values;
   }
   const handlers = {
+    pthread_attr_init(guest) {
+      const pointer = guest.getX(0);
+      if (!pointer) return setReturn(guest, EINVAL);
+      threadAttributes.set(pointer, { detachState: 0, stackSize: 1024 * 1024, guardSize: 4096 });
+      setReturn(guest, 0);
+    },
+    pthread_attr_destroy(guest) {
+      setReturn(guest, threadAttributes.delete(guest.getX(0)) ? 0 : EINVAL);
+    },
+    pthread_attr_setdetachstate(guest) {
+      const entry = threadAttributes.get(guest.getX(0)), value = Number(BigInt.asIntN(32, guest.getX(1)));
+      if (!entry || ![0, 1].includes(value)) return setReturn(guest, EINVAL);
+      entry.detachState = value; setReturn(guest, 0);
+    },
+    pthread_attr_getdetachstate(guest) {
+      const entry = threadAttributes.get(guest.getX(0)), output = guest.getX(1);
+      if (!entry || !output) return setReturn(guest, EINVAL);
+      try { const bytes = new Uint8Array(4); new DataView(bytes.buffer).setInt32(0, entry.detachState, true); guest.writeGuest(output, bytes); setReturn(guest, 0); }
+      catch { setReturn(guest, EINVAL); }
+    },
+    pthread_attr_setstacksize(guest) {
+      const entry = threadAttributes.get(guest.getX(0)), size = guest.getX(1);
+      if (!entry || size < 16384n || size > BigInt(Number.MAX_SAFE_INTEGER)) return setReturn(guest, EINVAL);
+      entry.stackSize = Number(size); setReturn(guest, 0);
+    },
+    pthread_attr_getstacksize(guest) {
+      const entry = threadAttributes.get(guest.getX(0)), output = guest.getX(1);
+      if (!entry || !output) return setReturn(guest, EINVAL);
+      try { const bytes = new Uint8Array(8); new DataView(bytes.buffer).setBigUint64(0, BigInt(entry.stackSize), true); guest.writeGuest(output, bytes); setReturn(guest, 0); }
+      catch { setReturn(guest, EINVAL); }
+    },
+    pthread_attr_setguardsize(guest) {
+      const entry = threadAttributes.get(guest.getX(0)), size = guest.getX(1);
+      if (!entry || size > BigInt(Number.MAX_SAFE_INTEGER)) return setReturn(guest, EINVAL);
+      entry.guardSize = Number(size); setReturn(guest, 0);
+    },
+    pthread_attr_getguardsize(guest) {
+      const entry = threadAttributes.get(guest.getX(0)), output = guest.getX(1);
+      if (!entry || !output) return setReturn(guest, EINVAL);
+      try { const bytes = new Uint8Array(8); new DataView(bytes.buffer).setBigUint64(0, BigInt(entry.guardSize), true); guest.writeGuest(output, bytes); setReturn(guest, 0); }
+      catch { setReturn(guest, EINVAL); }
+    },
     pthread_mutexattr_init(guest) {
       const pointer = guest.getX(0);
       if (!pointer) return setReturn(guest, EINVAL);
