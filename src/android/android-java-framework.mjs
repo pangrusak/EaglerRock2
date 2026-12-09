@@ -317,9 +317,7 @@ export function registerAndroidJavaFramework(host, {
   const setFilePath = (receiver, value) => {
     const path = normalizeFilePath(value);
     filePaths.set(BigInt(receiver), path);
-    const stat = filesystem?.stat?.(path);
-    if (stat) fileKinds.set(BigInt(receiver), stat.kind);
-    else fileKinds.delete(BigInt(receiver));
+    fileKinds.delete(BigInt(receiver));
     return path;
   };
   register(host, file, "<init>", "(Ljava/lang/String;)V", ({ receiver, args }) => {
