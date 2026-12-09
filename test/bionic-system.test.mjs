@@ -1,0 +1,70 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createGuestMemoryMapper } from "../src/runtime/guest-memory.mjs";
+import { createGuestExecutionRuntime } from "../src/runtime/guest-execution-runtime.mjs";
+import { registerBionicSystemImports } from "../src/android/bionic-system.mjs";
+
+const manifest={format:"eaglerrock-wasm-dispatch-v1",sharedMemory:true,
+  batches:[{file:"empty.wasm",start:"0x7000001000",end:"0x7000001004",functions:1}]};
+const wasm=Uint8Array.from([0,97,115,109,1,0,0,0,1,5,1,96,1,127,0,2,17,1,3,101,110,118,6,109,101,109,111,114,121,2,3,16,128,128,4,3,2,1,0,7,12,2,6,109,101,109,111,114,121,2,3,114,117,110,0,0,10,9,1,7,0,32,0,11]);
+
+test("reports deterministic process, page, and uname information",async()=>{
+  const memory=new WebAssembly.Memory({initial:16,maximum:32,shared:true});
+  const mapper=createGuestMemoryMapper({memory,maximumBytes:32*65536,linearBaseGuestAddress:0x6ffff00000n});
+  const runtime=createGuestExecutionRuntime({memory,guestMemory:mapper,guestMemoryBase:0x6ffff00000n,
+    initialMemoryPages:16,maximumMemoryPages:32,stackBytes:4096,dispatchManifest:manifest,loadBytes:async()=>wasm});
+  const base=0x6ffff02000n;
+  mapper.mapRegion({guestAddress:base,size:1024,permissions:"rw",name:"system-test"});
+  const stubs=[["getpid",0x7000003000n],["getpagesize",0x7000003004n],["uname",0x7000003008n],["gethostname",0x700000300cn],["sysconf",0x7000003010n]]
+    .map(([name,address])=>({name,address:"0x"+address.toString(16)}));
+  const report=registerBionicSystemImports(runtime,stubs,{hostname:"er2-test",monotonicNow:()=>1234.5,realtimeNow:()=>1700000000123});
+  assert.equal(report.registered.length,stubs.length);
+  assert.equal((await runtime.invokeGuest(0x7000003000n)).x0,1n);
+  assert.equal((await runtime.invokeGuest(0x7000003004n)).x0,4096n);
+  assert.equal((await runtime.invokeGuest(0x7000003010n,{args:[29n]})).x0,4096n);
+  await runtime.invokeGuest(0x7000003008n,{args:[base]});
+  const uname=mapper.readGuest(base,390);
+  const decode=offset=>new TextDecoder().decode(uname.slice(offset,offset+65)).replace(/\0.*$/s,"");
+  assert.deepEqual([decode(0),decode(65),decode(260)],["Linux","er2-test","aarch64"]);
+  await runtime.invokeGuest(0x700000300cn,{args:[base+512n,16n]});
+  assert.equal(new TextDecoder().decode(mapper.readGuest(base+512n,9)).replace(/\0.*$/s,""),"er2-test");
+  runtime.close();
+});
+
+test("writes clock_gettime and time structures in little-endian AArch64 layout",async()=>{
+  const memory=new WebAssembly.Memory({initial:16,maximum:32,shared:true});
+  const mapper=createGuestMemoryMapper({memory,maximumBytes:32*65536,linearBaseGuestAddress:0x6ffff00000n});
+  const runtime=createGuestExecutionRuntime({memory,guestMemory:mapper,guestMemoryBase:0x6ffff00000n,
+    initialMemoryPages:16,maximumMemoryPages:32,stackBytes:4096,dispatchManifest:manifest,loadBytes:async()=>wasm});
+  const base=0x6ffff02000n;
+  mapper.mapRegion({guestAddress:base,size:128,permissions:"rw",name:"clock-test"});
+  registerBionicSystemImports(runtime,[
+    {name:"clock_gettime",address:"0x7000003000"},
+    {name:"time",address:"0x7000003004"}
+  ],{monotonicNow:()=>1234.5,realtimeNow:()=>1700000000123});
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[1n,base]})).x0,0n);
+  const timespec=mapper.readGuest(base,16), view=new DataView(timespec.buffer);
+  assert.equal(view.getBigInt64(0,true),1n);
+  assert.equal(view.getBigInt64(8,true),234500000n);
+  assert.equal((await runtime.invokeGuest(0x7000003004n,{args:[base+32n]})).x0,1700000000n);
+  const timeval=mapper.readGuest(base+32n,8);
+  assert.equal(new DataView(timeval.buffer).getBigInt64(0,true),1700000000n);
+  runtime.close();
+});
+
+test("secure random imports fill guest memory and enforce getentropy limits",async()=>{
+  const memory=new WebAssembly.Memory({initial:16,maximum:32,shared:true});
+  const mapper=createGuestMemoryMapper({memory,maximumBytes:32*65536,linearBaseGuestAddress:0x6ffff00000n});
+  const runtime=createGuestExecutionRuntime({memory,guestMemory:mapper,guestMemoryBase:0x6ffff00000n,
+    initialMemoryPages:16,maximumMemoryPages:32,stackBytes:4096,dispatchManifest:manifest,loadBytes:async()=>wasm});
+  const base=0x6ffff02000n;
+  mapper.mapRegion({guestAddress:base,size:512,permissions:"rw",name:"random-test"});
+  registerBionicSystemImports(runtime,[
+    {name:"getrandom",address:"0x7000003000"},
+    {name:"getentropy",address:"0x7000003004"}
+  ],{randomBytes:length=>new Uint8Array(length).fill(0x5a)});
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[base,32n,0n]})).x0,32n);
+  assert.deepEqual([...mapper.readGuest(base,32)],Array(32).fill(0x5a));
+  assert.equal((await runtime.invokeGuest(0x7000003004n,{args:[base,257n]})).x0,0xffffffffffffffean);
+  runtime.close();
+});
