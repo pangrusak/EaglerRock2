@@ -313,6 +313,31 @@ export function createBionicFileSystem({
     return 0;
   }
 
+  async function mkdirAt(dirfd, pathValue) {
+    if (Number(BigInt.asIntN(32, BigInt(dirfd))) !== -100) {
+      throw Object.assign(new Error("Only AT_FDCWD is supported for mkdirat"), { errno: ENOTDIR });
+    }
+    return mkdir(pathValue);
+  }
+
+  async function unlinkAt(dirfd, pathValue, flags = 0) {
+    if (Number(BigInt.asIntN(32, BigInt(dirfd))) !== -100) {
+      throw Object.assign(new Error("Only AT_FDCWD is supported for unlinkat"), { errno: ENOTDIR });
+    }
+    const value = Number(BigInt.asIntN(32, BigInt(flags)));
+    if (value === 0) return unlink(pathValue);
+    if (value === 0x200) return rmdir(pathValue);
+    throw Object.assign(new Error("Unsupported unlinkat flags"), { errno: EINVAL });
+  }
+
+  async function renameAt(oldDirfd, oldValue, newDirfd, newValue) {
+    if (Number(BigInt.asIntN(32, BigInt(oldDirfd))) !== -100
+        || Number(BigInt.asIntN(32, BigInt(newDirfd))) !== -100) {
+      throw Object.assign(new Error("Only AT_FDCWD is supported for renameat"), { errno: ENOTDIR });
+    }
+    return rename(oldValue, newValue);
+  }
+
   async function rmdir(pathValue) {
     const path = normalizeGuestPath(pathValue, cwd);
     if (path === "/" || !directories.has(path)) throw Object.assign(new Error("Directory not found"), { errno: ENOENT });
@@ -385,7 +410,7 @@ export function createBionicFileSystem({
   }
 
   return Object.freeze({
-    open, openAt, read, write, seek, close, stat, statAt, statFd, access, accessAt, getcwd, chdir, unlink, rename, mkdir, rmdir, fsync, truncate,
+    open, openAt, read, write, seek, close, stat, statAt, statFd, access, accessAt, getcwd, chdir, unlink, unlinkAt, rename, renameAt, mkdir, mkdirAt, rmdir, fsync, truncate,
     stats: () => Object.freeze({ openFiles: descriptors.size, overlayFiles: overlay.size, deletedFiles: deleted.size }),
     closeAll
   });
@@ -424,8 +449,10 @@ export function registerBionicFileImports(runtime, fileSystem, importStubs) {
     async chdir(guest) { try { guest.setX(0, BigInt(fileSystem.chdir(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? ENOTDIR); } },
     async stat(guest) { try { guest.setX(0, BigInt(await fileSystem.stat(cString(guest, guest.getX(0)), guest, guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     async unlink(guest) { try { guest.setX(0, BigInt(await fileSystem.unlink(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
-    async unlinkat(guest) { try { guest.setX(0, BigInt(await fileSystem.unlink(cString(guest, guest.getX(1))))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
-    async mkdirat(guest) { try { guest.setX(0, BigInt(await fileSystem.mkdir(cString(guest, guest.getX(1))))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async unlinkat(guest) { try { guest.setX(0, BigInt(await fileSystem.unlinkAt(guest.getX(0), cString(guest, guest.getX(1)), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
+    async mkdirat(guest) { try { guest.setX(0, BigInt(await fileSystem.mkdirAt(guest.getX(0), cString(guest, guest.getX(1))))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async renameat(guest) { try { guest.setX(0, BigInt(await fileSystem.renameAt(guest.getX(0), cString(guest, guest.getX(1)), guest.getX(2), cString(guest, guest.getX(3))))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async renameat2(guest) { if (guest.getX(4) !== 0n) return errno(guest, EINVAL); return handlers.renameat(guest); },
     async rename(guest) { try { guest.setX(0, BigInt(await fileSystem.rename(cString(guest, guest.getX(0)), cString(guest, guest.getX(1))))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     async mkdir(guest) { try { guest.setX(0, BigInt(await fileSystem.mkdir(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     async rmdir(guest) { try { guest.setX(0, BigInt(await fileSystem.rmdir(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
