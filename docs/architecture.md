@@ -5,7 +5,7 @@
 1. **Offline build:** inspect APK/ZIP inputs, translate native code, combine WASM modules, stage assets, and produce a deterministic package.
 2. **Artifact delivery:** publish a versioned package with a manifest and integrity hashes.
 3. **Browser shell:** load the package, validate it, persist it in IndexedDB, and cache the app shell with a service worker.
-4. **ELF loader and linker:** validate load ranges, dependencies, symbol scopes, relocations, TLS, constructors, and destructors. The current implementation has bounded PT_DYNAMIC/DT_NEEDED/DT_SONAME parsing and a tested subset of AArch64 RELA relocations; it is not yet a complete loader or dependency linker.
+4. **ELF loader and linker:** the integrated `src/elf/loader.mjs` maps the reachable supplied ELF set, validates DT_NEEDED closure, builds symbol scope, applies the supported AArch64 RELA subset, and returns dependency-first initializer and reverse finalizer plans. It does not yet provide Android system libraries, complete TLS, symbol versions, every relocation type, or guest-call execution.
 5. **Execution and Android compatibility:** AArch64 execution, Bionic/POSIX, pthreads, JNI, Android native APIs.
 6. **Game integration:** graphics, input, audio, networking, and native library initialization.
 
@@ -28,7 +28,7 @@ ERPAK001 is a new internal format for this implementation. It is not represented
 
 ## Runtime boundaries
 
-The ELF parser must not allocate guest memory or execute code. The loader consumes validated program headers and creates a load plan. The linker consumes the load plan and resolves dependencies and relocations. The execution engine sees mapped guest memory and explicit runtime services.
+The ELF parser must not allocate guest memory or execute code. `loadElfLibrarySet` maps validated PT_LOAD images, constructs the dependency/symbol scope, and applies supported relocations. Constructor/finalizer invocation is callback-based; only the eventual guest execution engine may supply a real guest-call callback. The loader requires every reachable DT_NEEDED library to be supplied and never invents Android system-library implementations.
 
 No subsystem may silently convert an unsupported feature into success. Errors must identify the object, operation, and relevant address or symbol.
 
@@ -52,17 +52,18 @@ No subsystem may silently convert an unsupported feature into success. Errors mu
 - Remaining: symbol version negotiation, REL/Android-packed relocation decoding, and broader dynamic-tag coverage.
 
 ### M3: Linker
-- Implement dependency graph and deterministic symbol scopes.
+- Implemented: reachable DT_NEEDED closure validation, breadth-first lookup scope, dependency-first initialization order, symbol visibility/weak-vs-strong lookup, and integrated library mapping plus relocation application.
 - Apply the implemented AArch64 RELA subset (RELATIVE, ABS32/64, PREL64, GLOB_DAT, JUMP_SLOT, DTPMOD64, DTPREL64, and TPREL64 with a caller-supplied TLS resolver).
-- Remaining: dependency graph, symbol scopes, TLSDESC, IFUNC/IRELATIVE, Android packed relocations, and constructor/destructor ordering.
+- Implemented: parse DT_INIT/DT_INIT_ARRAY and DT_FINI/DT_FINI_ARRAY; return ordered callback plans.
+- Remaining: Android system-library providers, symbol version negotiation, TLSDESC, IFUNC/IRELATIVE, Android packed relocations, static TLS layout, per-segment protection, and connecting constructor callbacks to guest execution.
 
 ### M4: Execution and platform
 - Establish CPU state, memory access, syscalls, and worker scheduling.
 - Add Bionic and JNI against documented ABI behavior and tests.
 
 ### M5: Game integration
-- Validate native libraries in dependency order.
-- Run every required initializer; failures remain fatal unless a documented platform contract says otherwise.
+- Supply the complete Android native dependency closure, including explicit Bionic/platform providers.
+- Connect loader callbacks to the guest dispatcher and run every required initializer; failures remain fatal unless a documented platform contract says otherwise.
 
 ## Legacy implementation policy
 
