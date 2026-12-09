@@ -70,3 +70,18 @@ test("fails loudly on out-of-range guest pointers and fortified overflows", asyn
   await assert.rejects(runtime.invokeGuest(0x7000003004n, { args: [address, address + 64n, 16n, 8n] }), /destination overflow/);
   runtime.close();
 });
+
+test("fortified string imports enforce object bounds before reading or writing", async () => {
+  const stubs = [
+    { name: "__strcat_chk", address: "0x7000003000" },
+    { name: "__strlen_chk", address: "0x7000003004" }
+  ];
+  const { runtime, address } = setup(stubs);
+  runtime.guestMemory.writeGuest(address + 16n, new TextEncoder().encode("Hi\0"));
+  runtime.guestMemory.writeGuest(address + 32n, new TextEncoder().encode(" there\0"));
+  await runtime.invokeGuest(0x7000003000n, { args: [address + 16n, address + 32n, 16n] });
+  assert.deepEqual([...runtime.guestMemory.readGuest(address + 16n, 9)], [...new TextEncoder().encode("Hi there\0")]);
+  runtime.guestMemory.writeGuest(address + 511n, new Uint8Array([88]));
+  await assert.rejects(runtime.invokeGuest(0x7000003004n, { args: [address + 511n, 1n] }), /object-size overflow/);
+  runtime.close();
+});
