@@ -133,7 +133,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.ok(loaded.androidEglRuntime);
   assert.ok(loaded.androidGlesRuntime);
   assert.deepEqual(loaded.eglImports.registered, []);
-  assert.deepEqual(loaded.glesImports, []);
+  assert.deepEqual(loaded.glesImports.registered, []);
   assert.equal(loaded.gameActivityBootstrapAvailable, false);
   await assert.rejects(loaded.initializeGameActivity(), /JNI_OnLoad must complete before GameActivity initialization/);
   assert.equal(loaded.bionicFileSystem.statInfo("/assets/fixture.txt")?.kind, "file");
