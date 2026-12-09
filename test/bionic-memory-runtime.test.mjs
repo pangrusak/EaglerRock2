@@ -41,7 +41,8 @@ test("executes memcpy, memset, and strlen through guest import stubs", async () 
   const stubs = [
     { name: "memcpy", address: "0x7000003000" },
     { name: "memset", address: "0x7000003004" },
-    { name: "strlen", address: "0x7000003008" }
+    { name: "strlen", address: "0x7000003008" },
+    { name: "memcmp", address: "0x700000300c" }
   ];
   const { runtime, address } = setup(stubs);
   runtime.guestMemory.writeGuest(address + 64n, new TextEncoder().encode("Bedrock\0"));
@@ -52,6 +53,10 @@ test("executes memcpy, memset, and strlen through guest import stubs", async () 
   runtime.guestMemory.writeGuest(address + 200n, new TextEncoder().encode("runtime\0"));
   const length = await runtime.invokeGuest(0x7000003008n, { args: [address + 200n] });
   assert.equal(length.x0, 7n);
+  runtime.guestMemory.writeGuest(address + 256n, new Uint8Array([1,0,3]));
+  runtime.guestMemory.writeGuest(address + 264n, new Uint8Array([1,0,4]));
+  const comparison = await runtime.invokeGuest(0x700000300cn, { args: [address + 256n, address + 264n, 3n] });
+  assert.equal(comparison.x0, 0xffffffffffffffffn);
   runtime.close();
 });
 
