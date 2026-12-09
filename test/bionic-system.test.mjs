@@ -43,7 +43,9 @@ test("writes clock_gettime and time structures in little-endian AArch64 layout",
   mapper.mapRegion({guestAddress:base,size:128,permissions:"rw",name:"clock-test"});
   registerBionicSystemImports(runtime,[
     {name:"clock_gettime",address:"0x7000003000"},
-    {name:"time",address:"0x7000003004"}
+    {name:"time",address:"0x7000003004"},
+    {name:"nanosleep",address:"0x7000003008"},
+    {name:"clock_nanosleep",address:"0x700000300c"}
   ],{monotonicNow:()=>1234.5,realtimeNow:()=>1700000000123});
   assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[1n,base]})).x0,0n);
   const timespec=mapper.readGuest(base,16), view=new DataView(timespec.buffer);
@@ -52,6 +54,14 @@ test("writes clock_gettime and time structures in little-endian AArch64 layout",
   assert.equal((await runtime.invokeGuest(0x7000003004n,{args:[base+32n]})).x0,1700000000n);
   const timeval=mapper.readGuest(base+32n,8);
   assert.equal(new DataView(timeval.buffer).getBigInt64(0,true),1700000000n);
+  const request=new Uint8Array(16), requestView=new DataView(request.buffer);
+  requestView.setBigInt64(0,0n,true); requestView.setBigInt64(8,1_000_000n,true);
+  mapper.writeGuest(base+64n,request);
+  assert.equal((await runtime.invokeGuest(0x7000003008n,{args:[base+64n,0n]})).x0,0n);
+  const deadline=new Uint8Array(16), deadlineView=new DataView(deadline.buffer);
+  deadlineView.setBigInt64(0,1n,true); deadlineView.setBigInt64(8,235_500_000n,true);
+  mapper.writeGuest(base+96n,deadline);
+  assert.equal((await runtime.invokeGuest(0x700000300cn,{args:[1n,1n,base+96n,0n]})).x0,0n);
   runtime.close();
 });
 
