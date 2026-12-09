@@ -19,7 +19,7 @@ Implemented:
 - An explicit Bionic pthread synchronization subset for shared-memory mutexes, condition variables, rwlocks, spinlocks, attributes, thread identity, key/value TLS slots and yielding; contended blocking calls return `ENOTSUP` on the browser UI thread rather than freezing it. Key destructors and thread-exit cleanup remain pending.
 - Bionic process, clock, nanosleep, uname, sysconf, hostname, and secure-random imports with AArch64 structure layouts and POSIX errno behavior.
 - A bounded POSIX file-descriptor/VFS subset for APK asset reads, guest file creation and updates, stat/seek/truncate/rename, with automatic OPFS-backed persistence when the browser supports it.
-- A partial JNI 1.6 JavaVM/JNIEnv table with class/object/string/array/reference support, native method registration, and Java-side SystemProperties, SystemClock, Process, Log and File bridges. The default Java compatibility profile is Android API 35 and can be overridden at runtime; it is a host profile, not proof of the APK target SDK.
+- A partial JNI 1.6 JavaVM/JNIEnv table with class/object/string/array/reference support, native method registration, root JNI_OnLoad invocation, and Java-side SystemProperties, SystemClock, Process, Log and File bridges. The default Java compatibility profile is Android API 35 and can be overridden at runtime; it is a host profile, not proof of the APK target SDK.
 - Sequential async ELF constructor/finalizer driving through translated guest entrypoints; constructor failures stop startup and cannot be retried blindly.
 - Tested WASM function-module combiner, now used to bundle translated functions into address-dispatched shared-memory modules.
 - Deterministic ERPAK001 development package builder and browser reader.
@@ -71,7 +71,7 @@ The writer uses the imported harness loader's raw group offsets, Brotli kind-1 e
 npm run serve:web
 ```
 
-The ERPAK001 development shell is separate from the imported harness PAK format. After a successful APK build, run `npm run serve:harness` from the repository root and open `http://localhost:8000/?proxy=`. The launcher defaults to EaglerRock artifact mode, loads the generated index, package metadata, and PAK files from `/artifacts/`, downloads and caches the PAK, then stops with the exact boot blockers recorded by the build instead of pretending the game started. The opt-in `?runtimeProbe=1&music=0&proxy=` diagnostic mode loads the PAK module graph, maps relocated ELF libraries, initializes the partial JNI/Java framework and Bionic imports, and attempts the ELF constructor chain. It stops and reports the first real blocker; it does not launch Android or claim a playable game.
+The ERPAK001 development shell is separate from the imported harness PAK format. After a successful APK build, run `npm run serve:harness` from the repository root and open `http://localhost:8000/?proxy=`. The launcher defaults to EaglerRock artifact mode, loads the generated index, package metadata, and PAK files from `/artifacts/`, downloads and caches the PAK, then stops with the exact boot blockers recorded by the build instead of pretending the game started. The opt-in `?runtimeProbe=1&music=0&proxy=` diagnostic mode loads the PAK module graph, maps relocated ELF libraries, initializes the partial JNI/Java framework and Bionic imports, and attempts the ELF constructor chain followed by the root library JNI_OnLoad entrypoint when exported. It stops and reports the first real blocker; it does not launch Android or claim a playable game.
 
 ## Tests
 
