@@ -24,10 +24,10 @@ function fixtureElf() {
   view.setBigUint64(96,256n,true); view.setBigUint64(104,320n,true);
   view.setBigUint64(112,0x1000n,true);
   view.setUint32(120,7,true); view.setUint32(124,4,true);
-  view.setBigUint64(128,128n,true); view.setBigUint64(136,0x1080n,true);
+  view.setBigUint64(128,192n,true); view.setBigUint64(136,0x10c0n,true);
   view.setBigUint64(152,16n,true); view.setBigUint64(160,32n,true);
   view.setBigUint64(168,16n,true);
-  for (let index=0; index<16; index++) bytes[128+index]=0xa0+index;
+  for (let index=0; index<16; index++) bytes[192+index]=0xa0+index;
   return bytes;
 }
 function emptyRunModule() {
