@@ -89,6 +89,7 @@ export function loadElfLibrarySet({
       soname,
       bytes: input.bytes,
       loadBias,
+      relocationsApplied: input.relocationsApplied ?? null,
       elf,
       dynamic,
       needed: dynamic.needed,
@@ -145,7 +146,7 @@ export function loadElfLibrarySet({
     if (relocationsAlreadyApplied) {
       relocationReports.push(Object.freeze({
         library: library.soname, applied: 0, alreadyApplied: true,
-        metadataRelocations: library.dynamic.relocations.length, byType: Object.freeze({})
+        translatedApplied: library.relocationsApplied, byType: Object.freeze({})
       }));
       continue;
     }
