@@ -56,5 +56,6 @@ test("the complete ER2 package runtime and JNI module graph resolves from source
   assert.ok(graph.paths.includes("android/bionic-jni-monitors.mjs"));
   assert.ok(graph.paths.includes("android/android-java-framework.mjs"));
   assert.ok(graph.paths.includes("android/bionic-files.mjs"));
+  assert.ok(graph.paths.includes("android/bionic-assets.mjs"));
   assert.ok(graph.paths.includes("android/opfs-storage.mjs"));
 });
