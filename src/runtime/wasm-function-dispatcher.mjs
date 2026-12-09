@@ -141,10 +141,7 @@ export function createWasmFunctionDispatcher({
         const context = createGuestContext
           ? createGuestContext({ statePointer, callStack, pc, dispatches })
           : Object.freeze({ memory, statePointer, getX, setX, getPc, setPc });
-        const result = importHandler(context);
-        if (result != null && typeof result.then === "function") {
-          throw new Error("Asynchronous host imports are not supported by the synchronous AArch64 call ABI");
-        }
+        await importHandler(context);
         executed = true;
         dispatches++;
         setPc(returnAddress);
