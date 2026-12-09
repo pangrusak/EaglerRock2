@@ -18,7 +18,8 @@ function emptyRunModule() {
   bytes.push(...section(2,[1,...wasmName("env"),...wasmName("memory"),2,3,16,0x80,0x80,4]));
   bytes.push(...section(3,[1,0]));
   bytes.push(...section(7,[2,...wasmName("memory"),2,0,...wasmName("run"),0,0]));
-  bytes.push(...section(10,[1,2,0,0x0b]));
+  const body = [0,0x20,0,0x41,0x98,0x02,0x6a,0x42,0x02,0x37,0x03,0x00,0x0b];
+  bytes.push(...section(10,[1,body.length,...body]));
   return Uint8Array.from(bytes);
 }
 
