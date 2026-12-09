@@ -98,6 +98,8 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.equal(loaded.bionicMemoryImports.delegated[0].name, "__tls_get_addr");
   assert.deepEqual(loaded.bionicHeapImports.registered.map(item => item.name), ["malloc", "free"]);
   assert.deepEqual(loaded.bionicPthreadImports.registered, ["pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock"]);
+  const tlsIndexAddress = 0x6ffff00000n + 0x2000n;
+  loaded.guestMemory.mapRegion({ guestAddress: tlsIndexAddress, size: 16, permissions: "rw", name: "tls-index" });
   const mutexAddress = tlsIndexAddress + 16n;
   loaded.guestMemory.mapRegion({ guestAddress: mutexAddress, size: 16, permissions: "rw", name: "pthread-mutex" });
   assert.equal((await loaded.runtime.invokeGuest(0x700000300cn, { args: [mutexAddress] })).x0, 0n);
@@ -108,8 +110,6 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.ok(heapPointer.x0 > 0n);
   await loaded.runtime.invokeGuest(0x7000003008n, { args: [heapPointer.x0] });
   assert.equal(loaded.bionicHeap.stats().liveAllocations, 0);
-  const tlsIndexAddress = 0x6ffff00000n + 0x2000n;
-  loaded.guestMemory.mapRegion({ guestAddress: tlsIndexAddress, size: 16, permissions: "rw", name: "tls-index" });
   const tlsIndex = new Uint8Array(16), tlsIndexView = new DataView(tlsIndex.buffer);
   tlsIndexView.setBigUint64(0, 1n, true);
   tlsIndexView.setBigUint64(8, 4n, true);
