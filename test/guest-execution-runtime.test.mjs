@@ -43,6 +43,22 @@ test("creates shared guest memory and rejects an entrypoint without translated c
   assert.throws(() => runtime.readRegister(0), /outside shared|closed/);
 });
 
+test("dispatches one translated guest function with its AArch64 argument state", async () => {
+  const runtime = createGuestExecutionRuntime({
+    initialMemoryPages: 16,
+    maximumMemoryPages: 16,
+    dispatchManifest: manifest,
+    loadBytes: async () => emptyRunModule()
+  });
+  const result = await runtime.invokeGuest(0x7000001000n, { args: [123n, 456n] });
+  assert.equal(result.x0, 123n);
+  assert.equal(result.x1, 456n);
+  assert.equal(result.entrypoint, 0x7000001000n);
+  assert.equal(result.batch, 0);
+  assert.equal(runtime.stats().invocations, 1);
+  runtime.close();
+});
+
 test("validates AArch64 argument count and register bounds", () => {
   const runtime = createGuestExecutionRuntime({
     initialMemoryPages: 2,
