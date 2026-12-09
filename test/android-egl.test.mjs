@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AndroidEglRuntime, registerAndroidEglImports } from "../src/android/android-egl.mjs";
-import { AndroidNativeWindowRuntime } from "./android-native-window.mjs";
+import { AndroidNativeWindowRuntime } from "../src/android/android-native-window.mjs";
 
 function createHost() {
   const memory = new Uint8Array(0x20000);
