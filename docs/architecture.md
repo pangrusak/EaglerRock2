@@ -28,7 +28,7 @@ ERPAK001 is a new internal format for this implementation. It is not represented
 
 ## Runtime boundaries
 
-The ELF parser must not allocate guest memory or execute code. `loadElfLibrarySet` maps validated PT_LOAD images, constructs the dependency/symbol scope, and applies supported relocations. Constructor/finalizer invocation is callback-based; only the eventual guest execution engine may supply a real guest-call callback. The loader requires every reachable DT_NEEDED library to be supplied and never invents Android system-library implementations.
+The ELF parser must not allocate guest memory or execute code. `loadElfLibrarySet` maps raw ET_DYN PT_LOAD images, constructs the dependency/symbol scope, and applies the supported relocations. `loadPackagedElfLibrarySet` instead consumes the translator's already-relocated ELF package entries, adds only explicitly declared external dependency placeholders, rejects unresolved imports, and never reapplies relocations. Constructor/finalizer invocation is callback-based; only the eventual guest execution engine may supply a real guest-call callback. Neither path invents Android system-library implementations.
 
 No subsystem may silently convert an unsupported feature into success. Errors must identify the object, operation, and relevant address or symbol.
 
