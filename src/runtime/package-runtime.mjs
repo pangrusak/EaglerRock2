@@ -143,6 +143,7 @@ export async function createPackagedGuestRuntime({
     storage: activeFileStorage,
     log: logFileOutput
   });
+  const bionicFileImports = registerBionicFileImports(runtime, bionicFileSystem, importStubs);
   await bionicFileSystem.primeStorage();
   const javaFileSystem = Object.freeze({
     stat: path => bionicFileSystem.statInfo(path),
