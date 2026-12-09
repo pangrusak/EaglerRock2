@@ -5,6 +5,7 @@ import { registerBionicMemoryImports } from "../android/bionic-memory.mjs";
 import { createBionicHeap, registerBionicHeapImports } from "../android/bionic-heap.mjs";
 import { initializeBionicTlsModules, registerBionicTlsImports } from "../android/bionic-tls.mjs";
 import { registerBionicPthreadImports } from "../android/bionic-pthread.mjs";
+import { registerBionicSystemImports } from "../android/bionic-system.mjs";
 
 function parseJsonBytes(bytes, label) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
@@ -121,6 +122,9 @@ export async function createPackagedGuestRuntime({
   const bionicHeapImports = registerBionicHeapImports(runtime, bionicHeap, importStubs);
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
   const bionicPthreadImports = registerBionicPthreadImports(runtime, importStubs);
+  const bionicSystemImports = registerBionicSystemImports(runtime, importStubs, {
+    apiLevel: runtimeManifest.androidApiLevel ?? null
+  });
 
   return Object.freeze({
     runtime,
@@ -128,6 +132,7 @@ export async function createPackagedGuestRuntime({
     bionicHeap,
     bionicHeapImports,
     bionicPthreadImports,
+    bionicSystemImports,
     bionicTlsImports,
     tls,
     guestMemory,
