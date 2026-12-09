@@ -15,6 +15,7 @@ test("reports deterministic process, page, and uname information",async()=>{
     initialMemoryPages:16,maximumMemoryPages:32,stackBytes:4096,dispatchManifest:manifest,loadBytes:async()=>wasm});
   const base=0x6ffff02000n;
   mapper.mapRegion({guestAddress:base,size:1024,permissions:"rw",name:"system-test"});
+  mapper.setTpidrEl0(base);
   const stubs=[["getpid",0x7000003000n],["getpagesize",0x7000003004n],["uname",0x7000003008n],["gethostname",0x700000300cn],["sysconf",0x7000003010n]]
     .map(([name,address])=>({name,address:"0x"+address.toString(16)}));
   const report=registerBionicSystemImports(runtime,stubs,{hostname:"er2-test",monotonicNow:()=>1234.5,realtimeNow:()=>1700000000123});
