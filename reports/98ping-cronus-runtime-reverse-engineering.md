@@ -1,0 +1,287 @@
+# Cronus Runtime Reverse-Engineering Notes
+
+**Status:** Preliminary; based on the 9,549-line JavaScript loader analysis supplied in the project discussion. The original `.bin`/WASM artifact has not yet been made available for independent inspection. Statements below distinguish observed loader behavior from hypotheses about code inside WASM.
+
+**Target project:** 98ping's Cronus runtime, reportedly built from an Emscripten-generated loader at `/Users/max/Desktop/ArchMC/Cronus-fps/recomp/rt/cold.js`.
+
+**Purpose:** Document externally observable architecture that may inform EaglerRock2. This is an architectural study, not a plan to copy compiled game binaries or proprietary implementation code.
+
+## 1. Executive summary
+
+The loader describes a multi-module WebAssembly runtime with:
+- ARM64-like guest CPU state exposed through WebAssembly globals.
+- A table-based dispatch mechanism whose slots can be redirected to shard entrypoints.
+- A cold-shard cache that retains compiled `WebAssembly.Module` objects while allowing per-thread `WebAssembly.Instance` objects to be recreated.
+- Generation-based cache pruning.
+- Shared linear memory with worker-specific module instances.
+- Worker distribution of compiled modules to recently active workers.
+- Browser integration for graphics, audio, input, clipboard, timing, and network operations.
+
+The most important memory-management distinction is that **unloading a shard slot is not the same as evicting its compiled module**. The described unload operation restores a stub in the function table. The compiled module remains cached until pruning removes its cache reference. Re-instantiation can therefore avoid recompilation, but it does not by itself release compiled-code memory.
+
+## 2. Cold-module loader
+
+### 2.1 Shard identity and entrypoints
+
+- Chunk files follow the naming pattern `cold/NNNNN.wasm`.
+- Each chunk is keyed by a shard ID (`sid`).
+- A shard exports an entrypoint named `cronus_shard_<sid>_enter`.
+- The loader installs that entrypoint into a WebAssembly table slot using `setWasmTableEntry`.
+
+### 2.2 Compiled-module cache
+
+- `Module.cronusModules[sid]` reportedly stores `{ gen, module }`.
+- A cache hit requires the requested generation to match the cached generation.
+- A hit returns status `2` (reused) and skips fetching/compiling.
+- A miss builds a `WebAssembly.Module` from bytes and returns status `1` (fresh).
+
+### 2.3 Byte sources
+
+The loader reportedly supports:
+1. Bytes already present in WebAssembly memory, supplied by `src` and `len`.
+2. Browser-side synchronous XHR.
+3. Node-side filesystem reads.
+
+The synchronous XHR path is an observed loader detail from the supplied analysis; its exact execution context and browser compatibility implications still need direct source verification.
+
+### 2.4 Instantiation and imports
+
+- A shard is instantiated with `new WebAssembly.Instance`.
+- Its imports are supplied from the main module's exports plus shared memory.
+- The loader checks requested imports against exports from the main module.
+- If an expected export is absent, it logs a missing-import diagnostic and aborts that shard load.
+
+This suggests a modular ABI boundary: each shard expects a known set of host/runtime exports. It does **not** prove that every unresolved native guest import has a working implementation. The actual import objects and export names must be inspected.
+
+### 2.5 Unload versus prune
+
+- `web_cold_unload(slot)` restores the original stub in the selected table slot.
+- It does not delete the corresponding entry from `Module.cronusModules`.
+- `web_cold_prune(gen)` removes cached modules whose generation differs from the supplied generation.
+- Consequently, unloading appears to make a shard inactive in dispatch while preserving the compiled module for a cheaper later re-instantiation.
+- Pruning is the described mechanism for dropping the JavaScript references that keep obsolete compiled modules reachable.
+
+**Important qualification:** removing the final JavaScript reference makes a module eligible for garbage collection; it does not guarantee immediate reclamation of browser-engine compiled code. The loader's own counters and memory-pressure routines can provide evidence, but actual release timing is engine-dependent.
+
+### 2.6 Generation tagging
+
+The supplied analysis reports that a fresh module can have an eight-byte custom section appended when generation tagging is enabled.
+
+The proposed explanation—that this changes the module bytes to prevent stale browser compilation-cache reuse—is **unverified**. A custom section is generally ignored by WebAssembly execution semantics, but the reason for adding it cannot be established from the observed behavior alone. Inspect the exact byte construction and cache-key behavior before drawing a conclusion.
+
+### 2.7 Garbage-collection pressure and counters
+
+- A `FinalizationRegistry` tracks `Made`, `Freed`, and `Live` counts.
+- `web_cold_collect(mb)` reportedly allocates and transfers large buffers to encourage garbage collection.
+- These are diagnostic/pressure mechanisms, not deterministic APIs for freeing a particular WebAssembly module.
+
+### 2.8 Worker distribution
+
+- Compiled modules are sent to workers using `cronusModule` messages.
+- The loader reportedly limits distribution to workers active within the previous five seconds, using an activity timestamp table.
+- Workers instantiate their own shard instances from the received compiled module.
+
+This is consistent with sharing compiled module objects across workers while maintaining separate instances. The exact worker lifecycle, race handling, and cache-coherence behavior still require source inspection.
+
+## 3. Execution-engine interface visible from JavaScript
+
+The supplied inspection reports that the following names appear only in declaration/export-binding contexts, not as ordinary calls made by the JavaScript loader:
+
+- `cronus_jump`
+- `cronus_unwind_jump`
+- `cronus_call`
+- `cronus_svc`
+- `cronus_trap_packed`
+- `cronus_slot_report`
+- `cronus_thread_dump`
+
+The safe conclusion is that these are exposed WASM exports available to host-side code or debugging tools. Their behavior cannot be established from names alone.
+
+Possible interpretations, explicitly **hypotheses**:
+- `cronus_call`: guest-call entrypoint.
+- `cronus_svc`: supervisor-call or syscall-related entrypoint.
+- `cronus_trap_packed`: packed trap/fault reporting.
+- `cronus_slot_report`: dispatch-table diagnostics.
+- `cronus_thread_dump`: per-thread execution-state diagnostics.
+- `cronus_jump` / `cronus_unwind_jump`: execution transfer and unwind-related entrypoints.
+
+The loader's stock Emscripten `abort()` behavior and `_emscripten_thread_crashed` export do not reveal how guest CPU exceptions are translated into Cronus-specific traps. That logic is inside the WASM engine or another native component.
+
+## 4. Guest CPU state exposed as WASM globals
+
+The supplied inspection reports these exported globals:
+
+- Integer registers: `cpu_x0` through `cpu_x30`.
+- Stack pointer: `cpu_sp`.
+- Flags/state: `cpu_nf`, `cpu_zf`, `cpu_cf`, `cpu_lt`.
+- Additional state: `cpu_membase`, `cpu_unwind`.
+
+### Observations and hypotheses
+
+- The register names strongly suggest an AArch64 guest register file.
+- `cpu_membase` may be a guest-address-to-linear-memory base or related address-translation value.
+- `cpu_unwind` may signal that translated execution should leave the current dispatch path.
+- The absence of an exported `cpu_vf` does not prove overflow is unused. `cpu_lt` may encode a derived comparison condition, but the flag semantics require instruction-level inspection.
+- The supplied export list contains no obvious FP/SIMD register globals. Those registers may be represented in linear memory, in function locals, in another state structure, or not be exposed through this interface. No conclusion is possible yet.
+
+### Shared state across shards
+
+The loader reportedly provides shard instances with imports from the main module's exports. If the CPU globals are among those imported exports, shards can operate on the same main-instance register globals. This would allow shard entrypoints to share CPU state without passing all registers as function arguments.
+
+This must be confirmed by inspecting the actual import object and module import declarations.
+
+## 5. Dispatch-table observations
+
+- Guest code addresses reportedly map to slots in `__indirect_function_table`.
+- Loading a shard replaces a slot with `cronus_shard_<sid>_enter`.
+- Unloading restores the original stub.
+- The stub is expected to remain callable rather than leaving a null table entry.
+
+A plausible design is that the stub handles a cold/missing shard and initiates loading or another fallback path. **This is not proven by the JavaScript description alone.** The stub's WASM body and its callers must be disassembled to establish whether it loads, traps, queues, or otherwise handles a missing shard.
+
+## 6. Thread and instance model
+
+The reported design is consistent with:
+- A compiled `WebAssembly.Module` being transferable to multiple workers.
+- Each worker creating its own `WebAssembly.Instance`.
+- Each instance owning its own non-imported mutable globals.
+- Shared linear memory being imported by all relevant instances.
+
+If the CPU globals are defined in the main module and imported by shards, the main instance's globals are shared by those shards within that worker. Separate worker instances would normally have separate copies of their own non-imported globals, while all workers may access the same imported shared memory.
+
+This is a more precise statement than saying all workers share one register file: **WebAssembly globals are instance-scoped, not automatically shared across workers.** The actual instance/import graph is needed to determine which globals are shared and which are per-worker.
+
+## 7. Other runtime subsystems reported in the loader
+
+The supplied analysis also identified these host/browser integrations:
+
+### Graphics
+- WebGL2.
+- OffscreenCanvas used in a worker.
+- ImageBitmap frame transfer.
+- GL census and shader-health diagnostics.
+- Context loss and restoration handling.
+- Texture data transfer into WASM.
+
+### Audio
+- Audio ring-buffer integration.
+
+### Input and browser APIs
+- Clipboard integration.
+- Pointer lock and keyboard/input handling.
+- VSync coordination.
+- A reported policy that pauses VSync after eight missed frames for five seconds.
+
+### Async execution
+- Emscripten Asyncify is reportedly used around asynchronous fetch, VSync, and yielding paths.
+
+### Networking
+Reported endpoints include:
+- `/__cronus/http`
+- `/__cronus/ws`
+- `/__cronus/udp`
+- `/__cronus/dns`
+- `/__cronus/xbox`
+
+The loader also reportedly exposes `web_signin` and `web_step`. Exact request formats, authentication behavior, and transport semantics have not yet been independently checked.
+
+### Memory and module diagnostics
+Reported exports/helpers include:
+- `cronus_heap_dump`
+- `cronus_thread_dump`
+- `cronus_slot_report`
+- `cronus_trap_packed`
+- `cronus_profile_phase`
+- `web_shader_report`
+
+## 8. Comparison with EaglerRock2
+
+The current EaglerRock2 README describes a different but related architecture:
+- An 824-byte AArch64 state block.
+- Shared-memory WASM function modules.
+- Lazy function dispatch with bounded module caching and PC-range lookup.
+- Runtime ABI checks.
+- Multi-module guest call/return dispatch.
+- Function modules bundled in groups of up to 1,024 translated functions.
+- PAK packaging of generated modules and runtime metadata.
+
+Potentially reusable architectural ideas:
+
+1. **Separate residency from compilation.** Track whether a module is compiled, instantiated, and currently installed in dispatch as distinct states.
+2. **Use stable dispatch stubs.** A stable stub can represent a missing or evicted code region without making table entries invalid.
+3. **Generation-aware caches.** Associate compiled artifacts with a translator/runtime ABI generation so stale modules cannot silently mix with new ones.
+4. **Per-worker instance management.** Share compiled modules where supported, but explicitly model worker-local mutable globals and state.
+5. **Measure memory honestly.** Distinguish module bytes, compiled-code residency, instance/global state, linear memory, and browser-managed overhead.
+6. **Dependency-aware eviction.** Before evicting a module, know which dispatch slots, callers, and active workers depend on it.
+
+Do not assume EaglerRock2's 1,024-function batches are equivalent to Cronus cold shards. Batch boundaries, function dependencies, relocations, shared globals, and entrypoint semantics must be mapped first.
+
+The Cronus loader's reported 1.25 GB shared heap should not be copied as a default. EaglerRock2 targets constrained 4 GB Chromebooks, so heap sizing and module residency need measurements against that hardware.
+
+## 9. Open questions and evidence needed
+
+### Highest priority: binary and module metadata
+- Obtain the original `.bin` and identify its exact format and whether it contains embedded WASM.
+- Locate the main WASM module and cold shard WASM files.
+- Record SHA-256 hashes, file sizes, WASM version/features, imports, exports, memories, tables, and custom sections.
+- Determine whether the loader's `.bin` is a renamed JavaScript source, an archive/container, or another artifact.
+
+### Execution engine
+- Disassemble `cronus_jump`, `cronus_unwind_jump`, `cronus_call`, and `cronus_svc`.
+- Determine signatures and side effects of the exported globals.
+- Trace the missing-shard stub and all table writes.
+- Identify trap encoding, unwind protocol, and call/return state.
+- Identify FP/SIMD state representation.
+
+### Shard lifecycle
+- Confirm whether `web_cold_unload` is safe while a shard is executing.
+- Determine whether slot restoration is atomic or synchronized across workers.
+- Establish whether multiple slots can reference one shard.
+- Inspect generation-tag byte mutation and its actual purpose.
+- Determine what references are removed during prune and whether worker-held references keep modules alive.
+- Measure whether re-instantiation is materially faster than recompilation.
+
+### Worker model
+- Map main-thread and worker module instances.
+- Identify which globals are defined versus imported.
+- Confirm whether CPU state is per worker, per instance, or stored in shared memory.
+- Inspect worker activity timestamps, module message ordering, and worker shutdown behavior.
+
+### Browser subsystems
+- Recover exact endpoint schemas and transport framing.
+- Identify VSync timeout and missed-frame state transitions.
+- Inspect graphics context recovery and resource ownership.
+- Determine audio ring-buffer layout and synchronization.
+
+## 10. Confidence ledger
+
+| Claim | Current confidence | Basis |
+|---|---|---|
+| Shards are named `cold/NNNNN.wasm` and have shard-specific entrypoints | Reported observation | Supplied loader analysis |
+| Compiled modules are cached by shard and generation | Reported observation | Supplied loader analysis |
+| Unload restores a table stub without deleting the module cache entry | Reported observation | Supplied loader analysis |
+| Prune removes entries from the compiled-module cache | Reported observation | Supplied loader analysis |
+| Removing a cache reference immediately frees compiled code | False as a guarantee | JavaScript GC is nondeterministic |
+| Main exports and shared memory are supplied to shard instances | Reported observation | Supplied loader analysis |
+| Every worker has its own CPU globals | Plausible, unverified | Depends on instance/global import graph |
+| Missing-shard stubs trigger loading | Hypothesis | Stub body not inspected |
+| `cpu_lt` replaces an architectural overflow flag | Hypothesis | Flag semantics not disassembled |
+| Custom-section generation tag defeats stale compile-cache reuse | Hypothesis | Motivation not established |
+| Cronus engine uses a table-based shard dispatch path | Strongly supported | Loader's table slot replacement behavior |
+| Cronus jump/unwind implementation is understood | No | Logic is inside WASM |
+
+## 11. Next analysis sequence
+
+1. Acquire the original `.bin` and inventory its format, hashes, and embedded assets.
+2. Extract/identify the main WASM module and shard modules, if present.
+3. Run WASM metadata inspection before full disassembly.
+4. Disassemble only the jump/unwind exports and missing-shard stub first.
+5. Map module imports/exports and global ownership across main and shard instances.
+6. Trace load, instantiate, table-install, unload, and prune call paths.
+7. Add verified findings and citations/offsets to this report; keep hypotheses visibly labeled.
+
+---
+
+## Source and provenance notes
+
+This report consolidates the user's supplied analysis of the 9,549-line Emscripten-generated JavaScript loader and the EaglerRock2 repository README. The original `.bin`, main WASM binary, and cold shard binaries were not available for this report's preparation. Therefore, loader details are recorded as reported observations rather than independently verified source-level facts. No compiled game binaries have been copied into EaglerRock2.
