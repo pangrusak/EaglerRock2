@@ -47,7 +47,9 @@ export function loadElfLibrarySet({
   memory,
   libraries,
   rootName,
-  resolveTlsOffset = null
+  resolveTlsOffset = null,
+  relocationsAlreadyApplied = false,
+  externalDependencies = []
 } = {}) {
   if (!memory || typeof memory.mapElfImage !== "function"
       || typeof memory.readGuest !== "function" || typeof memory.writeGuest !== "function") {
@@ -55,6 +57,13 @@ export function loadElfLibrarySet({
   }
   if (!Array.isArray(libraries) || libraries.length === 0) {
     throw new TypeError("At least one ELF library input is required");
+  }
+  if (typeof relocationsAlreadyApplied !== "boolean") throw new TypeError("relocationsAlreadyApplied must be boolean");
+  if (!Array.isArray(externalDependencies) || externalDependencies.some(name => typeof name !== "string" || !name)) {
+    throw new TypeError("externalDependencies must be an array of library names");
+  }
+  if (!relocationsAlreadyApplied && externalDependencies.length > 0) {
+    throw new ElfFormatError("External dependency placeholders are only valid for pre-relocated ELF images");
   }
 
   const parsed = [];
@@ -73,7 +82,7 @@ export function loadElfLibrarySet({
     if (elf.loadSegments.length === 0) {
       throw new ElfFormatError("ELF library has no PT_LOAD segments: " + input.name);
     }
-    const dynamic = parseElfDynamic(input.bytes, elf);
+    const dynamic = parseElfDynamic(input.bytes, elf, { metadataOnly: relocationsAlreadyApplied });
     const soname = dynamic.soname ?? input.name;
     parsed.push({
       name: input.name,
@@ -100,11 +109,23 @@ export function loadElfLibrarySet({
   const root = bySoname.get(rootName) ?? parsed.find(item => item.name === rootName);
   if (!root) throw new ElfFormatError("Root ELF library is not present: " + rootName);
 
-  const scope = createElfLinkScope(parsed, root.soname);
+  const externalNames = new Set();
+  const externalRecords = externalDependencies.map(name => {
+    if (bySoname.has(name) || externalNames.has(name)) {
+      throw new ElfFormatError("External dependency duplicates a packaged ELF library: " + name);
+    }
+    externalNames.add(name);
+    return {
+      name, soname: name, needed: [], symbols: [], symbolTableComplete: true,
+      loadBias: 0n, external: true, dynamic: { needed: [], symbols: [], relocations: [], init: null, fini: null, initArray: null, finiArray: null }
+    };
+  });
+  const scope = createElfLinkScope([...parsed, ...externalRecords], root.soname);
 
   // Every reachable PT_LOAD image is mapped before symbol resolution, so
   // relocations can refer to dependencies regardless of input-file order.
   for (const library of scope.libraries) {
+    if (library.external) continue;
     library.mapping = memory.mapElfImage(library.elf, library.bytes, {
       loadBias: library.loadBias,
       name: library.soname
@@ -113,32 +134,50 @@ export function loadElfLibrarySet({
 
   let nextTlsModuleId = 1n;
   for (const library of scope.libraries) {
-    if (library.elf.tlsSegments.length > 0) {
+    if (!library.external && library.elf.tlsSegments.length > 0) {
       library.tlsModuleId = nextTlsModuleId++;
     }
   }
 
   const relocationReports = [];
   for (const library of scope.libraries) {
-    const resolvedLibrary = bySoname.get(library.soname);
-    const report = applyAarch64Relocations(memory, resolvedLibrary.elf, resolvedLibrary.dynamic, {
-      loadBias: resolvedLibrary.loadBias,
-      tlsModuleId: resolvedLibrary.tlsModuleId,
+    if (library.external) continue;
+    if (relocationsAlreadyApplied) {
+      relocationReports.push(Object.freeze({
+        library: library.soname, applied: 0, alreadyApplied: true,
+        metadataRelocations: library.dynamic.relocations.length, byType: Object.freeze({})
+      }));
+      continue;
+    }
+    const report = applyAarch64Relocations(memory, library.elf, library.dynamic, {
+      loadBias: library.loadBias,
+      tlsModuleId: library.tlsModuleId,
       resolveTlsOffset,
       resolveSymbol(symbolName) {
-        const symbol = scope.resolve(symbolName, resolvedLibrary.soname);
+        const symbol = scope.resolve(symbolName, library.soname);
         return symbol ? symbol.address : null;
       }
     });
     relocationReports.push(Object.freeze({
-      library: resolvedLibrary.soname,
+      library: library.soname,
       applied: report.applied,
+      alreadyApplied: false,
       byType: report.counts
     }));
   }
 
   const loaded = new Map();
   for (const library of scope.libraries) {
+    if (library.external) {
+      loaded.set(library.soname, Object.freeze({
+        name: library.name, soname: library.soname, external: true,
+        loadBias: 0n, mapping: null, tlsModuleId: 0n,
+        entry: null, init: null, initArray: Object.freeze([]),
+        fini: null, finiArray: Object.freeze([]), needed: Object.freeze([]),
+        relocationsApplied: 0
+      }));
+      continue;
+    }
     const initArray = readPointerArray(memory, library.loadBias, library.dynamic.initArray, library.soname + " DT_INIT_ARRAY");
     const finiArray = readPointerArray(memory, library.loadBias, library.dynamic.finiArray, library.soname + " DT_FINI_ARRAY");
     const init = library.dynamic.init === null || library.dynamic.init === 0n ? null : library.loadBias + library.dynamic.init;
@@ -168,12 +207,15 @@ export function loadElfLibrarySet({
 
   const result = {
     root: root.soname,
+    relocationsAlreadyApplied,
+    externalDependencies: Object.freeze([...externalNames]),
     libraries: loaded,
     lookupOrder: scope.order,
     initializationOrder: Object.freeze(initializationOrder),
     finalizationOrder: Object.freeze(finalizationOrder),
     relocationReports: Object.freeze(relocationReports),
     resolveSymbol(name, requester = null) {
+      if (relocationsAlreadyApplied) throw new Error("Symbol lookup is not exposed for pre-relocated ELF images");
       const resolved = scope.resolve(name, requester);
       return resolved ? resolved.address : null;
     },
@@ -199,6 +241,7 @@ export function loadElfLibrarySet({
       if (finalizersStarted) throw new Error("ELF finalizers have already been started");
       finalizersStarted = true;
       for (const library of finalizationOrder) {
+        if (library.external) continue;
         for (const address of library.finiArray.slice().reverse()) invokeGuest(address);
         if (library.fini !== null) invokeGuest(library.fini);
       }
