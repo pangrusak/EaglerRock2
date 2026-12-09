@@ -16,6 +16,7 @@ import { registerAndroidEglImports } from "../android/android-egl.mjs";
 import { registerAndroidGlesImports } from "../android/android-gles.mjs";
 import { AndroidInputRuntime, registerAndroidInputImports } from "../android/android-input.mjs";
 import { bindAndroidInputEvents } from "../android/android-input-browser.mjs";
+import { bindAndroidGameActivityLifecycle } from "../android/android-game-activity-lifecycle.mjs";
 import { createBionicAssetManager } from "../android/bionic-assets.mjs";
 
 function parseJsonBytes(bytes, label) {
@@ -250,6 +251,7 @@ export async function createPackagedGuestRuntime({
   const jniNativeExports = new Map();
   jniHost.jniNativeExports = jniNativeExports;
   let androidGameActivityRuntime = null;
+  let gameActivityLifecycleBinding = null;
   let jniOnLoadState = "not-started";
 
   function findGameActivityInitializer() {
@@ -332,12 +334,32 @@ export async function createPackagedGuestRuntime({
     inputImports,
     inputBinding,
     get androidGameActivityRuntime() { return androidGameActivityRuntime; },
+    get gameActivityLifecycleBinding() { return gameActivityLifecycleBinding; },
     get gameActivityBootstrapAvailable() {
       return jniOnLoadState === "complete" && findGameActivityInitializer() !== null;
     },
     initializeGameActivity: async () => {
       const gameActivity = createGameActivityRuntime();
       return gameActivity.initializeNativeCodeAsync();
+    },
+    launchGameActivity: async ({ width = nativeWindowRuntime?.width,
+      height = nativeWindowRuntime?.height, format = 4, focused = true, options = {} } = {}) => {
+      if (!nativeWindowRuntime) throw new Error("GameActivity launch requires a browser-backed ANativeWindow");
+      const gameActivity = createGameActivityRuntime();
+      const launched = await gameActivity.launchAsync({ width, height, format, focused, options });
+      const browserWindow = globalThis.window;
+      const browserDocument = globalThis.document;
+      if (browserWindow && browserDocument && !gameActivityLifecycleBinding) {
+        gameActivityLifecycleBinding = bindAndroidGameActivityLifecycle(gameActivity, {
+          window: browserWindow,
+          document: browserDocument,
+          canvas: nativeWindowRuntime.canvas,
+          getSurfaceSize: () => ({ width: nativeWindowRuntime.width, height: nativeWindowRuntime.height }),
+          format,
+          onError: (event, error) => logFileOutput(2, "[lifecycle:" + event + "] " + String(error?.message ?? error))
+        });
+      }
+      return Object.freeze({ ...launched, lifecycleBound: gameActivityLifecycleBinding !== null });
     },
     invokeJniOnLoad,
     get jniOnLoadState() { return jniOnLoadState; },
@@ -352,6 +374,6 @@ export async function createPackagedGuestRuntime({
     dispatchManifest,
     initialize: () => runtime.initialize(),
     finalize: () => runtime.finalize(),
-    close: () => { inputBinding?.dispose(); androidInputRuntime.destroy(); bionicFileSystem.closeAll(); assetManager.closeAll(); nativeWindowRuntime?.destroy(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
+    close: () => { gameActivityLifecycleBinding?.dispose(); inputBinding?.dispose(); androidInputRuntime.destroy(); bionicFileSystem.closeAll(); assetManager.closeAll(); nativeWindowRuntime?.destroy(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
   });
 }
