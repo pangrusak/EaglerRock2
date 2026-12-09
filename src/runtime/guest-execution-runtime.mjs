@@ -69,11 +69,25 @@ export function createGuestExecutionRuntime({
     throw new TypeError("librarySet must be the result of loadElfLibrarySet");
   }
 
+  const declaredStubs = new Map();
+  const reservedGuestRanges = [];
+  for (const stub of importStubs) {
+    if (!stub || typeof stub.name !== "string" || !stub.name) throw new TypeError("Malformed import stub name");
+    const address = asUint64(stub.address, "Import stub address");
+    const end = address + 4n;
+    if ((address & 3n) !== 0n || end > 0x10000000000000000n || declaredStubs.has(address)) {
+      throw new RangeError("Import stub addresses must be unique, aligned uint64 ranges");
+    }
+    declaredStubs.set(address, stub);
+    reservedGuestRanges.push({ start: address, end });
+  }
+
   const mapper = guestMemory ?? createGuestMemoryMapper({
     memory,
     maximumBytes: maximumMemoryPages * 65536,
     shared: true,
-    linearBaseGuestAddress: linearBase
+    linearBaseGuestAddress: linearBase,
+    reservedGuestRanges
   });
   if (mapper.memory !== memory || typeof mapper.allocateRuntime !== "function"
       || typeof mapper.guestToOffset !== "function"
@@ -98,13 +112,6 @@ export function createGuestExecutionRuntime({
   let initializationFailed = false;
   let invocationCount = 0;
   const imports = new Map();
-  const declaredStubs = new Map();
-  for (const stub of importStubs) {
-    if (!stub || typeof stub.name !== "string" || !stub.name) throw new TypeError("Malformed import stub name");
-    const address = asUint64(stub.address, "Import stub address");
-    if ((address & 3n) !== 0n || declaredStubs.has(address)) throw new RangeError("Import stub addresses must be unique and 4-byte aligned");
-    declaredStubs.set(address, stub);
-  }
 
   function assertOpen() {
     if (closed) throw new Error("Guest execution runtime is closed");
