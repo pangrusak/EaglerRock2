@@ -3,6 +3,7 @@ const ENAMETOOLONG = 36;
 const MAX_RANDOM_BYTES = 1024 * 1024;
 const PAGE_SIZE = 4096;
 const EFAULT = 14;
+const EIO = 5;
 const ENOSYS = 38;
 const MAX_SLEEP_NS = 31536000000000000n;
 
@@ -58,6 +59,17 @@ async function sleepNanoseconds(total) {
   }
 }
 
+function readCString(guest, address, maximum = 1024 * 1024) {
+  if (address === 0n) throw new TypeError("C string pointer is null");
+  const bytes = [];
+  for (let offset = 0; offset < maximum; offset++) {
+    const byte = guest.readGuest(address + BigInt(offset), 1)[0];
+    if (byte === 0) return new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(bytes));
+    bytes.push(byte);
+  }
+  throw new RangeError("C string exceeds the configured read limit");
+}
+
 function writeCString(guest, address, capacity, value) {
   if (address === 0n || capacity <= 0) return false;
   const encoded = new TextEncoder().encode(value);
@@ -97,7 +109,8 @@ export function registerBionicSystemImports(runtime, importStubs, {
     const bytes = new Uint8Array(length);
     globalThis.crypto.getRandomValues(bytes);
     return bytes;
-  }
+  },
+  onLog = () => {}
 } = {}) {
   if (runtime == null || typeof runtime.registerImport !== "function") {
     throw new TypeError("A guest execution runtime with registerImport() is required");
@@ -110,7 +123,68 @@ export function registerBionicSystemImports(runtime, importStubs, {
     throw new TypeError("Invalid guest hostname");
   }
 
+  if (typeof onLog !== "function") throw new TypeError("onLog must be a function");
+  let minimumLogPriority = 2;
+  const emitLog = (priority, tag, message) => {
+    const entry = Object.freeze({ priority: Number(priority) | 0, tag: String(tag || "EaglerRock"), message: String(message ?? "") });
+    if (entry.priority >= minimumLogPriority) onLog(entry);
+    return entry.message.length;
+  };
+  function formatLog(guest, formatPointer) {
+    const format = readCString(guest, formatPointer, 65536);
+    let argument = 3;
+    const nextArgument = () => {
+      if (argument <= 7) return guest.getX(argument++);
+      const stackPointer = guest.getSp?.();
+      if (stackPointer == null) throw new RangeError("Variadic Android log arguments exceed available registers");
+      const value = new DataView(guest.readGuest(stackPointer + BigInt((argument++ - 8) * 8), 8).buffer).getBigUint64(0, true);
+      return value;
+    };
+    return format.replace(/%%|%([-+ #0]*)(\d*)(?:\.(\d+))?(hh|h|ll|l|z|t|j)?([diuoxXpcs])/g,
+      (token, flags = "", width = "", precision = "", length = "", specifier = "") => {
+        if (token === "%%") return "%";
+        const value = nextArgument();
+        const signed = BigInt.asIntN(length === "ll" || length === "j" ? 64 : 32, value);
+        let rendered;
+        if (specifier === "s") rendered = value === 0n ? "(null)" : readCString(guest, value, 65536);
+        else if (specifier === "c") rendered = String.fromCharCode(Number(value & 0xffn));
+        else if (specifier === "p") rendered = "0x" + value.toString(16);
+        else if (specifier === "d" || specifier === "i") rendered = signed.toString(10);
+        else if (specifier === "u") rendered = BigInt.asUintN(length === "ll" || length === "j" ? 64 : 32, value).toString(10);
+        else if (specifier === "x") rendered = BigInt.asUintN(length === "ll" || length === "j" ? 64 : 32, value).toString(16);
+        else if (specifier === "X") rendered = BigInt.asUintN(length === "ll" || length === "j" ? 64 : 32, value).toString(16).toUpperCase();
+        else if (specifier === "o") rendered = BigInt.asUintN(length === "ll" || length === "j" ? 64 : 32, value).toString(8);
+        else rendered = token;
+        if (precision) rendered = rendered.length < Number(precision) ? rendered.padStart(Number(precision), "0") : rendered;
+        if (width) rendered = rendered.length < Number(width)
+          ? (flags.includes("-") ? rendered.padEnd(Number(width), " ") : rendered.padStart(Number(width), flags.includes("0") ? "0" : " "))
+          : rendered;
+        return rendered;
+      });
+  }
+
   const handlers = {
+    __android_log_write(guest) {
+      try { guest.setX(0, BigInt(emitLog(guest.getX(0), readCString(guest, guest.getX(1)), readCString(guest, guest.getX(2))))); }
+      catch (error) { fail(guest, error instanceof RangeError ? EINVAL : EFAULT); }
+    },
+    __android_log_buf_write(guest) {
+      try { guest.setX(0, BigInt(emitLog(guest.getX(1), readCString(guest, guest.getX(2)), readCString(guest, guest.getX(3))))); }
+      catch (error) { fail(guest, error instanceof RangeError ? EINVAL : EFAULT); }
+    },
+    __android_log_print(guest) {
+      try { guest.setX(0, BigInt(emitLog(guest.getX(0), readCString(guest, guest.getX(1)), formatLog(guest, guest.getX(2))))); }
+      catch (error) { fail(guest, error instanceof RangeError ? EINVAL : EFAULT); }
+    },
+    __android_log_is_loggable(guest) {
+      guest.setX(0, guest.getX(0) >= BigInt(minimumLogPriority) ? 1n : 0n);
+    },
+    __android_log_set_minimum_priority(guest) {
+      const previous = minimumLogPriority;
+      minimumLogPriority = Math.max(2, Math.min(7, Number(BigInt.asIntN(32, guest.getX(0)))));
+      guest.setX(0, BigInt(previous));
+    },
+    __android_log_get_minimum_priority(guest) { guest.setX(0, BigInt(minimumLogPriority)); },
     getpid(guest) { guest.setX(0, 1n); },
     android_get_device_api_level(guest) { guest.setX(0, BigInt(apiLevel ?? 0)); },
     getppid(guest) { guest.setX(0, 1n); },
