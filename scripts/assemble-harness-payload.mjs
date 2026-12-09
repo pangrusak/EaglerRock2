@@ -221,6 +221,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     [new URL("../src/android/bionic-pthread.mjs", import.meta.url), path.join(androidDirectory, "bionic-pthread.mjs")],
     [new URL("../src/android/bionic-system.mjs", import.meta.url), path.join(androidDirectory, "bionic-system.mjs")],
     [new URL("../src/android/bionic-files.mjs", import.meta.url), path.join(androidDirectory, "bionic-files.mjs")],
+    [new URL("../src/android/bionic-assets.mjs", import.meta.url), path.join(androidDirectory, "bionic-assets.mjs")],
     [new URL("../src/android/opfs-storage.mjs", import.meta.url), path.join(androidDirectory, "opfs-storage.mjs")],
     [new URL("../src/android/bionic-jni.mjs", import.meta.url), path.join(androidDirectory, "bionic-jni.mjs")],
     [new URL("../src/android/bionic-jni-shared-state.mjs", import.meta.url), path.join(androidDirectory, "bionic-jni-shared-state.mjs")],
@@ -252,6 +253,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     bionicPthreadModule: "android/bionic-pthread.mjs",
     bionicSystemModule: "android/bionic-system.mjs",
     bionicFileModule: "android/bionic-files.mjs",
+    bionicAssetModule: "android/bionic-assets.mjs",
     opfsStorageModule: "android/opfs-storage.mjs",
     bionicJniModule: "android/bionic-jni.mjs",
     bionicJniSharedStateModule: "android/bionic-jni-shared-state.mjs",
@@ -288,7 +290,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     relocatedLibraries: copiedLibraries,
     blockers: [
       "Normal browser game startup remains gated by the non-bootable status; the opt-in runtime probe now loads the PAK module graph and attempts ELF constructors, but no Android process lifecycle or game loop is wired.",
-      "The Bionic memory/string, bounded heap, static TLS template, initial pthread mutex/condition/rwlock synchronization and key/value slots, POSIX file-descriptor subset, optional OPFS persistence, partial JNI invocation tables and Java system/File bridges are present; pthread_create/join, per-thread TLS lifecycle/destructors, Activity/AssetManager and much of the Android Java API remain incomplete.",
+      "The Bionic memory/string, bounded heap, static TLS template, initial pthread mutex/condition/rwlock synchronization and key/value slots, POSIX file-descriptor subset, optional OPFS persistence, partial JNI invocation tables, Java system/File bridges and native AAssetManager asset read/seek/directory APIs are present; pthread_create/join, per-thread TLS lifecycle/destructors, full Activity lifecycle and much of the Android Java API remain incomplete.",
       "The actual APK constructor chain and root JNI_OnLoad have not yet been validated against a real package; unresolved imports, unsupported relocations or guest instructions will stop the probe at the first real failure.",
       "Android activity lifecycle, graphics, audio, input, persistent storage integration, and Bedrock game startup are not yet complete."
     ]
