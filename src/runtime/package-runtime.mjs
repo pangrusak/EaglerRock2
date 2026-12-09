@@ -8,6 +8,8 @@ import { registerBionicPthreadImports } from "../android/bionic-pthread.mjs";
 import { registerBionicSystemImports } from "../android/bionic-system.mjs";
 import { createBionicFileSystem, registerBionicFileImports } from "../android/bionic-files.mjs";
 import { createOpfsFileStore } from "../android/opfs-storage.mjs";
+import { registerBionicJniRuntime } from "../android/bionic-jni.mjs";
+import { registerAndroidJavaFramework } from "../android/android-java-framework.mjs";
 
 function parseJsonBytes(bytes, label) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
@@ -37,7 +39,8 @@ export async function createPackagedGuestRuntime({
   stackBytes = 8 * 1024 * 1024,
   heapOptions = {},
   fileStorage = null,
-  logFileOutput = () => {}
+  logFileOutput = () => {},
+  androidApiLevel = null
 } = {}) {
   if (typeof readFile !== "function") throw new TypeError("A verified package readFile(path) callback is required");
   if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 16
@@ -126,8 +129,9 @@ export async function createPackagedGuestRuntime({
   const bionicHeapImports = registerBionicHeapImports(runtime, bionicHeap, importStubs);
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
   const bionicPthreadImports = registerBionicPthreadImports(runtime, importStubs);
+  const configuredApiLevel = androidApiLevel ?? runtimeManifest.androidApiLevel ?? null;
   const bionicSystemImports = registerBionicSystemImports(runtime, importStubs, {
-    apiLevel: runtimeManifest.androidApiLevel ?? null
+    apiLevel: configuredApiLevel
   });
   let activeFileStorage = fileStorage, fileStorageError = null;
   if (activeFileStorage === null && typeof globalThis.navigator?.storage?.getDirectory === "function") {
@@ -139,7 +143,36 @@ export async function createPackagedGuestRuntime({
     storage: activeFileStorage,
     log: logFileOutput
   });
-  const bionicFileImports = registerBionicFileImports(runtime, bionicFileSystem, importStubs);
+  await bionicFileSystem.primeStorage();
+  const javaFileSystem = Object.freeze({
+    stat: path => bionicFileSystem.statInfo(path),
+    createFile: path => bionicFileSystem.createFile(path),
+    mkdir: (path, options) => bionicFileSystem.mkdir(path, options),
+    unlink: async path => { await bionicFileSystem.unlink(path); return true; },
+    rename: async (source, destination) => { await bionicFileSystem.rename(source, destination); return true; },
+    writeFile: (path, bytes) => bionicFileSystem.writeFile(path, bytes)
+  });
+  const jniHost = {
+    memory,
+    allocateRuntime: guestMemory.allocateRuntime,
+    registerImport: runtime.registerImport,
+    readGuest: guestMemory.readGuest,
+    writeGuest: guestMemory.writeGuest,
+    guestOffset: guestMemory.guestToOffset,
+    imports: runtime.imports,
+    importNames: runtime.importNames,
+    _mainThreadContext: Object.freeze({ threadId: 1 }),
+    _activeThreadContext: Object.freeze({ threadId: 1 }),
+    androidAppFilesystem: javaFileSystem,
+    androidSystemPropertyRuntime: { deviceApiLevel: configuredApiLevel ?? 35, properties: new Map() }
+  };
+  const jniRuntime = registerBionicJniRuntime(jniHost);
+  jniHost.jniRuntime = jniRuntime;
+  const androidJavaFrameworkRuntime = registerAndroidJavaFramework(jniHost, {
+    apiLevel: configuredApiLevel ?? 35,
+    filesystem: javaFileSystem,
+    onLog: (level, message) => logFileOutput(2, "[" + level + "] " + message)
+  });
 
   return Object.freeze({
     runtime,
@@ -150,6 +183,9 @@ export async function createPackagedGuestRuntime({
     bionicSystemImports,
     bionicFileSystem,
     bionicFileImports,
+    jniRuntime,
+    jniHost,
+    androidJavaFrameworkRuntime,
     fileStorage: activeFileStorage,
     fileStorageError,
     bionicTlsImports,
@@ -160,6 +196,6 @@ export async function createPackagedGuestRuntime({
     dispatchManifest,
     initialize: () => runtime.initialize(),
     finalize: () => runtime.finalize(),
-    close: () => { bionicFileSystem.closeAll(); bionicHeap.close(); return runtime.close(); }
+    close: () => { bionicFileSystem.closeAll(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
   });
 }
