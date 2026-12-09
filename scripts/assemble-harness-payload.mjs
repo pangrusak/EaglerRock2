@@ -207,13 +207,16 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
 
   const runtimeDirectory = path.join(code, "runtime");
   const elfDirectory = path.join(code, "elf");
+  const androidDirectory = path.join(code, "android");
   await mkdir(runtimeDirectory, { recursive: true });
   await mkdir(elfDirectory, { recursive: true });
+  await mkdir(androidDirectory, { recursive: true });
   for (const [sourceUrl, target] of [
     [new URL("../src/runtime/wasm-function-dispatcher.mjs", import.meta.url), path.join(runtimeDirectory, "wasm-function-dispatcher.mjs")],
     [new URL("../src/runtime/guest-memory.mjs", import.meta.url), path.join(runtimeDirectory, "guest-memory.mjs")],
     [new URL("../src/runtime/guest-execution-runtime.mjs", import.meta.url), path.join(runtimeDirectory, "guest-execution-runtime.mjs")],
     [new URL("../src/runtime/package-runtime.mjs", import.meta.url), path.join(runtimeDirectory, "package-runtime.mjs")],
+    [new URL("../src/android/bionic-memory.mjs", import.meta.url), path.join(androidDirectory, "bionic-memory.mjs")],
     [new URL("../src/elf/reader.mjs", import.meta.url), path.join(elfDirectory, "reader.mjs")],
     [new URL("../src/elf/constants.mjs", import.meta.url), path.join(elfDirectory, "constants.mjs")],
     [new URL("../src/elf/dynamic-linker.mjs", import.meta.url), path.join(elfDirectory, "dynamic-linker.mjs")],
@@ -234,6 +237,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     dispatcherModule: "runtime/wasm-function-dispatcher.mjs",
     executionRuntimeModule: "runtime/guest-execution-runtime.mjs",
     packageRuntimeModule: "runtime/package-runtime.mjs",
+    bionicMemoryModule: "android/bionic-memory.mjs",
     guestMemoryModule: "runtime/guest-memory.mjs",
     elfReaderModule: "elf/reader.mjs",
     elfDynamicLinkerModule: "elf/dynamic-linker.mjs",
