@@ -23,6 +23,11 @@ function alignUp(value, alignment) {
   return Math.ceil(value / alignment) * alignment;
 }
 
+function safeAllocation(operation) {
+  try { return operation(); }
+  catch (error) { if (error instanceof RangeError) return 0n; throw error; }
+}
+
 function writeU64(host, address, value) {
   const bytes = new Uint8Array(8);
   new DataView(bytes.buffer).setBigUint64(0, BigInt(value), true);
@@ -211,30 +216,34 @@ export function registerBionicHeapImports(runtime, heap, importStubs) {
   }
   if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
   const handlers = {
-    malloc(guest) { guest.setX(0, heap.malloc(asSize(guest.getX(0)))); },
-    __libc_malloc(guest) { guest.setX(0, heap.malloc(asSize(guest.getX(0)))); },
+    malloc(guest) { guest.setX(0, safeAllocation(() => heap.malloc(asSize(guest.getX(0))))); },
+    __libc_malloc(guest) { guest.setX(0, safeAllocation(() => heap.malloc(asSize(guest.getX(0))))); },
     free(guest) { heap.free(guest.getX(0)); guest.setX(0, 0n); },
     __libc_free(guest) { heap.free(guest.getX(0)); guest.setX(0, 0n); },
-    calloc(guest) { guest.setX(0, heap.calloc(guest.getX(0), guest.getX(1))); },
-    __libc_calloc(guest) { guest.setX(0, heap.calloc(guest.getX(0), guest.getX(1))); },
-    realloc(guest) { guest.setX(0, heap.realloc(guest.getX(0), guest.getX(1))); },
-    __libc_realloc(guest) { guest.setX(0, heap.realloc(guest.getX(0), guest.getX(1))); },
-    aligned_alloc(guest) { guest.setX(0, heap.alignedAlloc(asSize(guest.getX(0)), asSize(guest.getX(1)))); },
-    memalign(guest) { guest.setX(0, heap.memalign(asSize(guest.getX(0)), asSize(guest.getX(1)))); },
-    valloc(guest) { guest.setX(0, heap.valloc(asSize(guest.getX(0)))); },
-    pvalloc(guest) { guest.setX(0, heap.pvalloc(asSize(guest.getX(0)))); },
+    calloc(guest) { guest.setX(0, safeAllocation(() => heap.calloc(guest.getX(0), guest.getX(1)))); },
+    __libc_calloc(guest) { guest.setX(0, safeAllocation(() => heap.calloc(guest.getX(0), guest.getX(1)))); },
+    realloc(guest) { guest.setX(0, safeAllocation(() => heap.realloc(guest.getX(0), guest.getX(1)))); },
+    __libc_realloc(guest) { guest.setX(0, safeAllocation(() => heap.realloc(guest.getX(0), guest.getX(1)))); },
+    aligned_alloc(guest) { guest.setX(0, safeAllocation(() => heap.alignedAlloc(asSize(guest.getX(0)), asSize(guest.getX(1))))); },
+    memalign(guest) { guest.setX(0, safeAllocation(() => heap.memalign(asSize(guest.getX(0)), asSize(guest.getX(1))))); },
+    valloc(guest) { guest.setX(0, safeAllocation(() => heap.valloc(asSize(guest.getX(0))))); },
+    pvalloc(guest) { guest.setX(0, safeAllocation(() => heap.pvalloc(asSize(guest.getX(0))))); },
     malloc_usable_size(guest) { guest.setX(0, BigInt(heap.mallocUsableSize(guest.getX(0)))); },
     __malloc_usable_size(guest) { guest.setX(0, BigInt(heap.mallocUsableSize(guest.getX(0)))); },
     posix_memalign(guest) {
       const result = heap.posixMemalign(asSize(guest.getX(1)), asSize(guest.getX(2)));
-      if (result.error === 0 && guest.getX(0) !== 0n) writeU64(guest, guest.getX(0), result.pointer);
+      if (result.error === 0 && guest.getX(0) !== 0n) {
+        try { writeU64(guest, guest.getX(0), result.pointer); }
+        catch { guest.setX(0, 22n); return; }
+      }
       guest.setX(0, BigInt(result.error));
     },
     strdup(guest) {
       const source = guest.getX(0);
       const bytes = readCString(guest, source);
       if (!bytes.terminated) throw new RangeError("strdup source exceeded the bounded C-string scan limit");
-      const pointer = heap.malloc(bytes.bytes.length + 1);
+      const pointer = safeAllocation(() => heap.malloc(bytes.bytes.length + 1));
+      if (pointer === 0n) { guest.setX(0, 0n); return; }
       const output = new Uint8Array(bytes.bytes.length + 1);
       output.set(bytes.bytes);
       guest.writeGuest(pointer, output);
@@ -246,7 +255,8 @@ export function registerBionicHeapImports(runtime, heap, importStubs) {
       const bytes = readCString(guest, source, maximum);
       const output = new Uint8Array(bytes.bytes.length + 1);
       output.set(bytes.bytes);
-      const pointer = heap.malloc(output.length);
+      const pointer = safeAllocation(() => heap.malloc(output.length));
+      if (pointer === 0n) { guest.setX(0, 0n); return; }
       guest.writeGuest(pointer, output);
       guest.setX(0, pointer);
     },
