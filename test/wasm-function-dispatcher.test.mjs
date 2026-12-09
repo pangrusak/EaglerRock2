@@ -66,3 +66,32 @@ test("rejects unsafe batch paths, overlapping ranges, and non-shared memory", ()
     {file:"a.wasm",start:"0x1000",end:"0x1004",functions:1}
   ]},loadBytes:async()=>new Uint8Array()}),/shared WebAssembly.Memory/);
 });
+
+test("awaits asynchronous host imports before resuming the guest caller", async () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+  const state = 0;
+  const view = new DataView(memory.buffer);
+  const caller = makeModule(memory, [
+    [0x1000, [{ op: "call_import", address: "0x2000" }, { op: "return" }]],
+  ]);
+  const dispatcher = createWasmFunctionDispatcher({
+    memory,
+    manifest: { format: "eaglerrock-wasm-dispatch-v1", sharedMemory: true,
+      batches: [{ file: "async.wasm", start: "0x1000", end: "0x1004", functions: 1 }] },
+    loadBytes: async () => caller,
+  });
+  view.setBigUint64(256, 0x1000n, true);
+  view.setBigUint64(240, 0xfffffffffffffff0n, true);
+  let settled = false;
+  const result = await dispatcher.run(state, {
+    imports: new Map([[0x2000n, async guest => {
+      await Promise.resolve();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      settled = true;
+      guest.setX(0, 42n);
+    }]])
+  });
+  assert.equal(settled, true);
+  assert.equal(result.returned, true);
+  assert.equal(view.getBigUint64(0, true), 42n);
+});
