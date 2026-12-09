@@ -29,6 +29,11 @@ function fixtureHost({ omitSurface = false } = {}) {
   };
   const host = {
     jniRuntime,
+    androidNativeWindowRuntime: {
+      pointer: 0x9000n, destroyed: false, width: 640, height: 480,
+      resize(width, height, format) { this.width = width; this.height = height; this.format = format; return 0; },
+      fromSurface() { return this.pointer; }
+    },
     jniNativeExports: new Map([["Java_com_google_androidgamesdk_GameActivity_initializeNativeCode",
       { address: 0x7000010000n }]]),
     androidSystemPropertyRuntime: { deviceApiLevel: 35, properties: new Map() },
@@ -67,4 +72,19 @@ test("GameActivity refuses to invent native callback addresses when JNI_OnLoad d
   const activity = createAndroidGameActivityRuntime(host);
   await activity.initializeNativeCodeAsync();
   await assert.rejects(activity.onStartAsync(), /did not register required GameActivity callbacks/);
+});
+
+test("GameActivity launch runs lifecycle callbacks and creates an ANativeWindow-backed Surface", async () => {
+  const { host, calls } = fixtureHost();
+  const activity = createAndroidGameActivityRuntime(host);
+  const launched = await activity.launchAsync({ width: 800, height: 600, format: 4, focused: true });
+  assert.equal(launched.status, "launched");
+  assert.deepEqual(launched.lifecycle, ["start", "resume", "surface-created", "surface-changed", "focus"]);
+  assert.equal(launched.surface.width, 800);
+  assert.equal(launched.surface.height, 600);
+  assert.equal(launched.surface.window, 0x9000n);
+  assert.deepEqual(calls.filter(call => call.kind === "callback").map(call => call.name), [
+    "onStartNative", "onResumeNative", "onSurfaceCreatedNative",
+    "onSurfaceChangedNative", "onWindowFocusChangedNative"
+  ]);
 });
