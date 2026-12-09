@@ -4,7 +4,13 @@ import { createWasmFunctionDispatcher } from "./wasm-function-dispatcher.mjs";
 const REGISTER_COUNT = 31;
 const SP_OFFSET = 31 * 8;
 const PC_OFFSET = 32 * 8;
-const STATE_BYTES = 33 * 8;
+const NZCV_OFFSET = 264;
+const GUEST_MEMORY_BASE_OFFSET = 272;
+const CALL_STATUS_OFFSET = 280;
+const TPIDR_EL0_OFFSET = 800;
+const EXCLUSIVE_ADDRESS_OFFSET = 808;
+const EXCLUSIVE_SIZE_OFFSET = 816;
+const STATE_BYTES = 824;
 
 function asUint64(value, label) {
   let result;
@@ -28,6 +34,7 @@ export function createGuestExecutionRuntime({
   initialMemoryPages = 256,
   maximumMemoryPages = 32767,
   maximumCachedBatches = 16,
+  guestMemoryBase,
   dispatchManifest,
   loadBytes,
   guestMemory = null,
@@ -45,6 +52,10 @@ export function createGuestExecutionRuntime({
       shared: true
     });
   }
+  if (guestMemoryBase === undefined || guestMemoryBase === null) {
+    throw new TypeError("guestMemoryBase from the APK link plan is required for translated guest loads and stores");
+  }
+  const linearBase = asUint64(guestMemoryBase, "Guest memory base");
   if (!(memory instanceof WebAssembly.Memory) || !(memory.buffer instanceof SharedArrayBuffer)) {
     throw new TypeError("Guest execution requires shared WebAssembly.Memory");
   }
@@ -55,10 +66,12 @@ export function createGuestExecutionRuntime({
   const mapper = guestMemory ?? createGuestMemoryMapper({
     memory,
     maximumBytes: maximumMemoryPages * 65536,
-    shared: true
+    shared: true,
+    linearBaseGuestAddress: linearBase
   });
   if (mapper.memory !== memory || typeof mapper.allocateRuntime !== "function"
-      || typeof mapper.guestToOffset !== "function") {
+      || typeof mapper.guestToOffset !== "function"
+      || mapper.linearBaseGuestAddress !== linearBase) {
     throw new TypeError("guestMemory must be a mapper backed by the supplied shared memory");
   }
 
@@ -119,6 +132,12 @@ export function createGuestExecutionRuntime({
       }
       registers.setBigUint64(statePointer + SP_OFFSET, sp, true);
       registers.setBigUint64(statePointer + PC_OFFSET, pc, true);
+      registers.setBigUint64(statePointer + NZCV_OFFSET, 0n, true);
+      registers.setBigUint64(statePointer + GUEST_MEMORY_BASE_OFFSET, linearBase, true);
+      registers.setBigUint64(statePointer + CALL_STATUS_OFFSET, 0n, true);
+      registers.setBigUint64(statePointer + TPIDR_EL0_OFFSET, mapper.getTpidrEl0?.() ?? 0n, true);
+      registers.setBigUint64(statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
+      registers.setBigUint64(statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
 
       const result = await dispatcher.run(statePointer);
       if (!result.executed) {
@@ -178,6 +197,7 @@ export function createGuestExecutionRuntime({
     guestMemory: mapper,
     stateGuestAddress,
     statePointer,
+    guestMemoryBase: linearBase,
     invokeGuest,
     initialize,
     finalize,
