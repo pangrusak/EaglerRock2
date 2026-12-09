@@ -71,7 +71,7 @@ function writeStat(guest, address, file, directory = false) {
   const bytes = new Uint8Array(STAT_BYTES), view = new DataView(bytes.buffer);
   view.setBigUint64(0, 1n, true);
   view.setBigUint64(8, 1n, true);
-  view.setUint32(16, directory ? 0x41ed : 0x81a4, true);
+  view.setUint32(16, directory ? 0x41ed : (0x8000 | (file.mode ?? 0o644)), true);
   view.setUint32(20, 1, true);
   view.setUint32(24, 10000, true);
   view.setUint32(28, 10000, true);
