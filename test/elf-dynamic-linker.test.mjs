@@ -81,7 +81,7 @@ test("rejects duplicate singleton dynamic tags", () => {
 test("rejects unsupported ELF symbol version metadata", () => {
   const bytes = dynamicElf();
   const view = new DataView(bytes.buffer);
-  view.setBigInt64(240, 0x6fffff0n, true); // DT_VERSYM
+  view.setBigInt64(240, 0x6ffffff0n, true); // DT_VERSYM
   view.setBigUint64(248, 0x1180n, true);
   view.setBigInt64(256, 0n, true); // DT_NULL
   view.setBigUint64(264, 0n, true);
