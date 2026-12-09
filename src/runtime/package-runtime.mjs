@@ -2,6 +2,7 @@ import { createGuestMemoryMapper } from "./guest-memory.mjs";
 import { createGuestExecutionRuntime } from "./guest-execution-runtime.mjs";
 import { loadPackagedElfLibrarySet } from "../elf/package-loader.mjs";
 import { registerBionicMemoryImports } from "../android/bionic-memory.mjs";
+import { initializeBionicTlsModules, registerBionicTlsImports } from "../android/bionic-tls.mjs";
 
 function parseJsonBytes(bytes, label) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
@@ -77,6 +78,16 @@ export async function createPackagedGuestRuntime({
     runtimeManifest,
     readFile
   });
+  const tlsHost = {
+    allocateRuntime: guestMemory.allocateRuntime,
+    readGuest: guestMemory.readGuest,
+    writeGuest: guestMemory.writeGuest,
+    setTpidrEl0: guestMemory.setTpidrEl0,
+    tlsRange: null
+  };
+  const tlsLibraries = Array.from(librarySet.libraries.values()).filter(library => !library.external);
+  const tls = initializeBionicTlsModules(tlsHost, tlsLibraries);
+
   const runtime = createGuestExecutionRuntime({
     memory,
     guestMemory,
@@ -91,11 +102,25 @@ export async function createPackagedGuestRuntime({
     stackBytes
   });
 
+  const tlsImportHost = {
+    registerImport: runtime.registerImport.bind(runtime),
+    imports: new Map(),
+    importNames: new Map(),
+    readGuest: guestMemory.readGuest,
+    writeGuest: guestMemory.writeGuest,
+    tlsModules: tls.modules,
+    tlsSize: tls.size,
+    threadPointer: tls.threadPointer,
+    getTpidrEl0: guestMemory.getTpidrEl0
+  };
+  const bionicTlsImports = registerBionicTlsImports(tlsImportHost, importStubs, tls.modules);
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
 
   return Object.freeze({
     runtime,
     bionicMemoryImports,
+    bionicTlsImports,
+    tls,
     guestMemory,
     librarySet,
     runtimeManifest,
