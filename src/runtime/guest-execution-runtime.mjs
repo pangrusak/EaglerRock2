@@ -192,7 +192,13 @@ export function createGuestExecutionRuntime({
       setNzcv: value => current().setBigUint64(statePointer + NZCV_OFFSET, asUint64(value, "NZCV"), true),
       readGuest: (address, size) => mapper.readGuest(address, size),
       writeGuest: (address, bytes) => mapper.writeGuest(address, bytes),
-      guestOffset: (address, size = 1) => mapper.guestToOffset(address, size)
+      guestOffset: (address, size = 1) => mapper.guestToOffset(address, size),
+      imports,
+      moduleFor: address => {
+        const pc = BigInt(address);
+        return dispatchManifest.batches.find(batch =>
+          pc >= BigInt(batch.start) && pc < BigInt(batch.end)) ?? null;
+      }
     });
   }
 
@@ -290,6 +296,8 @@ export function createGuestExecutionRuntime({
     stateGuestAddress,
     statePointer,
     guestMemoryBase: linearBase,
+    imports,
+    importNames,
     getTpidrEl0: () => mapper.getTpidrEl0?.() ?? 0n,
     get stack() { return stack; },
     invokeGuest,
