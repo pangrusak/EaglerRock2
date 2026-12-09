@@ -256,9 +256,10 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     wasmBatches: dispatch.moduleCount,
     relocatedLibraries: copiedLibraries,
     blockers: [
-      "Browser boot glue does not yet invoke the guest-memory mapper, initialize thread state, and drive the generated WASM dispatch loop.",
-      "Dynamic linking, host syscall dispatch, and the Android/JNI platform lifecycle are not yet connected end-to-end.",
-      "Android, JNI, graphics, audio, input, storage, and Bedrock startup adapters are not yet complete."
+      "Browser boot glue does not yet create guest memory, invoke the ELF library-set loader, initialize thread state, and drive the generated WASM dispatch loop.",
+      "The ELF loader requires the complete DT_NEEDED closure; Android system-library providers, Bionic imports, full TLS setup, and unsupported relocation families remain incomplete.",
+      "The loader exposes constructor/finalizer callbacks, but the guest execution engine is not yet connected to execute those functions.",
+      "Android/JNI, graphics, audio, input, storage, and Bedrock startup adapters are not yet complete."
     ]
   };
   await writeFile(path.join(code, "eaglerrock-boot-status.json"), JSON.stringify(bootStatus, null, 2) + "\n");
