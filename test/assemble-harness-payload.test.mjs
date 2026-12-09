@@ -98,6 +98,7 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-files.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-assets.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "opfs-storage.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "android-game-activity.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-jni.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-jni-shared-state.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-jni-monitors.mjs")));
@@ -106,6 +107,7 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.equal(runtime.bionicFileModule, "android/bionic-files.mjs");
     assert.equal(runtime.bionicAssetModule, "android/bionic-assets.mjs");
     assert.equal(runtime.opfsStorageModule, "android/opfs-storage.mjs");
+    assert.equal(runtime.androidGameActivityModule, "android/android-game-activity.mjs");
     assert.equal(runtime.bionicJniModule, "android/bionic-jni.mjs");
     assert.equal(runtime.bionicJniSharedStateModule, "android/bionic-jni-shared-state.mjs");
     assert.equal(runtime.bionicJniMonitorsModule, "android/bionic-jni-monitors.mjs");
