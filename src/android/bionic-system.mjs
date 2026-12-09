@@ -4,6 +4,7 @@ const MAX_RANDOM_BYTES = 1024 * 1024;
 const PAGE_SIZE = 4096;
 const EFAULT = 14;
 const ENOSYS = 38;
+const MAX_SLEEP_NS = 31536000000000000n;
 
 function asBigInt(value, label) {
   try { return BigInt(value); } catch { throw new TypeError(label + " must be an integer"); }
@@ -32,6 +33,31 @@ function setErrno(guest, value) {
 function fail(guest, error) {
   setErrno(guest, error);
   guest.setX(0, 0xffffffffffffffffn);
+}
+
+function readTimespec(guest, address) {
+  if (address === 0n) throw new TypeError("timespec pointer is null");
+  const bytes = guest.readGuest(address, 16);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const seconds = view.getBigInt64(0, true);
+  const nanoseconds = view.getBigInt64(8, true);
+  if (seconds < 0n || nanoseconds < 0n || nanoseconds >= 1_000_000_000n) {
+    throw new RangeError("timespec has invalid seconds or nanoseconds");
+  }
+  const total = seconds * 1_000_000_000n + nanoseconds;
+  if (total > MAX_SLEEP_NS) throw new RangeError("sleep duration exceeds the one-year runtime limit");
+  return total;
+}
+
+async function sleepNanoseconds(total) {
+  const maxChunk = 2_147_483_647_000_000n;
+  let remaining = total;
+  while (remaining > 0n) {
+    const chunk = remaining > maxChunk ? maxChunk : remaining;
+    const milliseconds = Number(chunk / 1_000_000n) + (chunk % 1_000_000n ? 1 : 0);
+    await new Promise(resolve => setTimeout(resolve, milliseconds));
+    remaining -= chunk;
+  }
 }
 
 function writeCString(guest, address, capacity, value) {
@@ -128,6 +154,54 @@ export function registerBionicSystemImports(runtime, importStubs, {
         writeU32(guest, guest.getX(1), 0);
         writeU32(guest, guest.getX(1) + 4n, 0);
       }
+      guest.setX(0, 0n);
+    },
+    async nanosleep(guest) {
+      try {
+        const duration = readTimespec(guest, guest.getX(0));
+        await sleepNanoseconds(duration);
+        guest.setX(0, 0n);
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof RangeError) fail(guest, error instanceof TypeError ? EFAULT : EINVAL);
+        else throw error;
+      }
+    },
+    async clock_nanosleep(guest) {
+      const clockId = Number(BigInt.asIntN(32, guest.getX(0)));
+      const flags = Number(BigInt.asIntN(32, guest.getX(1)));
+      if (![0, 1].includes(clockId) || ![0, 1].includes(flags)) return guest.setX(0, BigInt(EINVAL));
+      try {
+        const requested = readTimespec(guest, guest.getX(2));
+        let duration = requested;
+        if (flags === 1) {
+          const now = clockId === 0 ? realtimeNow() : monotonicNow();
+          if (!Number.isFinite(now) || now < 0) return guest.setX(0, BigInt(EINVAL));
+          const nowNs = BigInt(Math.floor(now * 1_000_000));
+          duration = requested > nowNs ? requested - nowNs : 0n;
+        }
+        await sleepNanoseconds(duration);
+        guest.setX(0, 0n);
+      } catch (error) {
+        if (error instanceof TypeError) guest.setX(0, BigInt(EFAULT));
+        else if (error instanceof RangeError) guest.setX(0, BigInt(EINVAL));
+        else throw error;
+      }
+    },
+    async usleep(guest) {
+      const microseconds = asBigInt(guest.getX(0), "usleep duration");
+      if (microseconds > MAX_SLEEP_NS / 1000n) return fail(guest, EINVAL);
+      try {
+        await sleepNanoseconds(microseconds * 1000n);
+        guest.setX(0, 0n);
+      } catch (error) {
+        if (error instanceof RangeError) fail(guest, EINVAL);
+        else throw error;
+      }
+    },
+    async sleep(guest) {
+      const seconds = asBigInt(guest.getX(0), "sleep duration");
+      if (seconds * 1_000_000_000n > MAX_SLEEP_NS) return guest.setX(0, seconds);
+      await sleepNanoseconds(seconds * 1_000_000_000n);
       guest.setX(0, 0n);
     },
     clock_gettime(guest) {
