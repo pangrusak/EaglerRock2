@@ -149,7 +149,7 @@ export function createWasmFunctionDispatcher({
         dispatches++;
         setPc(returnAddress);
         if (topLevel) {
-          return { executed: true, returned: true, reason: "import-return", pc: returnAddress, dispatches, callDepth: 0 };
+          return { executed: true, returned: true, reason: "import-return", pc: returnAddress, nextPc: returnAddress, dispatches, callDepth: 0 };
         }
         if (returnAddress === 0n) throw new Error("Host import has an invalid zero return address");
         setX(30, callerLr);
@@ -172,7 +172,7 @@ export function createWasmFunctionDispatcher({
       }
       if (handoff === 2n) {
         if (callStack.length === 0) {
-          return { executed: true, returned: true, reason: "guest-return", pc: nextPc, dispatches, callDepth: 0, batch: batch.index };
+          return { executed: true, returned: true, reason: "guest-return", pc: nextPc, nextPc, dispatches, callDepth: 0, batch: batch.index };
         }
         setX(30, callStack.pop());
         setStatus(0);
