@@ -1476,7 +1476,7 @@ window.cronusProgram = (async () => {
         + (loaded.bionicMemoryImports.registered.length + loaded.bionicHeapImports.registered.length
           + loaded.bionicPthreadImports.registered.length + loaded.bionicSystemImports.registered.length
           + loaded.bionicFileImports.registered.length + loaded.bionicAssetImports.registered.length
-          + loaded.bionicTlsImports.registered.length) + " host imports");
+          + loaded.bionicTlsImports.registered.length + loaded.jniRuntime.registered.length) + " host imports (including JNI table functions)");
       ui("stage", "Running ELF constructors", "ELF constructors returned");
       await loaded.initialize();
       say("ELF constructors completed.");
