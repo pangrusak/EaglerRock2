@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile as readSourceFile } from "node:fs/promises";
 import "../harness/eaglerrock/package-module-loader.js";
 const {
   collectPackageModuleGraph,
@@ -38,4 +39,22 @@ test("collects a transitive module graph exactly once and rejects missing entrie
   assert.deepEqual(new Set(graph.paths),new Set(files.keys()));
   assert.equal(seen.length,3);
   await assert.rejects(collectPackageModuleGraph(async()=>undefined,"runtime/missing.mjs"),/invalid module bytes/);
+});
+
+test("the complete ER2 package runtime and JNI module graph resolves from source files",async()=>{
+  const graph=await collectPackageModuleGraph(async path=>{
+    const [group,...rest]=path.split("/");
+    const sourcePath=group==="runtime"?"src/runtime/"+rest.join("/")
+      :group==="elf"?"src/elf/"+rest.join("/")
+      :group==="android"?"src/android/"+rest.join("/")
+      :null;
+    if(!sourcePath) throw new Error("Unexpected code-group path: "+path);
+    return new Uint8Array(await readSourceFile(new URL("../"+sourcePath,import.meta.url)));
+  },"runtime/package-runtime.mjs");
+  assert.ok(graph.paths.includes("android/bionic-jni.mjs"));
+  assert.ok(graph.paths.includes("android/bionic-jni-shared-state.mjs"));
+  assert.ok(graph.paths.includes("android/bionic-jni-monitors.mjs"));
+  assert.ok(graph.paths.includes("android/android-java-framework.mjs"));
+  assert.ok(graph.paths.includes("android/bionic-files.mjs"));
+  assert.ok(graph.paths.includes("android/opfs-storage.mjs"));
 });
