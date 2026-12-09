@@ -69,6 +69,27 @@ function dynamicElfWithGnuHash() {
   return bytes;
 }
 
+
+test("rejects duplicate singleton dynamic tags", () => {
+  const bytes = dynamicElf();
+  const view = new DataView(bytes.buffer);
+  view.setBigInt64(224, 5n, true); // A second DT_STRTAB in place of DT_SONAME.
+  view.setBigUint64(232, 0x1140n, true);
+  assert.throws(() => parseElfDynamic(bytes, parseElf64(bytes)), /repeats singleton tag/);
+});
+
+test("rejects unsupported ELF symbol version metadata", () => {
+  const bytes = dynamicElf();
+  const view = new DataView(bytes.buffer);
+  view.setBigInt64(240, 0x6fffff0n, true); // DT_VERSYM
+  view.setBigUint64(248, 0x1180n, true);
+  view.setBigInt64(256, 0n, true); // DT_NULL
+  view.setBigUint64(264, 0n, true);
+  view.setBigUint64(152, 96n, true);
+  view.setBigUint64(160, 96n, true);
+  assert.throws(() => parseElfDynamic(bytes, parseElf64(bytes)), /symbol version metadata/);
+});
+
 test("parses DT_NEEDED, DT_SONAME and dynamic strings", () => {
   const bytes = dynamicElf();
   const parsed = parseElfDynamic(bytes, parseElf64(bytes));
