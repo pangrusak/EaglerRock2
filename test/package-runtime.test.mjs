@@ -58,7 +58,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
       }],
       unresolvedImports: [],
       externalDependencies: [],
-      importStubs: []
+      importStubs: [{ name: "__tls_get_addr", address: "0x7000003000" }]
     }))],
     ["code/eaglerrock-dispatch-manifest.json", new TextEncoder().encode(JSON.stringify({
       format: "eaglerrock-wasm-dispatch-v1",
@@ -85,6 +85,16 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.deepEqual([...loaded.guestMemory.readGuest(tlsModule.base, 16)], Array.from({length:16}, (_,index)=>0xa0+index));
   assert.equal(loaded.runtime.getTpidrEl0(), loaded.tls.threadPointer);
   assert.equal(loaded.tls.threadPointer & 0xffffn, 0n);
+  assert.deepEqual(loaded.bionicTlsImports.registered, ["__tls_get_addr"]);
+  assert.equal(loaded.bionicMemoryImports.delegated[0].name, "__tls_get_addr");
+  const tlsIndexAddress = 0x6ffff002000n;
+  loaded.guestMemory.mapRegion({ guestAddress: tlsIndexAddress, size: 16, permissions: "rw", name: "tls-index" });
+  const tlsIndex = new Uint8Array(16), tlsIndexView = new DataView(tlsIndex.buffer);
+  tlsIndexView.setBigUint64(0, 1n, true);
+  tlsIndexView.setBigUint64(8, 4n, true);
+  loaded.guestMemory.writeGuest(tlsIndexAddress, tlsIndex);
+  const tlsResult = await loaded.runtime.invokeGuest(0x7000003000n, { args: [tlsIndexAddress] });
+  assert.equal(tlsResult.x0, tlsModule.base + 4n);
   const result = await loaded.runtime.invokeGuest(0x7000001000n, { args: [77n] });
   assert.equal(result.x0, 77n);
   assert.equal(result.batch, 0);
