@@ -42,7 +42,7 @@ test("opens APK assets, reads, seeks and exposes a stable contiguous buffer",asy
   };
   const nativeManager=await call("AAssetManager_fromJava",[0n,1n]);
   assert.equal(nativeManager,manager.pointer);
-  const pathPointer=0x100n;new Uint8Array(memory.buffer,Number(pathPointer),32).set(new TextEncoder().encode("textures/terrain.png\\0"));
+  const pathPointer=0x100n;new Uint8Array(memory.buffer,Number(pathPointer),32).set(new TextEncoder().encode("textures/terrain.png\0"));
   const asset=await call("AAssetManager_open",[nativeManager,pathPointer,2n]);
   assert.ok(asset>0n);
   assert.equal(await call("AAsset_getLength64",[asset]),4n);
