@@ -94,6 +94,7 @@ export function registerBionicSystemImports(runtime, importStubs, {
     getpagesize(guest) { guest.setX(0, BigInt(PAGE_SIZE)); },
     gethostname(guest) {
       const address = guest.getX(0), capacity = Number(guest.getX(1));
+      if (address === 0n) return fail(guest, EFAULT);
       if (!Number.isSafeInteger(capacity) || capacity <= 0) return fail(guest, ENAMETOOLONG);
       guest.setX(0, writeCString(guest, address, capacity, hostname) ? 0n : (setErrno(guest, ENAMETOOLONG), 0xffffffffffffffffn));
     },
@@ -148,7 +149,7 @@ export function registerBionicSystemImports(runtime, importStubs, {
     },
     uname(guest) {
       const pointer = guest.getX(0);
-      if (pointer === 0n) return guest.setX(0, BigInt.asUintN(64, -BigInt(EINVAL)));
+      if (pointer === 0n) return fail(guest, EFAULT);
       const fields = ["Linux", hostname, release, version, machine, "(none)"];
       const bytes = new Uint8Array(390);
       const encoder = new TextEncoder();
@@ -186,10 +187,8 @@ export function registerBionicSystemImports(runtime, importStubs, {
     },
     getentropy(guest) {
       const pointer = guest.getX(0), length = Number(guest.getX(1));
-      if (!Number.isSafeInteger(length) || length < 0 || length > 256
-          || (length > 0 && pointer === 0n)) {
-        return guest.setX(0, BigInt.asUintN(64, -BigInt(EINVAL)));
-      }
+      if (!Number.isSafeInteger(length) || length < 0 || length > 256) return fail(guest, EINVAL);
+      if (length > 0 && pointer === 0n) return fail(guest, EFAULT);
       if (length === 0) return guest.setX(0, 0n);
       try {
         const bytes = randomBytes(length);
