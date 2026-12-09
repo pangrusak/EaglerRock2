@@ -150,6 +150,7 @@ export function createBionicFileSystem({
 
   async function open(pathValue, flags, mode = 0o644, base = cwd) {
     const path = normalizeGuestPath(pathValue, base);
+    if (directories.has(path)) throw Object.assign(new Error("Path is a directory"), { errno: EISDIR });
     const flag = Number(BigInt.asIntN(32, BigInt(flags)));
     const access = flag & O_ACCMODE;
     if (![O_RDONLY, O_WRONLY, O_RDWR].includes(access)) throw Object.assign(new Error("Invalid open access mode"), { errno: EINVAL });
@@ -305,8 +306,10 @@ export function createBionicFileSystem({
 
   async function unlink(pathValue) {
     const path = normalizeGuestPath(pathValue, cwd);
+    if (directories.has(path)) throw Object.assign(new Error("Path is a directory"), { errno: EISDIR });
     if (await load(path) === null) throw Object.assign(new Error("File not found"), { errno: ENOENT });
     overlay.delete(path);
+    knownFiles.delete(path);
     deleted.add(path);
     if (storage?.deleteFile) await storage.deleteFile(path);
     return 0;
