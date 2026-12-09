@@ -113,7 +113,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.equal((await loaded.runtime.invokeGuest(0x7000003018n, { args: [mutexAddress] })).x0, 0n);
   const fileMemoryAddress = tlsIndexAddress + 32n;
   loaded.guestMemory.mapRegion({ guestAddress: fileMemoryAddress, size: 256, permissions: "rw", name: "file-io-test" });
-  loaded.guestMemory.writeGuest(fileMemoryAddress, new TextEncoder().encode("/assets/fixture.txt\\0"));
+  loaded.guestMemory.writeGuest(fileMemoryAddress, new TextEncoder().encode("/assets/fixture.txt\0"));
   const opened = await loaded.runtime.invokeGuest(0x7000003020n, { args: [fileMemoryAddress, 0n, 0n] });
   assert.equal(opened.x0, 3n);
   const fileRead = await loaded.runtime.invokeGuest(0x7000003024n, { args: [opened.x0, fileMemoryAddress + 128n, 8n] });
