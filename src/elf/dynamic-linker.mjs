@@ -100,7 +100,7 @@ export function parseElfDynamic(bytes, elf, { metadataOnly = false } = {}) {
     return values[0];
   };
   const flags = one(DT.FLAGS);
-  if (flags !== null && (flags & 2n) !== 0n) {
+  if (!metadataOnly && flags !== null && (flags & 2n) !== 0n) {
     throw new ElfFormatError("DF_SYMBOLIC lookup semantics are not yet supported");
   }
   const strtab = one(DT.STRTAB, neededOffsets.length > 0 || one(DT.SONAME) !== null);
@@ -115,6 +115,14 @@ export function parseElfDynamic(bytes, elf, { metadataOnly = false } = {}) {
   const needed = neededOffsets.map(stringAt);
   const sonameOffset = one(DT.SONAME);
   const soname = sonameOffset === null ? null : stringAt(sonameOffset);
+  const array = (addressTag, sizeTag, label) => {
+    const address = one(addressTag), sizeValue = one(sizeTag);
+    if (address === null && sizeValue === null) return null;
+    if (address === null || sizeValue === null) throw new ElfFormatError(label + " address/size tags must appear together");
+    const size = checkedNumber(sizeValue, label + " size");
+    if (size % 8 !== 0) throw new ElfFormatError(label + " size must be a multiple of 8");
+    return Object.freeze({ address, size });
+  };
   if (metadataOnly) {
     return Object.freeze({
       needed: Object.freeze(needed), soname, symbols: Object.freeze([]),
@@ -236,14 +244,6 @@ export function parseElfDynamic(bytes, elf, { metadataOnly = false } = {}) {
       symbols.push(Object.freeze({ index, name, binding: info >> 4, type: info & 15, visibility: other & 3, sectionIndex, value, size }));
     }
   }
-  const array = (addressTag, sizeTag, label) => {
-    const address = one(addressTag), sizeValue = one(sizeTag);
-    if (address === null && sizeValue === null) return null;
-    if (address === null || sizeValue === null) throw new ElfFormatError(label + " address/size tags must appear together");
-    const size = checkedNumber(sizeValue, label + " size");
-    if (size % 8 !== 0) throw new ElfFormatError(label + " size must be a multiple of 8");
-    return Object.freeze({ address, size });
-  };
   return Object.freeze({
     needed: Object.freeze(needed), soname, relocations: Object.freeze(relocations),
     symbols: Object.freeze(symbols), symbolTableComplete,
