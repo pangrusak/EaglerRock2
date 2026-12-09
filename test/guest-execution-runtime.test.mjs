@@ -39,7 +39,7 @@ test("creates shared guest memory and rejects an entrypoint without translated c
   });
   assert.ok(runtime.memory.buffer instanceof SharedArrayBuffer);
   assert.equal(runtime.stateGuestAddress, 0x7000000000n);
-  await assert.rejects(runtime.invokeGuest(0x7000002000n), /No translated WASM function covers guest PC/);
+  await assert.rejects(runtime.invokeGuest(0x7000002000n), /reason=unmapped-pc/);
   assert.equal(runtime.stats().invocations, 0);
   assert.equal(runtime.close(), true);
   assert.throws(() => runtime.readRegister(0), /outside shared|closed/);
@@ -73,4 +73,23 @@ test("validates AArch64 argument count and register bounds", () => {
   assert.throws(() => runtime.writeRegister(31, 1n), /index must be 0 through 30/);
   assert.throws(() => runtime.writeRegister(0, -1n), /outside uint64/);
   return assert.rejects(runtime.invokeGuest(0x7000001000n, { args: Array(9).fill(0n) }), /at most eight/);
+});
+
+test("dispatches a registered synchronous host import through the guest ABI", async () => {
+  const address = 0x7000003000n;
+  const runtime = createGuestExecutionRuntime({
+    initialMemoryPages: 2,
+    maximumMemoryPages: 16,
+    guestMemoryBase: 0x7000000000n,
+    importStubs: [{ name: "test_import", address: "0x7000003000" }],
+    dispatchManifest: manifest,
+    loadBytes: async () => emptyRunModule()
+  });
+  runtime.registerImport(address, guest => {
+    guest.setX(0, guest.getX(0) + 1n);
+  }, "test_import");
+  const result = await runtime.invokeGuest(address, { args: [40n] });
+  assert.equal(result.x0, 41n);
+  assert.equal(runtime.stats().registeredImports, 1);
+  runtime.close();
 });
