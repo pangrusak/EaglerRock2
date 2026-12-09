@@ -303,7 +303,7 @@ export function createBionicFileSystem({
     const capacity = asCount(size), bytes = new TextEncoder().encode(cwd + "\0");
     if (capacity < bytes.length) throw Object.assign(new Error("getcwd buffer too small"), { errno: EINVAL });
     guest.writeGuest(output, bytes);
-    return bytes.length;
+    return output;
   }
 
   function chdir(pathValue) {
