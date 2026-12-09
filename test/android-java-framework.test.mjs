@@ -1,0 +1,56 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerAndroidJavaFramework } from "../src/android/android-java-framework.mjs";
+
+test("Java File methods use asynchronous package VFS metadata and lazy file sizes", async () => {
+  const methods = new Map();
+  let nextObject = 1n;
+  const files = new Map([
+    ["/assets/terrain.bin", { kind: "file", size: null, modifiedAt: 0, writable: false }]
+  ]);
+  const host = {
+    registerJavaMethod(className, name, signature, handler, options = {}) {
+      methods.set([className, name, signature, options.isStatic === true].join("|"), handler);
+    },
+    jniRuntime: {
+      createJavaObject: () => nextObject++,
+      createJavaString: value => String(value)
+    },
+    androidSystemPropertyRuntime: { deviceApiLevel: 35, properties: new Map() }
+  };
+  const statCalls = [];
+  const filesystem = {
+    async stat(path, options = {}) {
+      statCalls.push({ path, options });
+      const value = files.get(path);
+      if (!value) return null;
+      if (options.includeSize && value.size == null) value.size = 4096;
+      return { ...value };
+    },
+    async createFile(path) {
+      if (files.has(path)) return false;
+      files.set(path, { kind: "file", size: 0, modifiedAt: Date.now(), writable: true });
+      return true;
+    },
+    async mkdir(path, options) { files.set(path, { kind: "directory", size: 0, modifiedAt: Date.now(), writable: true }); return true; },
+    async unlink(path) { return files.delete(path); },
+    async rename(source, destination) { const value = files.get(source); if (!value) throw new Error("missing"); files.delete(source); files.set(destination, value); return true; },
+    async writeFile(path, bytes) { files.set(path, { kind: "file", size: bytes.byteLength, modifiedAt: Date.now(), writable: true }); }
+  };
+  registerAndroidJavaFramework(host, { filesystem });
+
+  const get = (name, signature) => methods.get(["java/io/File", name, signature, false].join("|"));
+  const file = 0x100n;
+  get("<init>", "(Ljava/lang/String;)V")({ receiver: file, args: ["/assets/terrain.bin"] });
+  assert.equal(await get("exists", "()Z")({ receiver: file }), true);
+  assert.equal(await get("isFile", "()Z")({ receiver: file }), true);
+  assert.equal(await get("isDirectory", "()Z")({ receiver: file }), false);
+  assert.equal(await get("length", "()J")({ receiver: file }), 4096n);
+  assert.equal(statCalls.some(call => call.options.includeSize === true), true);
+
+  const missing = 0x104n;
+  get("<init>", "(Ljava/lang/String;)V")({ receiver: missing, args: ["/data/new.db"] });
+  assert.equal(await get("exists", "()Z")({ receiver: missing }), false);
+  assert.equal(await get("createNewFile", "()Z")({ receiver: missing }), true);
+  assert.equal(await get("exists", "()Z")({ receiver: missing }), true);
+});
