@@ -65,6 +65,6 @@ test("secure random imports fill guest memory and enforce getentropy limits",asy
   ],{randomBytes:length=>new Uint8Array(length).fill(0x5a)});
   assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[base,32n,0n]})).x0,32n);
   assert.deepEqual([...mapper.readGuest(base,32)],Array(32).fill(0x5a));
-  assert.equal((await runtime.invokeGuest(0x7000003004n,{args:[base,257n]})).x0,0xffffffffffffffean);
+  assert.equal((await runtime.invokeGuest(0x7000003004n,{args:[base,257n]})).x0,0xffffffffffffffffn);
   runtime.close();
 });
