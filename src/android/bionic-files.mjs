@@ -249,6 +249,27 @@ export function createBionicFileSystem({
     return true;
   }
 
+  async function openAt(dirfd, pathValue, flags, mode = 0o644) {
+    if (Number(BigInt.asIntN(32, BigInt(dirfd))) !== -100) {
+      throw Object.assign(new Error("Only AT_FDCWD is supported for openat"), { errno: ENOTDIR });
+    }
+    return open(pathValue, flags, mode, cwd);
+  }
+
+  async function statAt(dirfd, pathValue, guest, output) {
+    if (Number(BigInt.asIntN(32, BigInt(dirfd))) !== -100) {
+      throw Object.assign(new Error("Only AT_FDCWD is supported for fstatat"), { errno: ENOTDIR });
+    }
+    return stat(pathValue, guest, output);
+  }
+
+  async function accessAt(dirfd, pathValue, mode = 0) {
+    if (Number(BigInt.asIntN(32, BigInt(dirfd))) !== -100) {
+      throw Object.assign(new Error("Only AT_FDCWD is supported for faccessat"), { errno: ENOTDIR });
+    }
+    return access(pathValue, mode);
+  }
+
   async function stat(pathValue, guest, output) {
     const path = normalizeGuestPath(pathValue, cwd);
     if (directories.has(path)) {
@@ -364,7 +385,7 @@ export function createBionicFileSystem({
   }
 
   return Object.freeze({
-    open, read, write, seek, close, stat, statFd, access, getcwd, chdir, unlink, rename, mkdir, rmdir, fsync, truncate,
+    open, openAt, read, write, seek, close, stat, statAt, statFd, access, accessAt, getcwd, chdir, unlink, rename, mkdir, rmdir, fsync, truncate,
     stats: () => Object.freeze({ openFiles: descriptors.size, overlayFiles: overlay.size, deletedFiles: deleted.size }),
     closeAll
   });
@@ -380,6 +401,9 @@ export function registerBionicFileImports(runtime, fileSystem, importStubs) {
     async open(guest) { try { guest.setX(0, BigInt(await fileSystem.open(cString(guest, guest.getX(0)), guest.getX(1), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? (e instanceof TypeError ? EFAULT : EINVAL)); } },
     async open64(guest) { return handlers.open(guest); },
     async __open_2(guest) { return handlers.open(guest); },
+    async openat(guest) { try { guest.setX(0, BigInt(await fileSystem.openAt(guest.getX(0), cString(guest, guest.getX(1)), guest.getX(2), guest.getX(3)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async openat64(guest) { return handlers.openat(guest); },
+    async __openat_2(guest) { return handlers.openat(guest); },
     async creat(guest) { try { guest.setX(0, BigInt(await fileSystem.open(cString(guest, guest.getX(0)), O_CREAT | O_WRONLY | O_TRUNC, guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     async close(guest) { try { guest.setX(0, await fileSystem.close(guest.getX(0)) ? 0n : 0n); } catch (e) { errno(guest, e.errno ?? EBADF); } },
     async read(guest) { try { guest.setX(0, BigInt(await fileSystem.read(guest.getX(0), guest, guest.getX(1), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? (e instanceof RangeError ? EFAULT : EINVAL)); } },
@@ -391,6 +415,10 @@ export function registerBionicFileImports(runtime, fileSystem, importStubs) {
     async fstat(guest) { try { guest.setX(0, BigInt(await fileSystem.statFd(guest.getX(0), guest, guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     async fstat64(guest) { return handlers.fstat(guest); },
     async stat64(guest) { return handlers.stat(guest); },
+    async fstatat(guest) { try { guest.setX(0, BigInt(await fileSystem.statAt(guest.getX(0), cString(guest, guest.getX(1)), guest, guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
+    async fstatat64(guest) { return handlers.fstatat(guest); },
+    async faccessat(guest) { try { guest.setX(0, BigInt(await fileSystem.accessAt(guest.getX(0), cString(guest, guest.getX(1)), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
+    async faccessat2(guest) { return handlers.faccessat(guest); },
     async access(guest) { try { guest.setX(0, BigInt(await fileSystem.access(cString(guest, guest.getX(0)), guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? ENOENT); } },
     async getcwd(guest) { try { if (guest.getX(0) === 0n) throw Object.assign(new Error("Null getcwd output pointer"), { errno: EFAULT }); guest.setX(0, BigInt(fileSystem.getcwd(guest, guest.getX(0), guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EFAULT); } },
     async chdir(guest) { try { guest.setX(0, BigInt(fileSystem.chdir(cString(guest, guest.getX(0))))); } catch (e) { errno(guest, e.errno ?? ENOTDIR); } },
