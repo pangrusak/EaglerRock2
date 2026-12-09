@@ -17,6 +17,7 @@ Implemented:
 - PAK-to-runtime orchestration that verifies runtime manifests, maps the complete packaged ELF set into the configured linear guest window, reserves import-stub addresses, and wires lazy WASM batch loading.
 - Bounded Bionic memory/string imports and a first-fit guest heap with allocation/free/coalescing, calloc/realloc, aligned allocation, POSIX allocation, usable-size reporting, and strict invalid/double-free detection.
 - An explicit Bionic pthread synchronization subset for shared-memory mutexes, rwlocks, spinlocks, attributes, thread identity and yielding; contended blocking calls return `ENOTSUP` on the browser UI thread rather than freezing it.
+- Bionic process, clock, uname, sysconf, hostname, and secure-random imports with AArch64 structure layouts and POSIX errno behavior.
 - Sequential async ELF constructor/finalizer driving through translated guest entrypoints; constructor failures stop startup and cannot be retried blindly.
 - Tested WASM function-module combiner, now used to bundle translated functions into address-dispatched shared-memory modules.
 - Deterministic ERPAK001 development package builder and browser reader.
