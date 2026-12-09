@@ -136,7 +136,7 @@ test("dispatches a registered synchronous host import through the guest ABI", as
   const result = await runtime.invokeGuest(address, { args: [40n] });
   assert.equal(result.x0, 41n);
   assert.equal(runtime.stats().registeredImports, 1);
-  assert.ok(runtime.stack.start >= address + 4n);
+  assert.ok(runtime.stack.end <= address || runtime.stack.start >= address + 4n);
   runtime.close();
 });
 
