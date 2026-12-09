@@ -61,6 +61,29 @@ export async function createOpfsFileStore({ rootName = "eaglerrock-private" } = 
     return bytes.byteLength;
   }
 
+  async function stat(path) {
+    try {
+      const { directory, name } = await parent(path, false);
+      try {
+        const handle = await directory.getFileHandle(name);
+        const file = await handle.getFile();
+        return Object.freeze({ kind: "file", size: file.size, modifiedAt: file.lastModified });
+      } catch (error) {
+        if (error?.name !== "NotFoundError") throw error;
+      }
+      try {
+        await directory.getDirectoryHandle(name);
+        return Object.freeze({ kind: "directory", size: 0, modifiedAt: 0 });
+      } catch (error) {
+        if (error?.name === "NotFoundError") return null;
+        throw error;
+      }
+    } catch (error) {
+      if (error?.name === "NotFoundError") return null;
+      throw error;
+    }
+  }
+
   async function deleteFile(path) {
     try {
       const { directory, name } = await parent(path, false);
@@ -103,5 +126,5 @@ export async function createOpfsFileStore({ rootName = "eaglerrock-private" } = 
     return Object.freeze(entries);
   }
 
-  return Object.freeze({ readFile, writeFile, deleteFile, mkdir, removeDirectory, listDirectory });
+  return Object.freeze({ readFile, writeFile, deleteFile, mkdir, removeDirectory, listDirectory, stat });
 }
