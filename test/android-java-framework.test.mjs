@@ -14,7 +14,9 @@ test("Java File methods use asynchronous package VFS metadata and lazy file size
     },
     jniRuntime: {
       createJavaObject: () => nextObject++,
-      createJavaString: value => String(value)
+      createJavaString: value => String(value),
+      getJavaString: handle => handle === 1n ? "/assets/terrain.bin"
+        : handle === 2n ? "/data/new.db" : null
     },
     androidSystemPropertyRuntime: { deviceApiLevel: 35, properties: new Map() }
   };
@@ -41,7 +43,7 @@ test("Java File methods use asynchronous package VFS metadata and lazy file size
 
   const get = (name, signature) => methods.get(["java/io/File", name, signature, false].join("|"));
   const file = 0x100n;
-  get("<init>", "(Ljava/lang/String;)V")({ receiver: file, args: ["/assets/terrain.bin"] });
+  get("<init>", "(Ljava/lang/String;)V")({ receiver: file, args: [1n] });
   assert.equal(await get("exists", "()Z")({ receiver: file }), true);
   assert.equal(await get("isFile", "()Z")({ receiver: file }), true);
   assert.equal(await get("isDirectory", "()Z")({ receiver: file }), false);
@@ -49,7 +51,7 @@ test("Java File methods use asynchronous package VFS metadata and lazy file size
   assert.equal(statCalls.some(call => call.options.includeSize === true), true);
 
   const missing = 0x104n;
-  get("<init>", "(Ljava/lang/String;)V")({ receiver: missing, args: ["/data/new.db"] });
+  get("<init>", "(Ljava/lang/String;)V")({ receiver: missing, args: [2n] });
   assert.equal(await get("exists", "()Z")({ receiver: missing }), false);
   assert.equal(await get("createNewFile", "()Z")({ receiver: missing }), true);
   assert.equal(await get("exists", "()Z")({ receiver: missing }), true);
