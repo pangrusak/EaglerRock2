@@ -12,6 +12,45 @@ function wasmName(value) {
   return [...uleb(bytes.length), ...bytes];
 }
 function section(id, payload) { return [id, ...uleb(payload.length), ...payload]; }
+
+function sleb(input) {
+  let value = BigInt(input), out = [];
+  for (;;) {
+    let byte = Number(value & 0x7fn);
+    value >>= 7n;
+    const done = (value === 0n && (byte & 0x40) === 0)
+      || (value === -1n && (byte & 0x40) !== 0);
+    if (!done) byte |= 0x80;
+    out.push(byte);
+    if (done) return out;
+  }
+}
+function callImportModule(start, returnPc, importAddress) {
+  const bytes = [0,97,115,109,1,0,0,0];
+  bytes.push(...section(1,[1,0x60,1,0x7f,0]));
+  bytes.push(...section(2,[1,...wasmName("env"),...wasmName("memory"),2,3,16,0x80,0x80,4]));
+  bytes.push(...section(3,[1,0]));
+  bytes.push(...section(7,[2,...wasmName("memory"),2,0,...wasmName("run"),0,0]));
+  const set64 = (offset, value) => [
+    0x20,0,0x41,...sleb(offset),0x6a,0x42,...sleb(value),0x37,0x03,0x00
+  ];
+  const body = [
+    0,
+    0x20,0,0x41,...sleb(256),0x6a,0x29,0x03,0x00,
+    0x42,...sleb(start),0x51,
+    0x04,0x40,
+    ...set64(240, returnPc),
+    ...set64(256, importAddress),
+    ...set64(280, 1n),
+    0x05,
+    ...set64(280, 2n),
+    0x0b,
+    0x0b
+  ];
+  bytes.push(...section(10,[1,body.length,...body]));
+  return Uint8Array.from(bytes);
+}
+
 function emptyRunModule() {
   const bytes = [0,97,115,109,1,0,0,0];
   bytes.push(...section(1,[1,0x60,1,0x7f,0]));
@@ -91,5 +130,31 @@ test("dispatches a registered synchronous host import through the guest ABI", as
   const result = await runtime.invokeGuest(address, { args: [40n] });
   assert.equal(result.x0, 41n);
   assert.equal(runtime.stats().registeredImports, 1);
+  runtime.close();
+});
+
+test("returns from a host import into the caller and resumes translated code", async () => {
+  const start = 0x7000001000n;
+  const returnPc = 0x7000001004n;
+  const importAddress = 0x7000003000n;
+  const callManifest = {
+    format: "eaglerrock-wasm-dispatch-v1",
+    sharedMemory: true,
+    batches: [{ file: "call-import.wasm", start: "0x7000001000", end: "0x7000001008", functions: 2 }]
+  };
+  const runtime = createGuestExecutionRuntime({
+    initialMemoryPages: 16,
+    maximumMemoryPages: 16,
+    guestMemoryBase: 0x7000000000n,
+    importStubs: [{ name: "increment", address: "0x7000003000" }],
+    dispatchManifest: callManifest,
+    loadBytes: async () => callImportModule(start, returnPc, importAddress)
+  });
+  runtime.registerImport(importAddress, guest => {
+    guest.setX(0, guest.getX(0) + 1n);
+  }, "increment");
+  const result = await runtime.invokeGuest(start, { args: [40n] });
+  assert.equal(result.x0, 41n);
+  assert.equal(result.dispatches, 3);
   runtime.close();
 });
