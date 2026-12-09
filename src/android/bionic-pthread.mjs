@@ -1,4 +1,6 @@
 const EBUSY = 16;
+const ESRCH = 3;
+const ERANGE = 34;
 const EINVAL = 22;
 const EPERM = 1;
 const EDEADLK = 35;
@@ -185,6 +187,7 @@ export function registerBionicPthreadImports(runtime, importStubs) {
   const keys = new Map();
   const threadSpecific = new Map();
   const conditionWaiters = new Map();
+  const threadNames = new Map([[1, "main"]]);
   let nextKey = 1;
   function valuesFor(guest) {
     const tid = threadId(guest);
@@ -277,6 +280,67 @@ export function registerBionicPthreadImports(runtime, importStubs) {
     pthread_spin_lock(guest) { setReturn(guest, spinLock(guest, guest.getX(0))); },
     pthread_spin_trylock(guest) { setReturn(guest, spinLock(guest, guest.getX(0), true)); },
     pthread_spin_unlock(guest) { setReturn(guest, spinUnlock(guest, guest.getX(0))); },
+    async pthread_once(guest) {
+      const pointer = guest.getX(0), initializer = guest.getX(1);
+      if (pointer === 0n || initializer === 0n) return setReturn(guest, EINVAL);
+      try {
+        const state = word(guest, pointer);
+        if (!state) return setReturn(guest, ENOTSUP);
+        const observed = Atomics.load(state, 0);
+        if (observed === 2) return setReturn(guest, 0);
+        if (observed === 1) {
+          if (typeof Atomics.waitAsync !== "function") return setReturn(guest, ENOTSUP);
+          const waiting = Atomics.waitAsync(state, 0, 1);
+          if (waiting.async) await waiting.value;
+          if (Atomics.load(state, 0) !== 2) return setReturn(guest, ENOTSUP);
+          return setReturn(guest, 0);
+        }
+        if (observed !== 0) return setReturn(guest, EINVAL);
+        if (Atomics.compareExchange(state, 0, 0, 1) !== 0) return handlers.pthread_once(guest);
+        try {
+          await guest.callGuestFunction(initializer, []);
+          Atomics.store(state, 0, 2);
+          Atomics.notify(state, 0);
+          setReturn(guest, 0);
+        } catch (error) {
+          Atomics.store(state, 0, 0);
+          Atomics.notify(state, 0);
+          throw error;
+        }
+      } catch (error) {
+        if (error?.errno) return setReturn(guest, error.errno);
+        throw error;
+      }
+    },
+    pthread_setname_np(guest) {
+      const tid = Number(BigInt.asIntN(32, guest.getX(0)));
+      const namePointer = guest.getX(1);
+      if (tid !== threadId(guest) || namePointer === 0n) return setReturn(guest, EPERM);
+      try {
+        const bytes = [];
+        for (let i = 0; i < 16; i++) {
+          const byte = guest.readGuest(namePointer + BigInt(i), 1)[0];
+          if (byte === 0) break;
+          bytes.push(byte);
+        }
+        if (bytes.length === 16) return setReturn(guest, EINVAL);
+        const name = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes));
+        if (!name) return setReturn(guest, EINVAL);
+        threadNames.set(tid, name);
+        setReturn(guest, 0);
+      } catch { setReturn(guest, EINVAL); }
+    },
+    pthread_getname_np(guest) {
+      const tid = Number(BigInt.asIntN(32, guest.getX(0)));
+      const output = guest.getX(1), capacity = Number(guest.getX(2));
+      if (tid !== threadId(guest)) return setReturn(guest, ESRCH);
+      if (output === 0n || !Number.isSafeInteger(capacity) || capacity < 1) return setReturn(guest, ERANGE);
+      const encoded = new TextEncoder().encode((threadNames.get(tid) ?? "main") + "\0");
+      if (encoded.length > capacity) return setReturn(guest, ERANGE);
+      try { guest.writeGuest(output, encoded); setReturn(guest, 0); }
+      catch { setReturn(guest, EINVAL); }
+    },
+    pthread_gettid_np(guest) { setReturn(guest, threadId(guest)); },
     pthread_key_create(guest) {
       const output = guest.getX(0);
       if (output === 0n) return setReturn(guest, EINVAL);
