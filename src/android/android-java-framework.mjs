@@ -119,6 +119,52 @@ export function registerAndroidJavaFramework(host, {
   };
   const filePath = handle => filePaths.get(BigInt(handle)) ?? null;
   const values = propertyMap(host, properties);
+  let applicationInfoHandle = 0n;
+  let packageManagerHandle = 0n;
+  const seedObjectField = (object, owner, name, signature, value) =>
+    host.jniRuntime.setJavaField?.(object, owner, name, signature, value);
+  const applicationInfo = () => {
+    if (applicationInfoHandle !== 0n) return applicationInfoHandle;
+    const owner = "android/content/pm/ApplicationInfo";
+    const object = host.jniRuntime.createJavaObject(owner);
+    const dataDirectory = paths.files.replace(/\\/files$/, "");
+    const fields = [
+      ["packageName", "Ljava/lang/String;", host.jniRuntime.createJavaString(packageName)],
+      ["dataDir", "Ljava/lang/String;", host.jniRuntime.createJavaString(dataDirectory)],
+      ["credentialProtectedDataDir", "Ljava/lang/String;", host.jniRuntime.createJavaString(dataDirectory)],
+      ["deviceProtectedDataDir", "Ljava/lang/String;", host.jniRuntime.createJavaString(dataDirectory)],
+      ["nativeLibraryDir", "Ljava/lang/String;", host.jniRuntime.createJavaString("")],
+      ["sourceDir", "Ljava/lang/String;", host.jniRuntime.createJavaString("")],
+      ["publicSourceDir", "Ljava/lang/String;", host.jniRuntime.createJavaString("")],
+      ["processName", "Ljava/lang/String;", host.jniRuntime.createJavaString(packageName)],
+      ["targetSdkVersion", "I", apiLevel],
+      ["minSdkVersion", "I", 23],
+      ["uid", "I", 1000],
+      ["flags", "I", 0],
+      ["enabled", "Z", true]
+    ];
+    for (const [name, signature, value] of fields) seedObjectField(object, owner, name, signature, value);
+    applicationInfoHandle = BigInt(object);
+    return applicationInfoHandle;
+  };
+  const packageManager = () => {
+    if (packageManagerHandle === 0n) {
+      packageManagerHandle = BigInt(host.jniRuntime.createJavaObject("android/content/pm/PackageManager"));
+    }
+    return packageManagerHandle;
+  };
+  const packageInfo = () => {
+    const owner = "android/content/pm/PackageInfo";
+    const object = host.jniRuntime.createJavaObject(owner);
+    seedObjectField(object, owner, "packageName", "Ljava/lang/String;", host.jniRuntime.createJavaString(packageName));
+    seedObjectField(object, owner, "versionName", "Ljava/lang/String;", host.jniRuntime.createJavaString(""));
+    seedObjectField(object, owner, "versionCode", "I", 0);
+    seedObjectField(object, owner, "longVersionCode", "J", 0n);
+    seedObjectField(object, owner, "applicationInfo", "Landroid/content/pm/ApplicationInfo;", applicationInfo());
+    seedObjectField(object, owner, "firstInstallTime", "J", 0n);
+    seedObjectField(object, owner, "lastUpdateTime", "J", 0n);
+    return object;
+  };
   const explicitProperties = properties instanceof Map
     ? properties : new Map(Object.entries(properties ?? {}));
   if (!explicitProperties.has("ro.build.version.sdk")) {
@@ -239,6 +285,14 @@ export function registerAndroidJavaFramework(host, {
   for (const context of contextClasses) {
     register(host, context, "getPackageName", "()Ljava/lang/String;",
       () => host.jniRuntime.createJavaString(packageName), false);
+    register(host, context, "getPackageManager", "()Landroid/content/pm/PackageManager;",
+      () => packageManager(), false);
+    register(host, context, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;",
+      () => applicationInfo(), false);
+    register(host, context, "checkSelfPermission", "(Ljava/lang/String;)I",
+      ({ args }) => String(args[0]) === "android.permission.INTERNET" ? 0 : -1, false);
+    register(host, context, "checkPermission", "(Ljava/lang/String;II)I",
+      ({ args }) => String(args[0]) === "android.permission.INTERNET" ? 0 : -1, false);
     register(host, context, "getApplicationContext", "()Landroid/content/Context;",
       () => BigInt(activity), false);
     register(host, context, "getAssets", "()Landroid/content/res/AssetManager;",
@@ -268,6 +322,17 @@ export function registerAndroidJavaFramework(host, {
     if (value == null || value.includes("\0")) return "";
     return value.replaceAll("\\", "/").replace(/^\/+/, "");
   };
+  const packageManagerClass = "android/content/pm/PackageManager";
+  register(host, packageManagerClass, "getApplicationInfo", "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;",
+    ({ args }) => String(args[0]) === packageName ? applicationInfo() : 0n, false);
+  register(host, packageManagerClass, "getPackageInfo", "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
+    ({ args }) => String(args[0]) === packageName ? packageInfo() : 0n, false);
+  register(host, packageManagerClass, "getApplicationLabel", "(Landroid/content/pm/ApplicationInfo;)Ljava/lang/CharSequence;",
+    () => host.jniRuntime.createJavaString(packageName), false);
+  register(host, packageManagerClass, "hasSystemFeature", "(Ljava/lang/String;)Z", () => false, false);
+  register(host, packageManagerClass, "checkPermission", "(Ljava/lang/String;Ljava/lang/String;)I",
+    ({ args }) => String(args[0]) === "android.permission.INTERNET" && String(args[1]) === packageName ? 0 : -1, false);
+
   const environment = "android/os/Environment";
   seedStringField(environment, "MEDIA_UNKNOWN", "unknown");
   seedStringField(environment, "MEDIA_REMOVED", "removed");
