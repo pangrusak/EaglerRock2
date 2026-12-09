@@ -30,6 +30,18 @@ export async function loadPackagedElfLibrarySet({
     throw new TypeError("Runtime manifest has no root APK library path");
   }
 
+  const unresolvedImports = runtimeManifest.unresolvedImports ?? [];
+  if (!Array.isArray(unresolvedImports)) throw new TypeError("Runtime manifest unresolvedImports must be an array");
+  if (unresolvedImports.length > 0) {
+    throw new ElfFormatError("Cannot load APK package with unresolved native imports", {
+      count: unresolvedImports.length
+    });
+  }
+  const externalDependencies = runtimeManifest.externalDependencies ?? [];
+  if (!Array.isArray(externalDependencies)) throw new TypeError("Runtime manifest externalDependencies must be an array");
+  const importStubs = runtimeManifest.importStubs ?? [];
+  if (!Array.isArray(importStubs)) throw new TypeError("Runtime manifest importStubs must be an array");
+
   const seenPaths = new Set();
   const inputs = await Promise.all(runtimeManifest.libraries.map(async library => {
     const path = packagePath(library?.packagedPath);
@@ -37,6 +49,9 @@ export async function loadPackagedElfLibrarySet({
     seenPaths.add(path);
     if (typeof library.linkerName !== "string" || !library.linkerName) {
       throw new TypeError("Runtime manifest library has no linkerName: " + path);
+    }
+    if (!Number.isSafeInteger(library.relocationsApplied) || library.relocationsApplied < 0) {
+      throw new TypeError("Runtime manifest library has invalid relocation status: " + path);
     }
     let loadBias;
     try { loadBias = BigInt(library.loadBias); }
@@ -58,6 +73,14 @@ export async function loadPackagedElfLibrarySet({
     memory,
     libraries: inputs.map(({ name, bytes, loadBias }) => ({ name, bytes, loadBias })),
     rootName: root.name,
-    resolveTlsOffset
+    resolveTlsOffset,
+    relocationsAlreadyApplied: true,
+    externalDependencies
+  });
+  return Object.freeze({
+    ...loaded,
+    importStubs: Object.freeze(importStubs.slice()),
+    unresolvedImports: Object.freeze([]),
+    externalDependencies: Object.freeze(externalDependencies.slice())
   });
 }
