@@ -143,6 +143,19 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
     guest.setX(0, 0n);
   }
 
+  async function finalizeAll(callGuestFunction) {
+    if (typeof callGuestFunction !== "function") throw new TypeError("A guest-call callback is required to finalize C++ destructors");
+    let count = 0;
+    for (let index = destructors.length - 1; index >= 0; index--) {
+      const entry = destructors[index];
+      if (entry.called) continue;
+      entry.called = true;
+      await callGuestFunction(entry.destructor, [entry.argument]);
+      count++;
+    }
+    return count;
+  }
+
   async function cleanupThread(guest) {
     const tid = threadId(guest), entries = threadDestructors.get(tid) ?? [];
     for (let index = entries.length - 1; index >= 0; index--) {
@@ -179,6 +192,7 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
       registeredThreadDestructors: [...threadDestructors.values()].reduce((sum, entries) => sum + entries.filter(entry => !entry.called).length, 0),
       initializedGuards: guardOwners.size
     }),
-    cleanupThread
+    cleanupThread,
+    finalizeAll
   });
 }
