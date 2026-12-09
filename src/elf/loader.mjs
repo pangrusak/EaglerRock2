@@ -3,8 +3,6 @@ import { parseElfDynamic, applyAarch64Relocations } from "./dynamic-linker.mjs";
 import { createElfLinkScope } from "./linker-scope.mjs";
 import { ELF, ElfFormatError } from "./constants.mjs";
 
-const SHN_ABS = 0xfff1;
-
 function asLoadBias(value, name) {
   let bias;
   try { bias = BigInt(value); } catch { throw new TypeError("ELF library " + name + " requires a valid loadBias"); }
@@ -38,7 +36,6 @@ export function loadElfLibrarySet({
   memory,
   libraries,
   rootName,
-  maximumBytes = 1024 * 1024 * 1024,
   resolveTlsOffset = null
 } = {}) {
   if (!memory || typeof memory.mapElfImage !== "function"
@@ -89,9 +86,11 @@ export function loadElfLibrarySet({
   const root = bySoname.get(rootName) ?? parsed.find(item => item.name === rootName);
   if (!root) throw new ElfFormatError("Root ELF library is not present: " + rootName);
 
-  // Every PT_LOAD image is mapped before symbol resolution, so relocations may
-  // legally refer to definitions in libraries that appear later in input order.
-  for (const library of parsed) {
+  const scope = createElfLinkScope(parsed, root.soname);
+
+  // Every reachable PT_LOAD image is mapped before symbol resolution, so
+  // relocations can refer to dependencies regardless of input-file order.
+  for (const library of scope.libraries) {
     library.mapping = memory.mapElfImage(library.elf, library.bytes, {
       loadBias: library.loadBias,
       name: library.soname
@@ -99,20 +98,11 @@ export function loadElfLibrarySet({
   }
 
   let nextTlsModuleId = 1n;
-  for (const library of parsed) {
+  for (const library of scope.libraries) {
     if (library.elf.tlsSegments.length > 0) {
       library.tlsModuleId = nextTlsModuleId++;
     }
   }
-
-  const scope = createElfLinkScope(parsed.map(library => ({
-    name: library.soname,
-    soname: library.soname,
-    needed: library.dynamic.needed,
-    symbols: library.dynamic.symbols,
-    symbolTableComplete: library.dynamic.symbolTableComplete,
-    loadBias: library.loadBias
-  })), root.soname);
 
   const relocationReports = [];
   for (const library of scope.libraries) {
@@ -129,7 +119,7 @@ export function loadElfLibrarySet({
     relocationReports.push(Object.freeze({
       library: resolvedLibrary.soname,
       applied: report.applied,
-      byType: report.byType
+      byType: report.counts
     }));
   }
 
@@ -137,8 +127,8 @@ export function loadElfLibrarySet({
   for (const library of parsed) {
     const initArray = readPointerArray(memory, library.loadBias, library.dynamic.initArray, library.soname + " DT_INIT_ARRAY");
     const finiArray = readPointerArray(memory, library.loadBias, library.dynamic.finiArray, library.soname + " DT_FINI_ARRAY");
-    const init = library.dynamic.init === null ? null : library.loadBias + library.dynamic.init;
-    const fini = library.dynamic.fini === null ? null : library.loadBias + library.dynamic.fini;
+    const init = library.dynamic.init === null || library.dynamic.init === 0n ? null : library.loadBias + library.dynamic.init;
+    const fini = library.dynamic.fini === null || library.dynamic.fini === 0n ? null : library.loadBias + library.dynamic.fini;
     loaded.set(library.soname, Object.freeze({
       name: library.name,
       soname: library.soname,
