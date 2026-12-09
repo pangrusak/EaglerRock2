@@ -145,7 +145,8 @@ export async function createPackagedGuestRuntime({
   const bionicPthreadImports = registerBionicPthreadImports(runtime, importStubs);
   const configuredApiLevel = androidApiLevel ?? runtimeManifest.androidApiLevel ?? 35;
   const bionicSystemImports = registerBionicSystemImports(runtime, importStubs, {
-    apiLevel: configuredApiLevel
+    apiLevel: configuredApiLevel,
+    onLog: entry => logFileOutput(entry.priority, "[" + entry.tag + "] " + entry.message)
   });
   let activeFileStorage = fileStorage, fileStorageError = null;
   if (activeFileStorage === null && typeof globalThis.navigator?.storage?.getDirectory === "function") {
