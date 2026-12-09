@@ -6,6 +6,7 @@ import { createBionicHeap, registerBionicHeapImports } from "../android/bionic-h
 import { initializeBionicTlsModules, registerBionicTlsImports } from "../android/bionic-tls.mjs";
 import { registerBionicPthreadImports } from "../android/bionic-pthread.mjs";
 import { registerBionicSystemImports } from "../android/bionic-system.mjs";
+import { registerBionicCxxAbiImports } from "../android/bionic-cxx-abi.mjs";
 import { createBionicFileSystem, registerBionicFileImports } from "../android/bionic-files.mjs";
 import { createOpfsFileStore } from "../android/opfs-storage.mjs";
 import { registerBionicJniRuntime } from "../android/bionic-jni.mjs";
@@ -143,6 +144,7 @@ export async function createPackagedGuestRuntime({
   const bionicHeapImports = registerBionicHeapImports(runtime, bionicHeap, importStubs);
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
   const bionicPthreadImports = registerBionicPthreadImports(runtime, importStubs);
+  const bionicCxxAbiImports = registerBionicCxxAbiImports(runtime, importStubs);
   const configuredApiLevel = androidApiLevel ?? runtimeManifest.androidApiLevel ?? 35;
   const bionicSystemImports = registerBionicSystemImports(runtime, importStubs, {
     apiLevel: configuredApiLevel,
@@ -330,6 +332,7 @@ export async function createPackagedGuestRuntime({
     bionicHeap,
     bionicHeapImports,
     bionicPthreadImports,
+    bionicCxxAbiImports,
     bionicSystemImports,
     bionicFileSystem,
     bionicFileImports,
