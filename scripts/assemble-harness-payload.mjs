@@ -213,6 +213,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     [new URL("../src/runtime/wasm-function-dispatcher.mjs", import.meta.url), path.join(runtimeDirectory, "wasm-function-dispatcher.mjs")],
     [new URL("../src/runtime/guest-memory.mjs", import.meta.url), path.join(runtimeDirectory, "guest-memory.mjs")],
     [new URL("../src/runtime/guest-execution-runtime.mjs", import.meta.url), path.join(runtimeDirectory, "guest-execution-runtime.mjs")],
+    [new URL("../src/runtime/package-runtime.mjs", import.meta.url), path.join(runtimeDirectory, "package-runtime.mjs")],
     [new URL("../src/elf/reader.mjs", import.meta.url), path.join(elfDirectory, "reader.mjs")],
     [new URL("../src/elf/constants.mjs", import.meta.url), path.join(elfDirectory, "constants.mjs")],
     [new URL("../src/elf/dynamic-linker.mjs", import.meta.url), path.join(elfDirectory, "dynamic-linker.mjs")],
@@ -232,6 +233,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     format: "eaglerrock-runtime-inputs-v1",
     dispatcherModule: "runtime/wasm-function-dispatcher.mjs",
     executionRuntimeModule: "runtime/guest-execution-runtime.mjs",
+    packageRuntimeModule: "runtime/package-runtime.mjs",
     guestMemoryModule: "runtime/guest-memory.mjs",
     elfReaderModule: "elf/reader.mjs",
     elfDynamicLinkerModule: "elf/dynamic-linker.mjs",
@@ -260,7 +262,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     wasmBatches: dispatch.moduleCount,
     relocatedLibraries: copiedLibraries,
     blockers: [
-      "The guest execution runtime foundation exists, but the browser launcher does not yet instantiate it, load the ELF library set, or supply a process/thread startup context.",
+      "The PAK-to-runtime loader now creates shared memory, maps the relocated ELF set, and wires the guest dispatcher, but the browser launcher does not yet invoke this loader or provide a complete process/thread startup context.",
       "The ELF loader requires the complete DT_NEEDED closure; Android system-library providers, Bionic imports, full TLS setup, and unsupported relocation families remain incomplete.",
       "Guest constructors can now be driven through the dispatcher API, but the real APK constructor chain has not yet been exercised; unsupported imports or guest instructions will still stop startup.",
       "Android/JNI, graphics, audio, input, storage, and Bedrock startup adapters are not yet complete."
