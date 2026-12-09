@@ -123,7 +123,7 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   assert.equal((await loaded.runtime.invokeGuest(0x7000003014n, { args: [mutexAddress] })).x0, 16n);
   assert.equal((await loaded.runtime.invokeGuest(0x7000003018n, { args: [mutexAddress] })).x0, 0n);
   const fileMemoryAddress = tlsIndexAddress + 32n;
-  loaded.guestMemory.mapRegion({ guestAddress: fileMemoryAddress, size: 256, permissions: "rw", name: "file-io-test" });
+  loaded.guestMemory.mapRegion({ guestAddress: fileMemoryAddress, size: 512, permissions: "rw", name: "file-io-test" });
   loaded.guestMemory.writeGuest(fileMemoryAddress, new TextEncoder().encode("java/lang/String\0"));
   const findClassAddress = new DataView(loaded.guestMemory.readGuest(jniTablePointer + 6n * 8n, 8).buffer).getBigUint64(0, true);
   const stringClass = await loaded.runtime.invokeGuest(findClassAddress, { args: [loaded.jniRuntime.jniEnvPointer, fileMemoryAddress] });
