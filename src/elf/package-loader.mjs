@@ -10,11 +10,7 @@ function packagePath(value) {
   return value;
 }
 
-/**
- * Resolve the ELF files listed by the generated runtime manifest from the
- * already-verified package reader, then hand the complete byte set to loader.
- * readFile(path) must return the verified package entry as a Uint8Array.
- */
+/** Resolve verified package entries and load the complete pre-relocated ELF set. */
 export async function loadPackagedElfLibrarySet({
   memory,
   runtimeManifest,
@@ -29,13 +25,10 @@ export async function loadPackagedElfLibrarySet({
   if (typeof runtimeManifest.root !== "string" || !runtimeManifest.root) {
     throw new TypeError("Runtime manifest has no root APK library path");
   }
-
   const unresolvedImports = runtimeManifest.unresolvedImports ?? [];
   if (!Array.isArray(unresolvedImports)) throw new TypeError("Runtime manifest unresolvedImports must be an array");
   if (unresolvedImports.length > 0) {
-    throw new ElfFormatError("Cannot load APK package with unresolved native imports", {
-      count: unresolvedImports.length
-    });
+    throw new ElfFormatError("Cannot load APK package with unresolved native imports", { count: unresolvedImports.length });
   }
   const externalDependencies = runtimeManifest.externalDependencies ?? [];
   if (!Array.isArray(externalDependencies)) throw new TypeError("Runtime manifest externalDependencies must be an array");
@@ -44,32 +37,31 @@ export async function loadPackagedElfLibrarySet({
 
   const seenPaths = new Set();
   const inputs = await Promise.all(runtimeManifest.libraries.map(async library => {
-    const path = packagePath(library?.packagedPath);
-    if (seenPaths.has(path)) throw new ElfFormatError("Runtime manifest repeats packaged ELF path: " + path);
-    seenPaths.add(path);
+    const file = packagePath(library?.packagedPath);
+    if (seenPaths.has(file)) throw new ElfFormatError("Runtime manifest repeats packaged ELF path: " + file);
+    seenPaths.add(file);
     if (typeof library.linkerName !== "string" || !library.linkerName) {
-      throw new TypeError("Runtime manifest library has no linkerName: " + path);
+      throw new TypeError("Runtime manifest library has no linkerName: " + file);
     }
     if (!Number.isSafeInteger(library.relocationsApplied) || library.relocationsApplied < 0) {
-      throw new TypeError("Runtime manifest library has invalid relocation status: " + path);
+      throw new TypeError("Runtime manifest library has invalid relocation status: " + file);
     }
     let loadBias;
     try { loadBias = BigInt(library.loadBias); }
-    catch { throw new TypeError("Runtime manifest library has invalid loadBias: " + path); }
-    const bytes = await readFile(path);
+    catch { throw new TypeError("Runtime manifest library has invalid loadBias: " + file); }
+    const bytes = await readFile(file);
     if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
-      throw new TypeError("Package reader did not return non-empty ELF bytes for " + path);
+      throw new TypeError("Package reader did not return non-empty ELF bytes for " + file);
     }
     return { name: library.linkerName, bytes, loadBias, apkEntry: library.apkEntry, relocationsApplied: library.relocationsApplied };
   }));
 
   const root = inputs.find(library => library.apkEntry === runtimeManifest.root);
-  if (!root) {
-    throw new ElfFormatError("Runtime manifest root is not present in its packaged library list", {
-      root: runtimeManifest.root
-    });
-  }
-  return loadElfLibrarySet({
+  if (!root) throw new ElfFormatError("Runtime manifest root is not present in its packaged library list", {
+    root: runtimeManifest.root
+  });
+
+  const loaded = loadElfLibrarySet({
     memory,
     libraries: inputs.map(({ name, bytes, loadBias, relocationsApplied }) => ({ name, bytes, loadBias, relocationsApplied })),
     rootName: root.name,
