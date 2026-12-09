@@ -328,6 +328,9 @@ export async function createPackagedGuestRuntime({
     eglImports: eglRegistration,
     androidGlesRuntime,
     glesImports,
+    androidInputRuntime,
+    inputImports,
+    inputBinding,
     get androidGameActivityRuntime() { return androidGameActivityRuntime; },
     get gameActivityBootstrapAvailable() {
       return jniOnLoadState === "complete" && findGameActivityInitializer() !== null;
