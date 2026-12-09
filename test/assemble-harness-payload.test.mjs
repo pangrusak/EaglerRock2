@@ -97,9 +97,18 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-system.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-files.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "opfs-storage.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "bionic-jni.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "bionic-jni-shared-state.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "bionic-jni-monitors.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "android-java-framework.mjs")));
     assert.equal(runtime.bionicSystemModule, "android/bionic-system.mjs");
     assert.equal(runtime.bionicFileModule, "android/bionic-files.mjs");
     assert.equal(runtime.opfsStorageModule, "android/opfs-storage.mjs");
+    assert.equal(runtime.bionicJniModule, "android/bionic-jni.mjs");
+    assert.equal(runtime.bionicJniSharedStateModule, "android/bionic-jni-shared-state.mjs");
+    assert.equal(runtime.bionicJniMonitorsModule, "android/bionic-jni-monitors.mjs");
+    assert.equal(runtime.androidJavaFrameworkModule, "android/android-java-framework.mjs");
+    assert.equal(runtime.androidApiLevel, 35);
     assert.equal(runtime.bionicPthreadModule, "android/bionic-pthread.mjs");
     assert.equal(runtime.bionicHeapModule, "android/bionic-heap.mjs");
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-tls.mjs")));
