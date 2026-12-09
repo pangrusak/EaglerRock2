@@ -281,6 +281,21 @@ export async function createPackagedGuestRuntime({
       internalDataPath: jniHost.androidAppPaths.internalDataPath,
       externalDataPath: jniHost.androidAppPaths.externalDataPath,
       obbPath: jniHost.androidAppPaths.obbPath,
+      configurationValues: {
+        densityDpi: 160,
+        fontScale: 1,
+        orientation: nativeWindowRuntime.width >= nativeWindowRuntime.height ? 2 : 1,
+        screenWidthDp: nativeWindowRuntime.width,
+        screenHeightDp: nativeWindowRuntime.height,
+        smallestScreenWidthDp: Math.min(nativeWindowRuntime.width, nativeWindowRuntime.height),
+        keyboard: 1,
+        keyboardHidden: 2,
+        hardKeyboardHidden: 2,
+        navigation: 1,
+        navigationHidden: 2,
+        touchscreen: 3,
+        uiMode: 1
+      },
       maxDispatches: maxGuestDispatches
     });
     return androidGameActivityRuntime;
