@@ -24,8 +24,7 @@ test("service worker caches and serves EaglerRock PAK byte ranges", () => {
   assert.match(worker, /key === "cronus-package"/);
 });
 
-test("offline shell integrity metadata exactly matches the launcher bytes", () => {
-  assert.equal(Number(worker.match(/const INDEX_BYTES = (\d+);/)[1]), Buffer.byteLength(html));
+test("offline shell SHA-256 exactly matches the launcher bytes", () => {
   assert.equal(worker.match(/const INDEX_SHA256 = "([a-f0-9]+)";/)[1],
     createHash("sha256").update(html).digest("hex"));
   assert.match(worker, /path: "\.\/package-module-loader\.js"/);
