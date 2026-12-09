@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createGuestExecutionRuntime } from "../src/runtime/guest-execution-runtime.mjs";
+import { createGuestMemoryMapper } from "../src/runtime/guest-memory.mjs";
 
 function uleb(value) {
   const out = [];
