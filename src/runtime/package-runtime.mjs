@@ -4,6 +4,7 @@ import { loadPackagedElfLibrarySet } from "../elf/package-loader.mjs";
 import { registerBionicMemoryImports } from "../android/bionic-memory.mjs";
 import { createBionicHeap, registerBionicHeapImports } from "../android/bionic-heap.mjs";
 import { initializeBionicTlsModules, registerBionicTlsImports } from "../android/bionic-tls.mjs";
+import { registerBionicPthreadImports } from "../android/bionic-pthread.mjs";
 
 function parseJsonBytes(bytes, label) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
@@ -119,12 +120,14 @@ export async function createPackagedGuestRuntime({
   const bionicHeap = createBionicHeap(guestMemory, heapOptions);
   const bionicHeapImports = registerBionicHeapImports(runtime, bionicHeap, importStubs);
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
+  const bionicPthreadImports = registerBionicPthreadImports(runtime, importStubs);
 
   return Object.freeze({
     runtime,
     bionicMemoryImports,
     bionicHeap,
     bionicHeapImports,
+    bionicPthreadImports,
     bionicTlsImports,
     tls,
     guestMemory,
