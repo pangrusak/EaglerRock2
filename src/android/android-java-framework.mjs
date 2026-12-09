@@ -370,38 +370,39 @@ export function registerAndroidJavaFramework(host, {
     const path = filePath(receiver) ?? "";
     return host.jniRuntime.createJavaString(path.split("/").filter(Boolean).at(-1) ?? "");
   }, false);
-  const fileStat = receiver => {
+  const fileStat = async (receiver, options = {}) => {
     const path = filePath(receiver);
-    return path == null ? null : filesystem?.stat?.(path) ?? null;
+    return path == null ? null : filesystem?.stat ? await filesystem.stat(path, options) : null;
   };
-  const fileExists = receiver => filePath(receiver) != null
-    && (filesystem ? fileStat(receiver) != null : fileKinds.get(BigInt(receiver)) === "directory");
-  register(host, file, "exists", "()Z", ({ receiver }) => fileExists(receiver), false);
-  register(host, file, "isDirectory", "()Z", ({ receiver }) => {
-    const stat = fileStat(receiver);
+  const fileExists = async receiver => filePath(receiver) != null
+    && (filesystem ? await fileStat(receiver) != null
+      : fileKinds.has(BigInt(receiver)));
+  register(host, file, "exists", "()Z", async ({ receiver }) => fileExists(receiver), false);
+  register(host, file, "isDirectory", "()Z", async ({ receiver }) => {
+    const stat = await fileStat(receiver);
     return filesystem ? stat?.kind === "directory"
       : fileKinds.get(BigInt(receiver)) === "directory";
   }, false);
-  register(host, file, "isFile", "()Z", ({ receiver }) => {
-    const stat = fileStat(receiver);
+  register(host, file, "isFile", "()Z", async ({ receiver }) => {
+    const stat = await fileStat(receiver);
     return filesystem ? stat?.kind === "file"
       : fileKinds.get(BigInt(receiver)) === "file";
   }, false);
-  register(host, file, "canRead", "()Z", ({ receiver }) => fileExists(receiver), false);
-  register(host, file, "canWrite", "()Z", ({ receiver }) =>
-    filesystem != null && fileStat(receiver)?.writable === true, false);
+  register(host, file, "canRead", "()Z", async ({ receiver }) => fileExists(receiver), false);
+  register(host, file, "canWrite", "()Z", async ({ receiver }) =>
+    filesystem != null && (await fileStat(receiver))?.writable === true, false);
   register(host, file, "isAbsolute", "()Z", ({ receiver }) =>
     (filePath(receiver) ?? "").startsWith("/"), false);
-  register(host, file, "lastModified", "()J", ({ receiver }) =>
-    BigInt(Math.max(0, Math.trunc(fileStat(receiver)?.modifiedAt ?? 0))), false);
-  register(host, file, "length", "()J", ({ receiver }) =>
-    BigInt(fileStat(receiver)?.size ?? 0), false);
+  register(host, file, "lastModified", "()J", async ({ receiver }) =>
+    BigInt(Math.max(0, Math.trunc((await fileStat(receiver))?.modifiedAt ?? 0))), false);
+  register(host, file, "length", "()J", async ({ receiver }) =>
+    BigInt((await fileStat(receiver, { includeSize: true }))?.size ?? 0), false);
   register(host, file, "createNewFile", "()Z", async ({ receiver }) => {
     const path = filePath(receiver);
     if (!path || !filesystem) return false;
     try {
       if (typeof filesystem.createFile === "function") return await filesystem.createFile(path);
-      if (filesystem.stat?.(path)) return false;
+      if (await filesystem.stat?.(path)) return false;
       await filesystem.writeFile(path, new Uint8Array());
       return true;
     } catch { return false; }
@@ -432,7 +433,7 @@ export function registerAndroidJavaFramework(host, {
     try {
       await filesystem.rename(source, destination);
       fileKinds.delete(BigInt(receiver));
-      const stat = filesystem.stat?.(destination);
+      const stat = await filesystem.stat?.(destination);
       if (stat) fileKinds.set(BigInt(args[0]), stat.kind);
       return true;
     } catch { return false; }
