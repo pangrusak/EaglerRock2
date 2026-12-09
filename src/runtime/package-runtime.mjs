@@ -2,6 +2,7 @@ import { createGuestMemoryMapper } from "./guest-memory.mjs";
 import { createGuestExecutionRuntime } from "./guest-execution-runtime.mjs";
 import { loadPackagedElfLibrarySet } from "../elf/package-loader.mjs";
 import { registerBionicMemoryImports } from "../android/bionic-memory.mjs";
+import { createBionicHeap, registerBionicHeapImports } from "../android/bionic-heap.mjs";
 import { initializeBionicTlsModules, registerBionicTlsImports } from "../android/bionic-tls.mjs";
 
 function parseJsonBytes(bytes, label) {
@@ -114,11 +115,15 @@ export async function createPackagedGuestRuntime({
     getTpidrEl0: guestMemory.getTpidrEl0
   };
   const bionicTlsImports = registerBionicTlsImports(tlsImportHost, importStubs, tls.modules);
+  const bionicHeap = createBionicHeap(guestMemory);
+  const bionicHeapImports = registerBionicHeapImports(runtime, bionicHeap, importStubs);
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
 
   return Object.freeze({
     runtime,
     bionicMemoryImports,
+    bionicHeap,
+    bionicHeapImports,
     bionicTlsImports,
     tls,
     guestMemory,
@@ -127,6 +132,6 @@ export async function createPackagedGuestRuntime({
     dispatchManifest,
     initialize: () => runtime.initialize(),
     finalize: () => runtime.finalize(),
-    close: () => runtime.close()
+    close: () => { bionicHeap.close(); return runtime.close(); }
   });
 }
