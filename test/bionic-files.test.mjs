@@ -54,3 +54,15 @@ test("returns ENOENT for missing files and persists dirty files through the stor
   await fs.close(fd);
   assert.deepEqual([...stored.get("/save.dat")],[1,2,3]);
 });
+
+test("AT_FDCWD operations honor the virtual cwd and reject unsupported directory descriptors",async()=>{
+  const fs=createBionicFileSystem({readPackageFile:async()=>null});
+  await fs.mkdir("/data");
+  assert.equal(fs.chdir("/data"),0);
+  const fd=await fs.openAt(-100,"save.dat",64|2);
+  assert.equal(fd,3);
+  await fs.close(fd);
+  await fs.mkdirAt(-100,"nested");
+  await assert.rejects(fs.openAt(3,"bad",64|2),error=>error.errno===20);
+  await assert.rejects(fs.mkdirAt(3,"bad"),error=>error.errno===20);
+});
