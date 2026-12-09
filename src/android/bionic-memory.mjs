@@ -1,0 +1,302 @@
+const MAX_MEMORY_OPERATION = 64 * 1024 * 1024;
+const MAX_C_STRING = 16 * 1024 * 1024;
+
+function lengthArgument(value, label = "length", limit = MAX_MEMORY_OPERATION) {
+  let unsigned;
+  try { unsigned = BigInt.asUintN(64, BigInt(value)); }
+  catch { throw new TypeError(label + " must be an integer"); }
+  if (unsigned > BigInt(limit)) throw new RangeError(label + " exceeds the Bionic memory-operation limit");
+  return Number(unsigned);
+}
+
+function returnValue(guest, value) {
+  guest.setX(0, BigInt.asUintN(64, BigInt(value)));
+}
+
+function byteArgument(value) {
+  return Number(BigInt.asUintN(8, BigInt(value)));
+}
+
+function readCString(guest, address, limit = MAX_C_STRING) {
+  const start = BigInt(address);
+  const bytes = [];
+  for (let index = 0; index < limit; index++) {
+    const byte = guest.readGuest(start + BigInt(index), 1)[0];
+    if (byte === 0) return { bytes: Uint8Array.from(bytes), terminated: true };
+    bytes.push(byte);
+  }
+  return { bytes: Uint8Array.from(bytes), terminated: false };
+}
+
+function writeBytes(guest, address, bytes) {
+  if (bytes.byteLength > 0) guest.writeGuest(address, bytes);
+}
+
+function compareBytes(left, right, limit = Math.max(left.length, right.length)) {
+  for (let index = 0; index < limit; index++) {
+    const a = index < left.length ? left[index] : 0;
+    const b = index < right.length ? right[index] : 0;
+    if (a !== b) return a < b ? -1 : 1;
+    if (a === 0) return 0;
+  }
+  return 0;
+}
+
+function findBytes(haystack, needle) {
+  if (needle.length === 0) return 0;
+  outer: for (let index = 0; index <= haystack.length - needle.length; index++) {
+    for (let offset = 0; offset < needle.length; offset++) {
+      if (haystack[index + offset] !== needle[offset]) continue outer;
+    }
+    return index;
+  }
+  return -1;
+}
+
+/** Register bounded Bionic libc memory/string imports at linker-assigned stub PCs. */
+export function registerBionicMemoryImports(runtime, importStubs) {
+  if (runtime == null || typeof runtime.registerImport !== "function") {
+    throw new TypeError("A guest execution runtime with registerImport() is required");
+  }
+  if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
+
+  const handlers = {
+    memcpy(guest) {
+      const dst = guest.getX(0), src = guest.getX(1), length = lengthArgument(guest.getX(2));
+      if (length) writeBytes(guest, dst, guest.readGuest(src, length));
+      returnValue(guest, dst);
+    },
+    memmove(guest) {
+      const dst = guest.getX(0), src = guest.getX(1), length = lengthArgument(guest.getX(2));
+      if (length) writeBytes(guest, dst, guest.readGuest(src, length));
+      returnValue(guest, dst);
+    },
+    memset(guest) {
+      const dst = guest.getX(0), value = byteArgument(guest.getX(1));
+      const length = lengthArgument(guest.getX(2));
+      if (length) writeBytes(guest, dst, new Uint8Array(length).fill(value));
+      returnValue(guest, dst);
+    },
+    bzero(guest) {
+      const dst = guest.getX(0), length = lengthArgument(guest.getX(1));
+      if (length) writeBytes(guest, dst, new Uint8Array(length));
+      returnValue(guest, 0n);
+    },
+    memcmp(guest) {
+      const length = lengthArgument(guest.getX(2));
+      if (!length) returnValue(guest, 0n);
+      returnValue(guest, compareBytes(guest.readGuest(guest.getX(0), length), guest.readGuest(guest.getX(1), length)));
+    },
+    memchr(guest) {
+      const address = guest.getX(0), value = byteArgument(guest.getX(1));
+      const length = lengthArgument(guest.getX(2));
+      const bytes = length ? guest.readGuest(address, length) : new Uint8Array();
+      const index = bytes.indexOf(value);
+      returnValue(guest, index < 0 ? 0n : BigInt(address) + BigInt(index));
+    },
+    memrchr(guest) {
+      const address = guest.getX(0), value = byteArgument(guest.getX(1));
+      const length = lengthArgument(guest.getX(2));
+      const bytes = length ? guest.readGuest(address, length) : new Uint8Array();
+      const index = bytes.lastIndexOf(value);
+      returnValue(guest, index < 0 ? 0n : BigInt(address) + BigInt(index));
+    },
+    memmem(guest) {
+      const hayAddress = guest.getX(0), hayLength = lengthArgument(guest.getX(1));
+      const needleAddress = guest.getX(2), needleLength = lengthArgument(guest.getX(3));
+      const haystack = hayLength ? guest.readGuest(hayAddress, hayLength) : new Uint8Array();
+      const needle = needleLength ? guest.readGuest(needleAddress, needleLength) : new Uint8Array();
+      const index = findBytes(haystack, needle);
+      returnValue(guest, index < 0 ? 0n : BigInt(hayAddress) + BigInt(index));
+    },
+    strlen(guest) {
+      const result = readCString(guest, guest.getX(0));
+      if (!result.terminated) throw new RangeError("strlen exceeded the bounded C-string scan limit");
+      returnValue(guest, result.bytes.length);
+    },
+    strnlen(guest) {
+      const maximum = lengthArgument(guest.getX(1), "strnlen maximum", MAX_C_STRING);
+      if (!maximum) returnValue(guest, 0n);
+      const result = readCString(guest, guest.getX(0), maximum);
+      returnValue(guest, result.bytes.length);
+    },
+    strcmp(guest) {
+      const left = readCString(guest, guest.getX(0));
+      const right = readCString(guest, guest.getX(1));
+      if (!left.terminated || !right.terminated) throw new RangeError("strcmp exceeded the bounded C-string scan limit");
+      returnValue(guest, compareBytes(left.bytes, right.bytes));
+    },
+    strncmp(guest) {
+      const maximum = lengthArgument(guest.getX(2), "strncmp maximum", MAX_C_STRING);
+      if (!maximum) returnValue(guest, 0n);
+      const left = readCString(guest, guest.getX(0), maximum);
+      const right = readCString(guest, guest.getX(1), maximum);
+      returnValue(guest, compareBytes(left.bytes, right.bytes, maximum));
+    },
+    strcpy(guest) {
+      const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
+      if (!src.terminated) throw new RangeError("strcpy source exceeded the bounded C-string scan limit");
+      const output = new Uint8Array(src.bytes.length + 1);
+      output.set(src.bytes);
+      writeBytes(guest, dst, output);
+      returnValue(guest, dst);
+    },
+    strncpy(guest) {
+      const dst = guest.getX(0), srcAddress = guest.getX(1);
+      const length = lengthArgument(guest.getX(2), "strncpy length");
+      const src = length ? readCString(guest, srcAddress, length) : { bytes: new Uint8Array(), terminated: true };
+      const output = new Uint8Array(length);
+      output.set(src.bytes.subarray(0, length));
+      writeBytes(guest, dst, output);
+      returnValue(guest, dst);
+    },
+    strcat(guest) {
+      const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
+      const current = readCString(guest, dst);
+      if (!src.terminated || !current.terminated) throw new RangeError("strcat exceeded the bounded C-string scan limit");
+      const output = new Uint8Array(current.bytes.length + src.bytes.length + 1);
+      output.set(current.bytes);
+      output.set(src.bytes, current.bytes.length);
+      writeBytes(guest, dst, output);
+      returnValue(guest, dst);
+    },
+    strncat(guest) {
+      const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
+      const maximum = lengthArgument(guest.getX(2), "strncat maximum");
+      const current = readCString(guest, dst);
+      if (!src.terminated || !current.terminated) throw new RangeError("strncat exceeded the bounded C-string scan limit");
+      const append = src.bytes.subarray(0, maximum);
+      const output = new Uint8Array(current.bytes.length + append.length + 1);
+      output.set(current.bytes);
+      output.set(append, current.bytes.length);
+      writeBytes(guest, dst, output);
+      returnValue(guest, dst);
+    },
+    strchr(guest) {
+      const address = guest.getX(0), value = byteArgument(guest.getX(1));
+      const result = readCString(guest, address);
+      if (!result.terminated) throw new RangeError("strchr exceeded the bounded C-string scan limit");
+      const bytes = new Uint8Array(result.bytes.length + 1);
+      bytes.set(result.bytes);
+      const index = bytes.indexOf(value);
+      returnValue(guest, index < 0 ? 0n : BigInt(address) + BigInt(index));
+    },
+    strrchr(guest) {
+      const address = guest.getX(0), value = byteArgument(guest.getX(1));
+      const result = readCString(guest, address);
+      if (!result.terminated) throw new RangeError("strrchr exceeded the bounded C-string scan limit");
+      const bytes = new Uint8Array(result.bytes.length + 1);
+      bytes.set(result.bytes);
+      const index = bytes.lastIndexOf(value);
+      returnValue(guest, index < 0 ? 0n : BigInt(address) + BigInt(index));
+    },
+    strstr(guest) {
+      const hayAddress = guest.getX(0);
+      const hay = readCString(guest, hayAddress);
+      const needle = readCString(guest, guest.getX(1));
+      if (!hay.terminated || !needle.terminated) throw new RangeError("strstr exceeded the bounded C-string scan limit");
+      const index = findBytes(hay.bytes, needle.bytes);
+      returnValue(guest, index < 0 ? 0n : BigInt(hayAddress) + BigInt(index));
+    },
+    stpcpy(guest) {
+      const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
+      if (!src.terminated) throw new RangeError("stpcpy source exceeded the bounded C-string scan limit");
+      const output = new Uint8Array(src.bytes.length + 1);
+      output.set(src.bytes);
+      writeBytes(guest, dst, output);
+      returnValue(guest, BigInt(dst) + BigInt(src.bytes.length));
+    },
+    strlcpy(guest) {
+      const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
+      if (!src.terminated) throw new RangeError("strlcpy source exceeded the bounded C-string scan limit");
+      const size = lengthArgument(guest.getX(2), "strlcpy size");
+      if (size) {
+        const copied = src.bytes.subarray(0, size - 1);
+        const output = new Uint8Array(copied.length + 1);
+        output.set(copied);
+        writeBytes(guest, dst, output);
+      }
+      returnValue(guest, src.bytes.length);
+    },
+    strlcat(guest) {
+      const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
+      const size = lengthArgument(guest.getX(2), "strlcat size");
+      if (!src.terminated) throw new RangeError("strlcat source exceeded the bounded C-string scan limit");
+      const current = size ? readCString(guest, dst, size) : { bytes: new Uint8Array(), terminated: false };
+      if (current.bytes.length < size) {
+        const available = size - current.bytes.length - 1;
+        const append = src.bytes.subarray(0, Math.max(0, available));
+        const output = new Uint8Array(current.bytes.length + append.length + 1);
+        output.set(current.bytes);
+        output.set(append, current.bytes.length);
+        writeBytes(guest, dst, output);
+        returnValue(guest, current.bytes.length + src.bytes.length);
+      } else {
+        returnValue(guest, size + src.bytes.length);
+      }
+    },
+    __memcpy_chk(guest) {
+      const length = lengthArgument(guest.getX(2));
+      const destinationSize = lengthArgument(guest.getX(3), "memcpy destination size");
+      if (length > destinationSize) throw new RangeError("__memcpy_chk destination overflow");
+      handlers.memcpy(guest);
+    },
+    __memmove_chk(guest) {
+      const length = lengthArgument(guest.getX(2));
+      const destinationSize = lengthArgument(guest.getX(3), "memmove destination size");
+      if (length > destinationSize) throw new RangeError("__memmove_chk destination overflow");
+      handlers.memmove(guest);
+    },
+    __memset_chk(guest) {
+      const length = lengthArgument(guest.getX(2));
+      const destinationSize = lengthArgument(guest.getX(3), "memset destination size");
+      if (length > destinationSize) throw new RangeError("__memset_chk destination overflow");
+      handlers.memset(guest);
+    },
+    __strcpy_chk(guest) {
+      const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
+      const destinationSize = lengthArgument(guest.getX(2), "strcpy destination size");
+      if (!src.terminated || src.bytes.length + 1 > destinationSize) throw new RangeError("__strcpy_chk destination overflow");
+      const output = new Uint8Array(src.bytes.length + 1);
+      output.set(src.bytes);
+      writeBytes(guest, dst, output);
+      returnValue(guest, dst);
+    },
+    __strncpy_chk(guest) {
+      const length = lengthArgument(guest.getX(2), "strncpy length");
+      const destinationSize = lengthArgument(guest.getX(3), "strncpy destination size");
+      if (length > destinationSize) throw new RangeError("__strncpy_chk destination overflow");
+      handlers.strncpy(guest);
+    },
+    __strlen_chk(guest) {
+      const result = readCString(guest, guest.getX(0));
+      const objectSize = lengthArgument(guest.getX(1), "strlen object size");
+      if (!result.terminated || result.bytes.length >= objectSize) throw new RangeError("__strlen_chk object-size overflow");
+      returnValue(guest, result.bytes.length);
+    }
+  };
+
+  const registered = [];
+  const unhandled = [];
+  const seen = new Set();
+  for (const stub of importStubs) {
+    if (!stub || typeof stub.name !== "string" || stub.address === undefined) {
+      throw new TypeError("Malformed Bionic import stub");
+    }
+    const address = BigInt(stub.address);
+    const key = address.toString(16) + ":" + stub.name;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const handler = handlers[stub.name];
+    if (!handler) {
+      unhandled.push({ name: stub.name, address: "0x" + address.toString(16) });
+      continue;
+    }
+    runtime.registerImport(address, handler, stub.name);
+    registered.push({ name: stub.name, address: "0x" + address.toString(16) });
+  }
+  return Object.freeze({
+    registered: Object.freeze(registered),
+    unhandled: Object.freeze(unhandled)
+  });
+}
