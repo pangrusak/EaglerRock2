@@ -147,6 +147,10 @@ export function registerAndroidJavaFramework(host, {
     applicationInfoHandle = BigInt(object);
     return applicationInfoHandle;
   };
+  const javaArgumentString = value => {
+    const resolved = host.jniRuntime.getJavaString?.(value);
+    return typeof resolved === "string" ? resolved : String(value ?? "");
+  };
   const packageManager = () => {
     if (packageManagerHandle === 0n) {
       packageManagerHandle = BigInt(host.jniRuntime.createJavaObject("android/content/pm/PackageManager"));
@@ -290,7 +294,7 @@ export function registerAndroidJavaFramework(host, {
     register(host, context, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;",
       () => applicationInfo(), false);
     register(host, context, "checkSelfPermission", "(Ljava/lang/String;)I",
-      ({ args }) => String(args[0]) === "android.permission.INTERNET" ? 0 : -1, false);
+      ({ args }) => javaArgumentString(args[0]) === "android.permission.INTERNET" ? 0 : -1, false);
     register(host, context, "checkPermission", "(Ljava/lang/String;II)I",
       ({ args }) => String(args[0]) === "android.permission.INTERNET" ? 0 : -1, false);
     register(host, context, "getApplicationContext", "()Landroid/content/Context;",
@@ -324,14 +328,14 @@ export function registerAndroidJavaFramework(host, {
   };
   const packageManagerClass = "android/content/pm/PackageManager";
   register(host, packageManagerClass, "getApplicationInfo", "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;",
-    ({ args }) => String(args[0]) === packageName ? applicationInfo() : 0n, false);
+    ({ args }) => javaArgumentString(args[0]) === packageName ? applicationInfo() : 0n, false);
   register(host, packageManagerClass, "getPackageInfo", "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
-    ({ args }) => String(args[0]) === packageName ? packageInfo() : 0n, false);
+    ({ args }) => javaArgumentString(args[0]) === packageName ? packageInfo() : 0n, false);
   register(host, packageManagerClass, "getApplicationLabel", "(Landroid/content/pm/ApplicationInfo;)Ljava/lang/CharSequence;",
     () => host.jniRuntime.createJavaString(packageName), false);
   register(host, packageManagerClass, "hasSystemFeature", "(Ljava/lang/String;)Z", () => false, false);
   register(host, packageManagerClass, "checkPermission", "(Ljava/lang/String;Ljava/lang/String;)I",
-    ({ args }) => String(args[0]) === "android.permission.INTERNET" && String(args[1]) === packageName ? 0 : -1, false);
+    ({ args }) => javaArgumentString(args[0]) === "android.permission.INTERNET" && javaArgumentString(args[1]) === packageName ? 0 : -1, false);
 
   const environment = "android/os/Environment";
   seedStringField(environment, "MEDIA_UNKNOWN", "unknown");
