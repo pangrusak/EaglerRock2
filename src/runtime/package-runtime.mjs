@@ -392,7 +392,11 @@ export async function createPackagedGuestRuntime({
     runtimeManifest,
     dispatchManifest,
     initialize: () => runtime.initialize(),
-    finalize: () => runtime.finalize(),
+    finalize: async () => {
+      const result = await runtime.finalize();
+      await bionicCxxAbiImports.finalizeAll((address, args) => runtime.invokeGuest(address, { args }));
+      return result;
+    },
     close: () => { gameActivityLifecycleBinding?.dispose(); inputBinding?.dispose(); androidInputRuntime.destroy(); bionicFileSystem.closeAll(); assetManager.closeAll(); nativeWindowRuntime?.destroy(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
   });
 }
