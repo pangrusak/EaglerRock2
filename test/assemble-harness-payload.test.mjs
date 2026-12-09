@@ -95,6 +95,7 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-heap.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-pthread.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-system.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "bionic-cxx-abi.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-files.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-assets.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "opfs-storage.mjs")));
@@ -110,6 +111,7 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-jni-monitors.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "android-java-framework.mjs")));
     assert.equal(runtime.bionicSystemModule, "android/bionic-system.mjs");
+    assert.equal(runtime.bionicCxxAbiModule, "android/bionic-cxx-abi.mjs");
     assert.equal(runtime.bionicFileModule, "android/bionic-files.mjs");
     assert.equal(runtime.bionicAssetModule, "android/bionic-assets.mjs");
     assert.equal(runtime.opfsStorageModule, "android/opfs-storage.mjs");
