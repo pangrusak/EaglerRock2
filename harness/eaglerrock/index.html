@@ -8,6 +8,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js", { 
   .then((r) => console.log(`[offline] service worker ${r.scope}`))
   .catch((e) => console.warn("[offline] service worker registration failed", e));
 </script>
+<script src="./package-module-loader.js"></script>
 <style>
 html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
 canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
@@ -1324,6 +1325,7 @@ window.cronusProgram = (async () => {
   if (!crossOriginIsolated) throw new Error("this page needs to be served with cross-origin isolation (COOP and COEP)");
   const q = new URLSearchParams(window.__EAGLER_PAGE_QUERY ?? (location.search || "?music=0&proxy=&warm=0"));
   const artifactMode = q.get("artifact") !== "0";
+  const runtimeProbe = artifactMode && q.get("runtimeProbe") === "1";
   const meta = document.getElementById("cronus-index");
   const program = artifactMode ? (q.get("program") || "eaglerrock_boot") : meta.dataset.program;
   const fetchJson = async (url, label) => {
@@ -1348,7 +1350,7 @@ window.cronusProgram = (async () => {
       throw new Error("EaglerRock package metadata is incomplete or invalid");
     }
     const url = await packageUrl(new URL(q.get("pak") || (artifactMode ? "artifacts/eaglerrock.pak" : "eaglerrock.pak"), location.href).href, layout);
-    if (artifactMode && layout.boot?.bootable === false) {
+    if (artifactMode && layout.boot?.bootable === false && !runtimeProbe) {
       say("downloaded and verified the EaglerRock package, but this build is not bootable yet");
       for (const blocker of layout.boot.blockers || []) say(`boot blocker: ${blocker}`);
       ui("stage", "EaglerRock package ready, runtime incomplete", "Package ready");
@@ -1356,7 +1358,7 @@ window.cronusProgram = (async () => {
       return;
     }
     for (const [name, [base]] of Object.entries(layout.groups)) groups[name] = [url, base];
-    if (layout.extra) {
+    if (layout.extra && !runtimeProbe) {
       const extra = new URL(q.get("extra") || (artifactMode ? "artifacts/eaglerrock-extra.pak" : "eaglerrock-extra.pak"), location.href).href;
       const mb = Math.round(layout.extra.size / 1e6);
       let extraUrl = extra;
@@ -1396,7 +1398,7 @@ window.cronusProgram = (async () => {
     }
   }
   let music = null;
-  if (q.get("music") !== "0") {
+  if (!runtimeProbe && q.get("music") !== "0") {
     const url = new URL(q.get("music") || "cronus-music.zip", location.href).href;
     ui("stage", "Finding the music and sounds", "Found the music and sounds");
     try {
@@ -1455,6 +1457,37 @@ window.cronusProgram = (async () => {
     extraUrl: extraWarm && extraWarm[0] };
   say(shared.offline ? "playing offline: no network proxy" : `network through ${base}__cronus/`);
   cronusFiles({ ...shared, table: table.buffer, decoderBytes: decoder });
+  if (runtimeProbe) {
+    try {
+      ui("stage", "Loading the packaged guest runtime", "Loaded the packaged guest runtime");
+      const readFile = async (path) => {
+        const bytes = await self.cronusRead(path);
+        if (!(bytes instanceof Uint8Array)) throw new Error("PAK entry is missing or unreadable: " + path);
+        return bytes;
+      };
+      const imported = await globalThis.EaglerRockPackageModuleLoader.loadPackageModuleGraph({
+        readFile,
+        rootPath: "runtime/package-runtime.mjs"
+      });
+      say("loaded runtime module graph: " + imported.paths.length + " modules");
+      const loaded = await imported.module.createPackagedGuestRuntime({ readFile });
+      say("mapped " + loaded.librarySet.libraries.size + " ELF libraries; registered "
+        + (loaded.bionicMemoryImports.registered.length + loaded.bionicHeapImports.registered.length
+          + loaded.bionicPthreadImports.registered.length + loaded.bionicSystemImports.registered.length
+          + loaded.bionicTlsImports.registered.length) + " host imports");
+      ui("stage", "Running ELF constructors", "ELF constructors returned");
+      await loaded.initialize();
+      say("ELF constructors completed. This probe does not start Android or launch the game.");
+      ui("stage", "Runtime probe completed", "Runtime probe completed");
+      ui("detail", "Guest ELF initialization returned. Android lifecycle, JNI, graphics, audio, input and Bedrock startup remain separate work.");
+    } catch (error) {
+      console.error("[EaglerRock runtime probe]", error);
+      say("runtime probe stopped: " + (error?.stack || String(error)));
+      ui("stage", "Runtime probe stopped at a real blocker", "Runtime probe stopped");
+      ui("detail", "The error above is the actual loader or guest-constructor failure. No successful game boot is being claimed.");
+    }
+    return;
+  }
   const blobUrl = (data, type) => URL.createObjectURL(new Blob([data], { type }));
   const workers = { ...shared, tableUrl: blobUrl(table, "application/octet-stream"), decoderUrl: blobUrl(decoder, "application/wasm") };
   const compiler = blobUrl(`${cronusHash}\n(${cronusFiles})(${JSON.stringify(workers)});\n(${cronusCompiler})();\n`,
