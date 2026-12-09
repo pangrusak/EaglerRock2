@@ -13,6 +13,7 @@ Implemented:
 - Static Bionic TLS foundation and import resolvers.
 - Lazy shared-memory WASM function dispatcher with bounded module caching, PC range lookup, and runtime ABI checks.
 - Browser guest-execution foundation with the translator's 824-byte AArch64 state block, a contiguous guest virtual-memory window, and explicit function-entry dispatch.
+- Multi-module guest call/return dispatch with a bounded dispatch budget and synchronous host-import trampolines.
 - Sequential async ELF constructor/finalizer driving through translated guest entrypoints; constructor failures stop startup and cannot be retried blindly.
 - Tested WASM function-module combiner, now used to bundle translated functions into address-dispatched shared-memory modules.
 - Deterministic ERPAK001 development package builder and browser reader.
@@ -21,7 +22,7 @@ Implemented:
 - Pinned source integration with the EaglerRock AArch64 translator.
 - APK build orchestration that translates supported functions, bundles them into 1,024-function address-dispatched WASM modules, packages the dispatcher source and runtime manifest, assembles relocated ELF images and APK assets, then writes harness-compatible PAK files.
 
-Not implemented: Android system-library/Bionic dependency providers, symbol version negotiation, full relocation coverage (including TLSDESC/IFUNC and Android packed relocations), static TLS block setup, per-segment memory protection, multi-module guest call/return dispatch and host-import trampolines, Bionic heap/pthread/JNI providers, Android APIs, graphics/audio integration, Bedrock game boot, and browser boot glue that connects the package loader, guest runtime, and platform lifecycle.
+Not implemented: Android system-library/Bionic dependency providers, symbol version negotiation, full relocation coverage (including TLSDESC/IFUNC and Android packed relocations), static TLS block setup, per-segment memory protection, asynchronous host-import continuations, Bionic heap/pthread/JNI providers, Android APIs, graphics/audio integration, Bedrock game boot, and browser boot glue that connects the package loader, guest runtime, and platform lifecycle.
 
 ## First-time setup
 
