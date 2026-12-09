@@ -1,9 +1,13 @@
 const DISPATCH_FORMAT = "eaglerrock-wasm-dispatch-v1";
+const STATE_BYTES = 824;
+const PC_OFFSET = 256;
+const CALL_STATUS_OFFSET = 280;
+const RETURN_SENTINEL = 0xfffffffffffffff0n;
 
 function parseAddress(value, label) {
   let result;
   try { result = BigInt(value); } catch { throw new TypeError("Invalid " + label + " address: " + value); }
-  if (result < 0n) throw new RangeError(label + " address must be non-negative");
+  if (result < 0n || result > 0xffffffffffffffffn) throw new RangeError(label + " address must be uint64");
   return result;
 }
 
@@ -29,11 +33,7 @@ function validateManifest(manifest) {
   });
 }
 
-/**
- * Lazy, bounded dispatcher for the address-dispatched WASM batches produced by
- * EaglerRock's APK build. The caller owns guest memory and the guest register
- * state layout; this component only selects and executes the batch for PC.
- */
+/** Lazy shared-memory module loader and AArch64 BL/BLR/RET handoff dispatcher. */
 export function createWasmFunctionDispatcher({
   memory,
   manifest,
@@ -54,7 +54,7 @@ export function createWasmFunctionDispatcher({
   let cacheHits = 0;
   let loads = 0;
 
-  const findBatch = (pc) => {
+  const findBatch = pc => {
     let low = 0, high = batches.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
@@ -65,7 +65,7 @@ export function createWasmFunctionDispatcher({
     return candidate && pc < candidate.end ? candidate : null;
   };
 
-  const getInstance = async (batch) => {
+  const getInstance = async batch => {
     if (cache.has(batch.index)) {
       const instance = cache.get(batch.index);
       cache.delete(batch.index);
@@ -91,38 +91,110 @@ export function createWasmFunctionDispatcher({
       return instance;
     })();
     inflight.set(batch.index, pending);
-    try {
-      return await pending;
-    } finally {
-      inflight.delete(batch.index);
-    }
+    try { return await pending; }
+    finally { inflight.delete(batch.index); }
   };
 
-  async function run(statePointer) {
+  async function run(statePointer, {
+    imports = new Map(),
+    createGuestContext = null,
+    maxDispatches = 1
+  } = {}) {
     if (!Number.isSafeInteger(statePointer) || statePointer < 0
-        || statePointer + 264 > memory.buffer.byteLength) {
-      throw new RangeError("Guest register-state pointer is outside shared WebAssembly memory");
+        || statePointer + STATE_BYTES > memory.buffer.byteLength) {
+      throw new RangeError("Guest register-state block is outside shared WebAssembly memory");
     }
-    const view = new DataView(memory.buffer);
-    const pc = view.getBigUint64(statePointer + 256, true);
-    const batch = findBatch(pc);
-    if (!batch) return { executed: false, pc, batch: null };
-    const instance = await getInstance(batch);
-    instance.exports.run(statePointer);
-    return {
-      executed: true,
-      pc,
-      nextPc: new DataView(memory.buffer).getBigUint64(statePointer + 256, true),
-      batch: batch.index
-    };
+    if (!(imports instanceof Map)) throw new TypeError("imports must be a Map keyed by guest address");
+    if (createGuestContext !== null && typeof createGuestContext !== "function") {
+      throw new TypeError("createGuestContext must be a function");
+    }
+    if (!Number.isSafeInteger(maxDispatches) || maxDispatches < 1 || maxDispatches > 10_000_000) {
+      throw new RangeError("maxDispatches must be an integer from 1 through 10000000");
+    }
+
+    const callStack = [];
+    let dispatches = 0;
+    let executed = false;
+    const view = () => new DataView(memory.buffer);
+    const getX = index => view().getBigUint64(statePointer + index * 8, true);
+    const setX = (index, value) => view().setBigUint64(statePointer + index * 8, BigInt.asUintN(64, BigInt(value)), true);
+    const getPc = () => view().getBigUint64(statePointer + PC_OFFSET, true);
+    const setPc = value => view().setBigUint64(statePointer + PC_OFFSET, BigInt.asUintN(64, BigInt(value)), true);
+    const setStatus = value => view().setBigUint64(statePointer + CALL_STATUS_OFFSET, BigInt(value), true);
+
+    while (dispatches < maxDispatches) {
+      const pc = getPc();
+      const batch = findBatch(pc);
+      if (!batch) {
+        const importHandler = imports.get(pc);
+        if (!importHandler) {
+          return { executed, returned: false, reason: "unmapped-pc", pc, dispatches, callDepth: callStack.length };
+        }
+        if (typeof importHandler !== "function") throw new TypeError("Import handler for 0x" + pc.toString(16) + " is not callable");
+        const returnAddress = getX(30);
+        const topLevel = callStack.length === 0;
+        const rootReturn = returnAddress === RETURN_SENTINEL || (topLevel && returnAddress === 0n);
+        if (topLevel && !rootReturn) {
+          return { executed, returned: false, reason: "import-entry", pc, dispatches, callDepth: 0 };
+        }
+        const callerLr = topLevel ? null : callStack.pop();
+        const context = createGuestContext
+          ? createGuestContext({ statePointer, callStack, pc, dispatches })
+          : Object.freeze({ memory, statePointer, getX, setX, getPc, setPc });
+        const result = importHandler(context);
+        if (result != null && typeof result.then === "function") {
+          throw new Error("Asynchronous host imports are not supported by the synchronous AArch64 call ABI");
+        }
+        executed = true;
+        dispatches++;
+        setPc(returnAddress);
+        if (topLevel) {
+          return { executed: true, returned: true, reason: "import-return", pc: returnAddress, dispatches, callDepth: 0 };
+        }
+        if (returnAddress === 0n) throw new Error("Host import has an invalid zero return address");
+        setX(30, callerLr);
+        setStatus(0);
+        continue;
+      }
+
+      const previousLr = getX(30);
+      setStatus(0);
+      const instance = await getInstance(batch);
+      instance.exports.run(statePointer);
+      executed = true;
+      dispatches++;
+      const handoff = view().getBigUint64(statePointer + CALL_STATUS_OFFSET, true);
+      const nextPc = getPc();
+
+      if (handoff === 1n) {
+        callStack.push(previousLr);
+        continue;
+      }
+      if (handoff === 2n) {
+        if (callStack.length === 0) {
+          return { executed: true, returned: true, reason: "guest-return", pc: nextPc, dispatches, callDepth: 0, batch: batch.index };
+        }
+        setX(30, callStack.pop());
+        setStatus(0);
+        continue;
+      }
+      if (handoff !== 0n) {
+        throw new Error("Translated WASM returned an unknown host handoff status: " + handoff);
+      }
+      if (nextPc === pc) {
+        return { executed: true, returned: false, reason: "stalled-pc", pc: nextPc, dispatches, callDepth: callStack.length, batch: batch.index };
+      }
+      // A normal branch or tail call can move directly into another batch.
+      // The next loop iteration resolves that PC or reports a true unmapped edge.
+    }
+
+    return { executed, returned: false, reason: "dispatch-budget", pc: getPc(), dispatches, callDepth: callStack.length };
   }
 
   return Object.freeze({
     run,
     clear() { cache.clear(); },
-    stats() {
-      return { cachedBatches: cache.size, loadingBatches: inflight.size, cacheHits, loads };
-    },
+    stats() { return { cachedBatches: cache.size, loadingBatches: inflight.size, cacheHits, loads }; },
     batchCount: batches.length
   });
 }
