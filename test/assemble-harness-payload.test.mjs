@@ -91,6 +91,8 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.ok(await readFile(path.join(payload, "code", "runtime", "wasm-function-dispatcher.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "runtime", "guest-execution-runtime.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "runtime", "package-runtime.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "bionic-memory.mjs")));
+    assert.equal(runtime.bionicMemoryModule, "android/bionic-memory.mjs");
     assert.equal(runtime.executionRuntimeModule, "runtime/guest-execution-runtime.mjs");
     assert.equal(runtime.packageRuntimeModule, "runtime/package-runtime.mjs");
     assert.ok(await readFile(path.join(payload, "code", "elf", "reader.mjs")));
