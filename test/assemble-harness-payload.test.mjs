@@ -102,6 +102,8 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.ok(await readFile(path.join(payload, "code", "android", "android-native-window.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "android-egl.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "android-gles.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "android-input.mjs")));
+    assert.ok(await readFile(path.join(payload, "code", "android", "android-input-browser.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-jni.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-jni-shared-state.mjs")));
     assert.ok(await readFile(path.join(payload, "code", "android", "bionic-jni-monitors.mjs")));
@@ -114,6 +116,8 @@ test("bundles translated functions, relocates ELF inputs, and preserves APK asse
     assert.equal(runtime.androidNativeWindowModule, "android/android-native-window.mjs");
     assert.equal(runtime.androidEglModule, "android/android-egl.mjs");
     assert.equal(runtime.androidGlesModule, "android/android-gles.mjs");
+    assert.equal(runtime.androidInputModule, "android/android-input.mjs");
+    assert.equal(runtime.androidInputBrowserModule, "android/android-input-browser.mjs");
     assert.equal(runtime.bionicJniModule, "android/bionic-jni.mjs");
     assert.equal(runtime.bionicJniSharedStateModule, "android/bionic-jni-shared-state.mjs");
     assert.equal(runtime.bionicJniMonitorsModule, "android/bionic-jni-monitors.mjs");
