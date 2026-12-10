@@ -250,12 +250,18 @@ export function createGuestExecutionRuntime({
 
   async function invokeGuest(address, {
     args = [],
-    stackPointer = null
+    stackPointer = null,
+    maxDispatches = maxGuestDispatches,
+    onDispatch = null,
+    createGuestContext: createGuestContextOverride = null
   } = {}) {
     assertOpen();
     if (invocationActive) throw new Error("Reentrant guest invocation is not supported yet");
     if (!Array.isArray(args) || args.length > 8) {
       throw new RangeError("Guest invocation accepts at most eight integer arguments (x0-x7)");
+    }
+    if (!Number.isSafeInteger(maxDispatches) || maxDispatches < 1 || maxDispatches > 10_000_000) {
+      throw new RangeError("maxDispatches override must be an integer from 1 through 10000000");
     }
     const pc = asUint64(address, "Guest entrypoint");
     const sp = stackPointer === null ? ensureStack().top : asUint64(stackPointer, "Guest stack pointer");
@@ -278,8 +284,9 @@ export function createGuestExecutionRuntime({
 
       const result = await dispatcher.run(statePointer, {
         imports,
-        createGuestContext,
-        maxDispatches: maxGuestDispatches,
+        createGuestContext: createGuestContextOverride ?? createGuestContext,
+        onDispatch,
+        maxDispatches,
         guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size)
       });
       if (!result.returned) {
@@ -360,13 +367,25 @@ export function createGuestExecutionRuntime({
     if (initialized || initializationFailed) throw new Error("Guest library initialization has already been attempted");
     if (finalized) throw new Error("Guest runtime has already been finalized");
     const tolerateErrors = options?.tolerateErrors !== false;
+    const skipInitAddresses = new Set((options?.skipInitAddresses ?? []).map(v => asUint64(v, "skipInitAddress")));
+    const maxDispatchesPerInit = options?.maxDispatchesPerInit;
     const errors = [];
     try {
       for (const library of librarySet.initializationOrder) {
         if (library.external) continue;
         const runOne = async (address, kind) => {
+          const addr = BigInt(address);
+          if (skipInitAddresses.has(addr)) {
+            const msg = "skipped by option";
+            errors.push({ library: library.name || library.path || null, kind, address: "0x" + addr.toString(16), message: msg, skipped: true });
+            if (typeof console !== "undefined" && console.warn) {
+              console.warn("[guest-init] skipped " + kind + " for " + (library.name || library.path || "library") + " @0x" + addr.toString(16));
+            }
+            return;
+          }
           try {
-            await invokeGuest(address);
+            if (maxDispatchesPerInit === undefined) await invokeGuest(address);
+            else await invokeGuest(address, { maxDispatches: maxDispatchesPerInit });
           } catch (error) {
             const msg = error?.message || String(error);
             errors.push({ library: library.name || library.path || null, kind, address: "0x" + BigInt(address).toString(16), message: msg });
@@ -447,6 +466,7 @@ export function createGuestExecutionRuntime({
     registerImport,
     registerRuntimeImport,
     registerFallbackImports,
+    registerFunctionOverride: (address, handler) => dispatcher.registerFunctionOverride(address, handler),
     initialize,
     finalize,
     readRegister,

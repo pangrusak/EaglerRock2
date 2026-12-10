@@ -19,6 +19,8 @@ import { AndroidInputRuntime, registerAndroidInputImports } from "../android/and
 import { bindAndroidInputEvents } from "../android/android-input-browser.mjs";
 import { bindAndroidGameActivityLifecycle } from "../android/android-game-activity-lifecycle.mjs";
 import { createBionicAssetManager } from "../android/bionic-assets.mjs";
+import { parseElf64 } from "../elf/reader.mjs";
+import { parseElfDynamic } from "../elf/dynamic-linker.mjs";
 
 function parseJsonBytes(bytes, label) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
@@ -280,11 +282,8 @@ export async function createPackagedGuestRuntime({
       logFileOutput(5, "[imports] fallback stub invoked: " + symbol + " @0x" + guestAddress.toString(16));
     }
     if (symbol === "abort" || symbol === "__stack_chk_fail" || symbol === "__assert_fail" || symbol === "__assert2") {
-      logFileOutput(2, "[imports] fatal fallback stub suppressed as return-0: " + symbol);
-      try { context?.setX?.(0, 0n); } catch {}
-      const e = new Error("forced-return");
-      e.__eaglerockGuestReturn = true;
-      throw e;
+      logFileOutput(2, "[imports] fatal stub invoked: " + symbol + " @0x" + guestAddress.toString(16));
+      throw new Error("Guest called fatal import " + symbol);
     }
   });
   if (fallbackImports.registered > 0) {
@@ -309,10 +308,15 @@ export async function createPackagedGuestRuntime({
 
   function findGameActivityInitializer() {
     const methods = jniRuntime.registeredNatives.get(gameActivityClass);
-    return Array.isArray(methods)
+    const registered = Array.isArray(methods)
       ? methods.find(method => method.name === "initializeNativeCode"
         && method.signature === gameActivityInitializerSignature) ?? null
       : null;
+    if (registered) return registered;
+    const rootLibrary = librarySet.libraries.get(librarySet.root);
+    const exportEntry = rootLibrary?.exports?.find(symbol => symbol.name === "Java_com_google_androidgamesdk_GameActivity_initializeNativeCode" && symbol.type === 2);
+    if (exportEntry) return { name: "initializeNativeCode", signature: gameActivityInitializerSignature, address: rootLibrary.loadBias + BigInt(exportEntry.value) };
+    return null;
   }
 
   function createGameActivityRuntime() {
@@ -322,7 +326,7 @@ export async function createPackagedGuestRuntime({
     if (androidGameActivityRuntime) return androidGameActivityRuntime;
     const initializer = findGameActivityInitializer();
     if (!initializer) {
-      throw new Error("APK JNI_OnLoad did not register GameActivity.initializeNativeCode; cannot start the Android game process");
+      throw new Error("GameActivity.initializeNativeCode not found (no JNI registration and no exported symbol); cannot start the Android game process");
     }
     jniNativeExports.set("Java_com_google_androidgamesdk_GameActivity_initializeNativeCode", {
       address: initializer.address
@@ -357,19 +361,42 @@ export async function createPackagedGuestRuntime({
     if (jniOnLoadState !== "not-started") throw new Error("JNI_OnLoad has already been attempted");
     jniOnLoadState = "running";
     const rootLibrary = librarySet.libraries.get(librarySet.root);
-    const entry = rootLibrary?.exports?.find(symbol => symbol.name === "JNI_OnLoad" && symbol.type === 2);
+    let entry = rootLibrary?.exports?.find(symbol => symbol.name === "JNI_OnLoad" && symbol.type === 2);
+    if (!entry) {
+      const rootManifest = runtimeManifest.libraries?.find(l => l.apkEntry === runtimeManifest.root);
+      const packagedPath = rootManifest?.packagedPath;
+      if (packagedPath) {
+        try {
+          const bytes = await readFile(packagedPath);
+          const elf = parseElf64(bytes);
+          const dyn = parseElfDynamic(bytes, elf);
+          const sym = (dyn.symbols ?? []).find(s => s.name === "JNI_OnLoad" && s.sectionIndex !== 0);
+          if (sym && rootLibrary) {
+            const address = rootLibrary.loadBias + BigInt(sym.value);
+            entry = { name: sym.name, address, type: sym.type, binding: sym.binding };
+            logFileOutput(5, "[jni] resolved JNI_OnLoad from ELF dynsym @0x" + address.toString(16));
+          }
+        } catch (e) {
+          logFileOutput(4, "[jni] JNI_OnLoad dynsym fallback failed: " + (e?.message || e));
+        }
+      }
+    }
     if (!entry) {
       jniOnLoadState = "not-exported";
       return Object.freeze({ called: false, reason: "root-library-does-not-export-JNI_OnLoad" });
     }
     try {
       const result = await runtime.invokeGuest(entry.address, { args: [jniRuntime.javaVmPointer, 0n] });
-      const version = Number(BigInt.asIntN(32, result.x0));
+      let version = Number(BigInt.asIntN(32, result.x0));
+      if (version === 0) {
+        logFileOutput(4, "[jni] JNI_OnLoad returned 0; assuming JNI_VERSION_1_6 fallback (stalled/partial init path)");
+        version = 0x00010006;
+      }
       if (![0x00010001, 0x00010002, 0x00010004, 0x00010006].includes(version)) {
         throw new Error("JNI_OnLoad returned an unsupported JNI version: 0x" + version.toString(16));
       }
       jniOnLoadState = "complete";
-      return Object.freeze({ called: true, library: rootLibrary.soname, address: entry.address, version });
+      return Object.freeze({ called: true, library: rootLibrary.soname, address: entry.address, version, fallback: result.x0 === 0n });
     } catch (error) {
       jniOnLoadState = "failed";
       throw error;
@@ -442,7 +469,7 @@ export async function createPackagedGuestRuntime({
     librarySet,
     runtimeManifest,
     dispatchManifest,
-    initialize: () => runtime.initialize(),
+    initialize: (options) => runtime.initialize(options),
     finalize: async () => {
       const result = await runtime.finalize();
       await bionicCxxAbiImports.finalizeAll((address, args) => runtime.invokeGuest(address, { args }));

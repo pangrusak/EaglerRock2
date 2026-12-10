@@ -106,8 +106,9 @@ export function createWasmFunctionDispatcher({
   async function run(statePointer, {
     imports = new Map(),
     createGuestContext = null,
-    maxDispatches = 1,
-    guestToOffset = null
+    maxDispatches = 1_000_000,
+    guestToOffset = null,
+    onDispatch = null
   } = {}) {
     if (!Number.isSafeInteger(statePointer) || statePointer < 0
         || statePointer + STATE_BYTES > memory.buffer.byteLength) {
@@ -126,6 +127,8 @@ export function createWasmFunctionDispatcher({
     let executed = false;
     let lastBatch = null;
     let lastPc = null;
+    const stalledSyntheticCounts = new Map();
+    let stalledSyntheticTotal = 0;
     const view = () => new DataView(memory.buffer);
     const getX = index => view().getBigUint64(statePointer + index * 8, true);
     const setX = (index, value) => view().setBigUint64(statePointer + index * 8, BigInt.asUintN(64, BigInt(value)), true);
@@ -191,6 +194,7 @@ export function createWasmFunctionDispatcher({
 
     while (dispatches < maxDispatches) {
       const pc = getPc();
+      if (typeof onDispatch === "function") onDispatch({ type: "step", pc, dispatches, callDepth: callStack.length, lr: getX(30) });
       const override = functionOverrides.get(pc);
       if (override) {
         const returnAddress = getX(30);
@@ -202,7 +206,21 @@ export function createWasmFunctionDispatcher({
         const callerLr = topLevel ? null : callStack.pop();
         const context = createGuestContext
           ? createGuestContext({ statePointer, callStack, pc, dispatches })
-          : Object.freeze({ memory, statePointer, getX, setX, getPc, setPc });
+          : (() => {
+            const memU8 = () => new Uint8Array(memory.buffer);
+            const off = (addr, size=1) => Number(guestToOffset ? guestToOffset(BigInt(addr), size) : BigInt(addr));
+            const readGuest = (address, size) => { const n = Number(size); const o = off(address, n); return memU8().slice(o, o + n); };
+            const writeGuest = (address, bytes) => { const o = off(address, bytes.byteLength); memU8().set(bytes, o); };
+            const readCString = (address, maxLen = 4096) => { let out=''; for(let i=0;i<maxLen;i++){ const b = memU8()[off(BigInt(address)+BigInt(i),1)] ?? 0; if(!b) break; out += String.fromCharCode(b); } return out; };
+            const guestOffset = (address, size = 1) => off(address, size);
+            return Object.freeze({ memory, statePointer, getX, setX, getPc, setPc,
+              readU8: (addr) => memU8()[off(addr,1)] ?? 0,
+              readU64: (addr) => new DataView(memory.buffer).getBigUint64(off(addr,8), true),
+              writeU8: (addr, v) => { memU8()[off(addr,1)] = v & 0xff; },
+              writeU64: (addr, v) => { new DataView(memory.buffer).setBigUint64(off(addr,8), BigInt(v), true); },
+              readGuest, writeGuest, readCString, guestOffset, guestToOffset: guestOffset,
+            });
+          })();
         await override(context);
         executed = true;
         dispatches++;
@@ -225,10 +243,12 @@ export function createWasmFunctionDispatcher({
             setX(16, plt.gotSlot);
             setX(17, plt.target);
             if (plt.target === pc) {
+              if (typeof onDispatch === "function") onDispatch({ type: "plt-self-target", pc, nextPc: pc, dispatches, callDepth: callStack.length });
               return { executed, returned: false, reason: "plt-self-target", pc, dispatches, callDepth: callStack.length, lastBatch, lastPc };
             }
             executed = true;
             dispatches++;
+            if (typeof onDispatch === "function") onDispatch({ type: "plt", pc, nextPc: plt.target, dispatches, callDepth: callStack.length, gotSlot: plt.gotSlot, target: plt.target });
             setPc(plt.target);
             continue;
           }
@@ -245,6 +265,7 @@ export function createWasmFunctionDispatcher({
               setPc(lr);
               executed = true;
               dispatches++;
+              if (typeof onDispatch === "function") onDispatch({ type: "null-pc-return", pc, nextPc: lr, dispatches, callDepth: callStack.length });
               if (topLevel) {
                 return { executed: true, returned: true, reason: "null-pc-return", pc: lr, nextPc: lr, dispatches, callDepth: 0, lastBatch, lastPc };
               }
@@ -258,6 +279,7 @@ export function createWasmFunctionDispatcher({
               setPc(lr);
               executed = true;
               dispatches++;
+              if (typeof onDispatch === "function") onDispatch({ type: "null-pc-root-return", pc, nextPc: lr, dispatches, callDepth: 0 });
               return { executed: true, returned: true, reason: "null-pc-root-return", pc: lr, nextPc: lr, dispatches, callDepth: 0, lastBatch, lastPc };
             }
           }
@@ -266,6 +288,7 @@ export function createWasmFunctionDispatcher({
             const ins0 = readU32(pc), ins1 = readU32(pc + 4n), ins2 = readU32(pc + 8n), ins3 = readU32(pc + 12n);
             pltProbe = { ins0: ins0==null?null:"0x"+ins0.toString(16), ins1: ins1==null?null:"0x"+ins1.toString(16), ins2: ins2==null?null:"0x"+ins2.toString(16), ins3: ins3==null?null:"0x"+ins3.toString(16) };
           } catch (e) { pltProbe = { error: String(e) }; }
+          if (typeof onDispatch === "function") onDispatch({ type: "unmapped-pc", pc, nextPc: pc, dispatches, callDepth: callStack.length, pltProbe });
           return { executed, returned: false, reason: "unmapped-pc", pc, dispatches, callDepth: callStack.length, lastBatch, lastPc, pltProbe };
         }
         if (typeof importHandler !== "function") throw new TypeError("Import handler for 0x" + pc.toString(16) + " is not callable");
@@ -273,13 +296,29 @@ export function createWasmFunctionDispatcher({
         const topLevel = callStack.length === 0;
         const rootReturn = returnAddress === RETURN_SENTINEL || (topLevel && returnAddress === 0n);
         if (topLevel && !rootReturn) {
+          if (typeof onDispatch === "function") onDispatch({ type: "import-entry", pc, nextPc: pc, dispatches, callDepth: 0 });
           return { executed, returned: false, reason: "import-entry", pc, dispatches, callDepth: 0 };
         }
         const callerLr = topLevel ? null : callStack.pop();
         const context = createGuestContext
           ? createGuestContext({ statePointer, callStack, pc, dispatches })
-          : Object.freeze({ memory, statePointer, getX, setX, getPc, setPc });
+          : (() => {
+            const memU8 = () => new Uint8Array(memory.buffer);
+            const off = (addr, size=1) => Number(guestToOffset ? guestToOffset(BigInt(addr), size) : BigInt(addr));
+            const readGuest = (address, size) => { const n = Number(size); const o = off(address, n); return memU8().slice(o, o + n); };
+            const writeGuest = (address, bytes) => { const o = off(address, bytes.byteLength); memU8().set(bytes, o); };
+            const readCString = (address, maxLen = 4096) => { let out=''; for(let i=0;i<maxLen;i++){ const b = memU8()[off(BigInt(address)+BigInt(i),1)] ?? 0; if(!b) break; out += String.fromCharCode(b); } return out; };
+            const guestOffset = (address, size = 1) => off(address, size);
+            return Object.freeze({ memory, statePointer, getX, setX, getPc, setPc,
+              readU8: (addr) => memU8()[off(addr,1)] ?? 0,
+              readU64: (addr) => new DataView(memory.buffer).getBigUint64(off(addr,8), true),
+              writeU8: (addr, v) => { memU8()[off(addr,1)] = v & 0xff; },
+              writeU64: (addr, v) => { new DataView(memory.buffer).setBigUint64(off(addr,8), BigInt(v), true); },
+              readGuest, writeGuest, readCString, guestOffset, guestToOffset: guestOffset,
+            });
+          })();
         let shouldReturn = false;
+        if (typeof onDispatch === "function") onDispatch({ type: "import-call", pc, nextPc: returnAddress, dispatches, callDepth: callStack.length });
         try {
           await importHandler(context);
         } catch (e) {
@@ -372,15 +411,60 @@ export function createWasmFunctionDispatcher({
           }
           executed = true;
           dispatches++;
+          if (typeof onDispatch === "function") onDispatch({ type: "stalled-plt", pc, nextPc: plt.target, dispatches, callDepth: callStack.length, gotSlot: plt.gotSlot, target: plt.target });
           setPc(plt.target);
           continue;
+        }
+        // Some translated batches contain untranslated thunk bodies (e.g. `b` trampolines).
+        // Decode simple unconditional branches before falling back to synthetic return-0.
+        const ins0 = readU32(pc);
+        if (ins0 != null) {
+          const op = ins0 >>> 26;
+          if (op === 0b000101 || op === 0b100101) { // B / BL imm26
+            let imm26 = ins0 & 0x03ffffff;
+            if (imm26 & 0x02000000) imm26 -= 0x04000000;
+            const target = BigInt.asUintN(64, pc + BigInt(imm26 * 4));
+            const isBl = op === 0b100101;
+            if (isBl) setX(30, BigInt.asUintN(64, pc + 4n));
+            executed = true;
+            dispatches++;
+            if (typeof onDispatch === "function") onDispatch({ type: isBl ? "stalled-bl" : "stalled-b", pc, nextPc: target, dispatches, callDepth: callStack.length });
+            setPc(target);
+            continue;
+          }
+          if (((ins0 & 0xfffffc1f) >>> 0) === 0xd61f0000) { // BR/BLR/RET
+            const rn = (ins0 >>> 5) & 0x1f;
+            const target = rn === 31 ? (view().getBigUint64(statePointer + SP_OFFSET, true) ?? 0n) : getX(rn);
+            const isLink = ((ins0 >>> 21) & 1) === 1; // BLR has bit21 set
+            if (isLink) setX(30, BigInt.asUintN(64, pc + 4n));
+            executed = true;
+            dispatches++;
+            if (typeof onDispatch === "function") onDispatch({ type: "stalled-br", pc, nextPc: target, dispatches, callDepth: callStack.length, rn });
+            setPc(target);
+            continue;
+          }
         }
         // Untranslated/stub body in a translated batch can make no progress.
         const lr = getX(30);
         const topLevel = callStack.length === 0;
         const rootReturn = lr === RETURN_SENTINEL || (topLevel && lr === 0n);
         if (!rootReturn && lr !== 0n && lr !== pc) {
-          console.warn("[dispatcher] stalled-pc synthetic return-0 at 0x" + pc.toString(16) + " lr=0x" + lr.toString(16) + " batch=" + batch.file);
+          const stallKey = pc.toString(16) + ":" + lr.toString(16);
+          const seen = (stalledSyntheticCounts.get(stallKey) ?? 0) + 1;
+          stalledSyntheticCounts.set(stallKey, seen);
+          const pcKey = "pc:" + pc.toString(16);
+          const seenPc = (stalledSyntheticCounts.get(pcKey) ?? 0) + 1;
+          stalledSyntheticCounts.set(pcKey, seenPc);
+          stalledSyntheticTotal++;
+          if (seen === 1 || seen % 256 === 0) {
+            console.warn("[dispatcher] stalled-pc synthetic return-0 at 0x" + pc.toString(16) + " lr=0x" + lr.toString(16) + " batch=" + batch.file + (seen > 1 ? " seen=" + seen : ""));
+          }
+          if (seen > 16 || seenPc > 64 || stalledSyntheticTotal > 256) {
+            throw new Error("Stalled-PC synthetic return loop detected at guestPc=0x" + pc.toString(16)
+              + " lr=0x" + lr.toString(16) + " batch=" + batch.file + " seen=" + seen + " seenPc=" + seenPc
+              + " total=" + stalledSyntheticTotal
+              + " dispatches=" + dispatches + " callDepth=" + callStack.length);
+          }
           setX(0, 0n);
           setPc(lr);
           executed = true;
@@ -402,8 +486,8 @@ export function createWasmFunctionDispatcher({
         }
         let pltProbe = null;
         try {
-          const ins0 = readU32(pc), ins1 = readU32(pc + 4n), ins2 = readU32(pc + 8n), ins3 = readU32(pc + 12n);
-          pltProbe = { ins0: ins0==null?null:"0x"+ins0.toString(16), ins1: ins1==null?null:"0x"+ins1.toString(16), ins2: ins2==null?null:"0x"+ins2.toString(16), ins3: ins3==null?null:"0x"+ins3.toString(16) };
+          const i0 = readU32(pc), i1 = readU32(pc + 4n), i2 = readU32(pc + 8n), i3 = readU32(pc + 12n);
+          pltProbe = { ins0: i0==null?null:"0x"+i0.toString(16), ins1: i1==null?null:"0x"+i1.toString(16), ins2: i2==null?null:"0x"+i2.toString(16), ins3: i3==null?null:"0x"+i3.toString(16) };
         } catch (e) { pltProbe = { error: String(e) }; }
         return { executed: true, returned: false, reason: "stalled-pc", pc: nextPc, nextPc, dispatches, callDepth: callStack.length, batch: batch.index, lastBatch: batch, lastPc: pc, pltProbe };
       }

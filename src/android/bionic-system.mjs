@@ -165,6 +165,7 @@ export function registerBionicSystemImports(runtime, importStubs, {
       });
   }
 
+  let abortMessage = "";
   const handlers = {
     __android_log_write(guest) {
       try { emitLog(guest.getX(0), readCString(guest, guest.getX(1)), readCString(guest, guest.getX(2))); guest.setX(0, 1n); }
@@ -178,6 +179,19 @@ export function registerBionicSystemImports(runtime, importStubs, {
       try { guest.setX(0, BigInt(emitLog(guest.getX(0), readCString(guest, guest.getX(1)), formatLog(guest, guest.getX(2))))); }
       catch (error) { fail(guest, error instanceof RangeError ? EINVAL : EFAULT); }
     },
+    __android_log_vprint(guest) {
+      try { guest.setX(0, BigInt(emitLog(guest.getX(0), readCString(guest, guest.getX(1)), readCString(guest, guest.getX(2), 65536)))); }
+      catch (error) { fail(guest, error instanceof RangeError ? EINVAL : EFAULT); }
+    },
+    __android_log_assert(guest) {
+      try {
+        const condition = guest.getX(0) === 0n ? "" : readCString(guest, guest.getX(0), 65536);
+        const tag = readCString(guest, guest.getX(1), 256);
+        const message = guest.getX(2) === 0n ? "" : readCString(guest, guest.getX(2), 65536);
+        emitLog(6, tag, (condition ? "(" + condition + ") " : "") + message);
+      } catch {}
+      throw new Error("Guest called __android_log_assert" + (abortMessage ? ": " + abortMessage : ""));
+    },
     __android_log_is_loggable(guest) {
       guest.setX(0, guest.getX(0) >= BigInt(minimumLogPriority) ? 1n : 0n);
     },
@@ -187,6 +201,41 @@ export function registerBionicSystemImports(runtime, importStubs, {
       guest.setX(0, BigInt(previous));
     },
     __android_log_get_minimum_priority(guest) { guest.setX(0, BigInt(minimumLogPriority)); },
+    android_set_abort_message(guest) {
+      try { abortMessage = guest.getX(0) === 0n ? "" : readCString(guest, guest.getX(0), 65536); } catch { abortMessage = "<unreadable>"; }
+      try { onLog({ priority: 6, tag: "libc", message: "android_set_abort_message: " + abortMessage }); } catch {}
+      guest.setX(0, 0n);
+    },
+    syslog(guest) {
+      try {
+        const priority = Number(BigInt.asIntN(32, guest.getX(0)));
+        const format = guest.getX(1) === 0n ? "" : readCString(guest, guest.getX(1), 65536);
+        let argument = 2;
+        const nextArgument = () => {
+          if (argument <= 7) return guest.getX(argument++);
+          const stackPointer = guest.getSp?.();
+          if (stackPointer == null) return 0n;
+          const value = new DataView(guest.readGuest(stackPointer + BigInt((argument++ - 8) * 8), 8).buffer).getBigUint64(0, true);
+          return value;
+        };
+        const message = format.replace(/%%|%([-+ #0]*)(\d*)(?:\.(\d+))?(hh|h|ll|l|z|t|j)?([diuoxXpsc])/g,
+          (token, _flags = "", _width = "", _precision = "", length = "", specifier = "") => {
+            if (token === "%%") return "%";
+            const value = nextArgument();
+            const is64 = ["l", "ll", "z", "t", "j"].includes(length);
+            if (specifier === "s") return value === 0n ? "(null)" : readCString(guest, value, 65536);
+            if (specifier === "c") return String.fromCharCode(Number(value & 0xffn));
+            if (specifier === "p") return "0x" + BigInt.asUintN(64, value).toString(16);
+            if (specifier === "d" || specifier === "i") return BigInt.asIntN(is64 ? 64 : 32, value).toString(10);
+            if (specifier === "u") return BigInt.asUintN(is64 ? 64 : 32, value).toString(10);
+            if (specifier === "x") return BigInt.asUintN(is64 ? 64 : 32, value).toString(16);
+            if (specifier === "o") return BigInt.asUintN(is64 ? 64 : 32, value).toString(8);
+            return token;
+          });
+        emitLog(priority, "syslog", message);
+      } catch {}
+      guest.setX(0, 0n);
+    },
     getpid(guest) { guest.setX(0, 1n); },
     android_get_device_api_level(guest) { guest.setX(0, BigInt(apiLevel ?? 0)); },
     getppid(guest) { guest.setX(0, 1n); },

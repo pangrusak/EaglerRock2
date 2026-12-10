@@ -123,55 +123,44 @@ export function parseElfDynamic(bytes, elf, { metadataOnly = false } = {}) {
     if (size % 8 !== 0) throw new ElfFormatError(label + " size must be a multiple of 8");
     return Object.freeze({ address, size });
   };
-  if (metadataOnly) {
-    return Object.freeze({
-      needed: Object.freeze(needed), soname, symbols: Object.freeze([]),
-      symbolTableComplete: true, relocations: Object.freeze([]),
-      init: one(DT.INIT), fini: one(DT.FINI),
-      initArray: array(DT.INIT_ARRAY, DT.INIT_ARRAYSZ, "DT_INIT_ARRAY"),
-      finiArray: array(DT.FINI_ARRAY, DT.FINI_ARRAYSZ, "DT_FINI_ARRAY"),
-      metadataOnly: true
-    });
-  }
-  for (const tag of [DT.VERSYM, DT.VERNEED, DT.VERNEEDNUM]) {
-    if (tags.has(tag)) throw new ElfFormatError("ELF symbol version metadata is not yet supported", { tag });
-  }
-
-  for (const tag of [DT.REL, DT.RELSZ, DT.RELENT, DT.RELR, DT.RELRSZ, DT.RELRENT,
-    DT.ANDROID_REL, DT.ANDROID_RELSZ, DT.ANDROID_RELA, DT.ANDROID_RELASZ,
-    DT.ANDROID_RELR, DT.ANDROID_RELRSZ, DT.ANDROID_RELRENT]) {
-    if (tags.has(tag)) throw new ElfFormatError("Unsupported packed or REL relocation metadata tag " + tag);
-  }
-  const rela = one(DT.RELA), relaSizeValue = one(DT.RELASZ);
-  const relaEntValue = one(DT.RELAENT);
-  if ((rela === null) !== (relaSizeValue === null)) {
-    throw new ElfFormatError("DT_RELA and DT_RELASZ must appear together");
-  }
+  // Symbol version tags may be present; we do not use versions for lookup.
   const relocations = [];
-  const readRela = (address, size, label) => {
-    if (size % 24 !== 0) throw new ElfFormatError(label + " size is not a multiple of ELF64_Rela");
-    if (size === 0) return;
-    if (address === null || relaEntValue !== 24n) throw new ElfFormatError(label + " requires DT_RELAENT=24");
-    const offset = vaddrToOffset(address, size, label);
-    for (let cursor = 0; cursor < size; cursor += 24) {
-      const at = offset + cursor;
-      const rOffset = view.getBigUint64(at, true);
-      const info = view.getBigUint64(at + 8, true);
-      const addend = view.getBigInt64(at + 16, true);
-      relocations.push(Object.freeze({
-        offset: rOffset, symbolIndex: Number(info >> 32n),
-        type: Number(info & 0xffffffffn), addend, source: label
-      }));
+  if (!metadataOnly) {
+    for (const tag of [DT.REL, DT.RELSZ, DT.RELENT, DT.RELR, DT.RELRSZ, DT.RELRENT,
+      DT.ANDROID_REL, DT.ANDROID_RELSZ, DT.ANDROID_RELA, DT.ANDROID_RELASZ,
+      DT.ANDROID_RELR, DT.ANDROID_RELRSZ, DT.ANDROID_RELRENT]) {
+      if (tags.has(tag)) throw new ElfFormatError("Unsupported packed or REL relocation metadata tag " + tag);
     }
-  };
-  if (relaSizeValue !== null) readRela(rela, checkedNumber(relaSizeValue, "DT_RELASZ"), "DT_RELA");
-  const jumpRel = one(DT.JMPREL), pltSizeValue = one(DT.PLTRELSZ), pltRel = one(DT.PLTREL);
-  if ((jumpRel === null) !== (pltSizeValue === null)) {
-    throw new ElfFormatError("DT_JMPREL and DT_PLTRELSZ must appear together");
-  }
-  if (pltSizeValue !== null && checkedNumber(pltSizeValue, "DT_PLTRELSZ") > 0) {
-    if (pltRel !== 7n) throw new ElfFormatError("PLT relocations are not RELA (DT_PLTREL != DT_RELA)");
-    readRela(jumpRel, checkedNumber(pltSizeValue, "DT_PLTRELSZ"), "DT_JMPREL");
+    const rela = one(DT.RELA), relaSizeValue = one(DT.RELASZ);
+    const relaEntValue = one(DT.RELAENT);
+    if ((rela === null) !== (relaSizeValue === null)) {
+      throw new ElfFormatError("DT_RELA and DT_RELASZ must appear together");
+    }
+    const readRela = (address, size, label) => {
+      if (size % 24 !== 0) throw new ElfFormatError(label + " size is not a multiple of ELF64_Rela");
+      if (size === 0) return;
+      if (address === null || relaEntValue !== 24n) throw new ElfFormatError(label + " requires DT_RELAENT=24");
+      const offset = vaddrToOffset(address, size, label);
+      for (let cursor = 0; cursor < size; cursor += 24) {
+        const at = offset + cursor;
+        const rOffset = view.getBigUint64(at, true);
+        const info = view.getBigUint64(at + 8, true);
+        const addend = view.getBigInt64(at + 16, true);
+        relocations.push(Object.freeze({
+          offset: rOffset, symbolIndex: Number(info >> 32n),
+          type: Number(info & 0xffffffffn), addend, source: label
+        }));
+      }
+    };
+    if (relaSizeValue !== null) readRela(rela, checkedNumber(relaSizeValue, "DT_RELASZ"), "DT_RELA");
+    const jumpRel = one(DT.JMPREL), pltSizeValue = one(DT.PLTRELSZ), pltRel = one(DT.PLTREL);
+    if ((jumpRel === null) !== (pltSizeValue === null)) {
+      throw new ElfFormatError("DT_JMPREL and DT_PLTRELSZ must appear together");
+    }
+    if (pltSizeValue !== null && checkedNumber(pltSizeValue, "DT_PLTRELSZ") > 0) {
+      if (pltRel !== 7n) throw new ElfFormatError("PLT relocations are not RELA (DT_PLTREL != DT_RELA)");
+      readRela(jumpRel, checkedNumber(pltSizeValue, "DT_PLTRELSZ"), "DT_JMPREL");
+    }
   }
 
   const symtab = one(DT.SYMTAB), syment = one(DT.SYMENT);

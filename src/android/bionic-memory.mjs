@@ -84,7 +84,7 @@ export function registerBionicMemoryImports(runtime, importStubs) {
     },
     memcmp(guest) {
       const length = lengthArgument(guest.getX(2));
-      if (!length) returnValue(guest, 0n);
+      if (!length) { returnValue(guest, 0n); return; }
       returnValue(guest, compareBytes(guest.readGuest(guest.getX(0), length), guest.readGuest(guest.getX(1), length)));
     },
     memchr(guest) {
@@ -268,6 +268,35 @@ export function registerBionicMemoryImports(runtime, importStubs) {
       if (length > destinationSize) throw new RangeError("__strncpy_chk destination overflow");
       handlers.strncpy(guest);
     },
+    __strncpy_chk2(guest) {
+      const dst = guest.getX(0), src = guest.getX(1);
+      const n = lengthArgument(guest.getX(2), "__strncpy_chk2 length");
+      const dstLen = lengthArgument(guest.getX(3), "__strncpy_chk2 dstlen");
+      const srcSize = lengthArgument(guest.getX(4), "__strncpy_chk2 osrc");
+      if (n > dstLen) throw new RangeError("__strncpy_chk2 buffer overflow");
+      if (srcSize !== 0xffffffff && n > srcSize) throw new RangeError("__strncpy_chk2 source overflow");
+      const srcBytes = readBytes(guest, src, Math.min(n, MAX_COPY_BYTES));
+      const terminatedAt = srcBytes.indexOf(0);
+      const copyLength = terminatedAt === -1 ? n : Math.min(terminatedAt + 1, n);
+      const output = new Uint8Array(n);
+      if (copyLength > 0) output.set(srcBytes.subarray(0, copyLength));
+      writeBytes(guest, dst, output);
+      returnValue(guest, dst);
+    },
+    __strlcpy_chk(guest) {
+      const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
+      const size = lengthArgument(guest.getX(2), "strlcpy size");
+      const destSize = lengthArgument(guest.getX(3), "strlcpy dest size");
+      if (!src.terminated) throw new RangeError("strlcpy source exceeded the bounded C-string scan limit");
+      if (size > destSize) throw new RangeError("__strlcpy_chk destination overflow");
+      if (size) {
+        const copied = src.bytes.subarray(0, size - 1);
+        const output = new Uint8Array(copied.length + 1);
+        output.set(copied);
+        writeBytes(guest, dst, output);
+      }
+      returnValue(guest, src.bytes.length);
+    },
     __strcat_chk(guest) {
       const dst = guest.getX(0), src = readCString(guest, guest.getX(1));
       const destinationSize = lengthArgument(guest.getX(2), "strcat destination size");
@@ -303,6 +332,71 @@ export function registerBionicMemoryImports(runtime, importStubs) {
       const result = readCString(guest, guest.getX(0), objectSize);
       if (!result.terminated) throw new RangeError("__strlen_chk object-size overflow");
       returnValue(guest, result.bytes.length);
+    },
+    __strchr_chk(guest) {
+      const ptr = guest.getX(0);
+      const needle = Number(guest.getX(1) & 0xffn);
+      const max = lengthArgument(guest.getX(2), "__strchr_chk maximum", MAX_C_STRING);
+      const scanned = readCString(guest, ptr, max);
+      for (let index = 0; index < scanned.bytes.length; index++) {
+        if (scanned.bytes[index] === needle) return returnValue(guest, ptr + BigInt(index));
+      }
+      if (needle === 0 && scanned.terminated) return returnValue(guest, ptr + BigInt(scanned.bytes.length));
+      returnValue(guest, 0n);
+    },
+    __strrchr_chk(guest) {
+      const ptr = guest.getX(0);
+      const needle = Number(guest.getX(1) & 0xffn);
+      const bytes = readCString(guest, ptr).bytes;
+      for (let index = bytes.length; index >= 0; index--) {
+        const value = index === bytes.length ? 0 : bytes[index];
+        if (value === needle) return returnValue(guest, ptr + BigInt(index));
+      }
+      returnValue(guest, 0n);
+    },
+    __vsnprintf_chk(guest) {
+      const dst = guest.getX(0);
+      const size = lengthArgument(guest.getX(1), "vsnprintf size");
+      if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+      returnValue(guest, 0n);
+    },
+    __vsprintf_chk(guest) {
+      const dst = guest.getX(0);
+      if (dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+      returnValue(guest, 0n);
+    },
+    __snprintf_chk(guest) {
+      const dst = guest.getX(0);
+      const size = lengthArgument(guest.getX(1), "snprintf size");
+      if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+      returnValue(guest, 0n);
+    },
+    __sprintf_chk(guest) {
+      const dst = guest.getX(0);
+      if (dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+      returnValue(guest, 0n);
+    },
+    snprintf(guest) {
+      const dst = guest.getX(0);
+      const size = lengthArgument(guest.getX(1), "snprintf size");
+      if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+      returnValue(guest, 0n);
+    },
+    sprintf(guest) {
+      const dst = guest.getX(0);
+      if (dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+      returnValue(guest, 0n);
+    },
+    vsnprintf(guest) {
+      const dst = guest.getX(0);
+      const size = lengthArgument(guest.getX(1), "vsnprintf size");
+      if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+      returnValue(guest, 0n);
+    },
+    vsprintf(guest) {
+      const dst = guest.getX(0);
+      if (dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+      returnValue(guest, 0n);
     }
   };
 
