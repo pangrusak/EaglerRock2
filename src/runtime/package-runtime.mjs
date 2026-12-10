@@ -89,16 +89,33 @@ export async function createPackagedGuestRuntime({
     if (address < 0n || address > 0xfffffffffffffffbn || (address & 3n) !== 0n) {
       throw new RangeError("Runtime manifest import-stub address is not an aligned uint64 range");
     }
-    return { start: address, end: address + 4n };
+    return { start: address, end: address + 8n };
   });
+  let importStubMemoryRange = null;
+  if (importStubs.length > 0) {
+    const addrs = importStubs.map(s => BigInt(s.address)).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+    const stubBase = addrs[0] & ~0xfffn;
+    const stubEnd = (addrs[addrs.length - 1] + 0x1000n) & ~0xfffn;
+    importStubMemoryRange = { guestStart: stubBase, guestEnd: stubEnd };
+  }
 
   const guestMemory = createGuestMemoryMapper({
     memory,
     maximumBytes: maximumMemoryPages * 65536,
     shared: true,
     linearBaseGuestAddress: BigInt(runtimeManifest.guestMemoryBase),
-    reservedGuestRanges
+    reservedGuestRanges: importStubMemoryRange ? [] : reservedGuestRanges
   });
+  if (importStubMemoryRange) {
+    guestMemory.mapRegion({
+      guestAddress: importStubMemoryRange.guestStart,
+      size: Number(importStubMemoryRange.guestEnd - importStubMemoryRange.guestStart),
+      permissions: "rw",
+      zeroFill: true,
+      alignment: 16,
+      name: "import-stubs"
+    });
+  }
   const librarySet = await loadPackagedElfLibrarySet({
     memory: guestMemory,
     runtimeManifest,
@@ -127,6 +144,21 @@ export async function createPackagedGuestRuntime({
     maxGuestDispatches,
     stackBytes
   });
+
+  if (importStubMemoryRange) {
+    const dataPtrSymbols = new Set(["environ", "__environ", "_environ", "__progname", "program_invocation_name", "program_invocation_short_name"]);
+    const emptyEnvPtr = guestMemory.allocateRuntime(16, 8, "guest-empty-envp");
+    const z8 = new Uint8Array(8);
+    guestMemory.writeGuest(emptyEnvPtr, z8);
+    guestMemory.writeGuest(emptyEnvPtr + 8n, z8);
+    const ptrBuf = new Uint8Array(8);
+    new DataView(ptrBuf.buffer).setBigUint64(0, BigInt(emptyEnvPtr), true);
+    for (const stub of importStubs) {
+      const name = stub?.symbol || stub?.name;
+      if (!dataPtrSymbols.has(name)) continue;
+      try { guestMemory.writeGuest(BigInt(stub.address), ptrBuf); } catch {}
+    }
+  }
 
   const tlsImportHost = {
     registerImport: runtime.registerImport.bind(runtime),

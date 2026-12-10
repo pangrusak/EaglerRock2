@@ -276,12 +276,16 @@ export function createGuestExecutionRuntime({
       const result = await dispatcher.run(statePointer, {
         imports,
         createGuestContext,
-        maxDispatches: maxGuestDispatches
+        maxDispatches: maxGuestDispatches,
+        guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size)
       });
       if (!result.returned) {
-        throw new RangeError("Guest execution did not return cleanly (reason=" + result.reason
-          + ", pc=0x" + BigInt(result.pc).toString(16)
-          + ", dispatches=" + result.dispatches + ", callDepth=" + result.callDepth + ")");
+        const lastBatch = result.lastBatch ? (result.lastBatch.file || (result.lastBatch.start + "-" + result.lastBatch.end)) : null;
+    const lastPc = result.lastPc != null ? "0x" + BigInt(result.lastPc).toString(16) : null;
+    throw new RangeError("Guest execution did not return cleanly (reason=" + result.reason
+      + ", pc=0x" + BigInt(result.pc).toString(16)
+      + ", dispatches=" + result.dispatches + ", callDepth=" + result.callDepth
+      + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + (result.pltProbe ? ", pltProbe=" + JSON.stringify(result.pltProbe) : "") + ")");
       }
       invocationCount++;
       return Object.freeze({
@@ -324,9 +328,12 @@ export function createGuestExecutionRuntime({
         maxDispatches: maxGuestDispatches
       });
       if (!result.returned) {
+        const lastBatch = result.lastBatch ? (result.lastBatch.file || (result.lastBatch.start + "-" + result.lastBatch.end)) : null;
+        const lastPc = result.lastPc != null ? "0x" + BigInt(result.lastPc).toString(16) : null;
         throw new RangeError("Nested guest call did not return cleanly (reason=" + result.reason
           + ", pc=0x" + BigInt(result.pc).toString(16)
-          + ", dispatches=" + result.dispatches + ", callDepth=" + result.callDepth + ")");
+          + ", dispatches=" + result.dispatches + ", callDepth=" + result.callDepth
+          + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + ")");
       }
       return Object.freeze({
         x0: readRegister(0),
