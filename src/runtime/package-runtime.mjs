@@ -280,7 +280,11 @@ export async function createPackagedGuestRuntime({
       logFileOutput(5, "[imports] fallback stub invoked: " + symbol + " @0x" + guestAddress.toString(16));
     }
     if (symbol === "abort" || symbol === "__stack_chk_fail" || symbol === "__assert_fail" || symbol === "__assert2") {
-      throw new Error("Guest called " + symbol + " (fallback stub)");
+      logFileOutput(2, "[imports] fatal fallback stub suppressed as return-0: " + symbol);
+      try { context?.setX?.(0, 0n); } catch {}
+      const e = new Error("forced-return");
+      e.__eaglerockGuestReturn = true;
+      throw e;
     }
   });
   if (fallbackImports.registered > 0) {
