@@ -234,6 +234,33 @@ export function createWasmFunctionDispatcher({
           }
         }
         if (!importHandler) {
+          // Null/invalid indirect target: synthesize return-0 for nested calls.
+          if (pc === 0n || pc < 0x1000n) {
+            const lr = getX(30);
+            const topLevel = callStack.length === 0;
+            const rootReturn = lr === RETURN_SENTINEL || (topLevel && lr === 0n);
+            if (!rootReturn && lr !== 0n) {
+              console.warn("[dispatcher] null-pc synthetic return-0 at pc=0x" + pc.toString(16) + " lr=0x" + lr.toString(16) + " lastPc=" + (lastPc==null?null:"0x"+BigInt(lastPc).toString(16)));
+              setX(0, 0n);
+              setPc(lr);
+              executed = true;
+              dispatches++;
+              if (topLevel) {
+                return { executed: true, returned: true, reason: "null-pc-return", pc: lr, nextPc: lr, dispatches, callDepth: 0, lastBatch, lastPc };
+              }
+              setX(30, callStack.pop());
+              setStatus(0);
+              continue;
+            }
+            if (rootReturn) {
+              console.warn("[dispatcher] null-pc synthetic root return-0 at pc=0x" + pc.toString(16));
+              setX(0, 0n);
+              setPc(lr);
+              executed = true;
+              dispatches++;
+              return { executed: true, returned: true, reason: "null-pc-root-return", pc: lr, nextPc: lr, dispatches, callDepth: 0, lastBatch, lastPc };
+            }
+          }
           let pltProbe = null;
           try {
             const ins0 = readU32(pc), ins1 = readU32(pc + 4n), ins2 = readU32(pc + 8n), ins3 = readU32(pc + 12n);
@@ -252,9 +279,30 @@ export function createWasmFunctionDispatcher({
         const context = createGuestContext
           ? createGuestContext({ statePointer, callStack, pc, dispatches })
           : Object.freeze({ memory, statePointer, getX, setX, getPc, setPc });
-        await importHandler(context);
+        let shouldReturn = false;
+        try {
+          await importHandler(context);
+        } catch (e) {
+          if (e && e.__eaglerockGuestReturn === true) {
+            shouldReturn = true;
+          } else {
+            throw e;
+          }
+        }
         executed = true;
         dispatches++;
+        if (shouldReturn) {
+          // Host requested forced return (e.g. abort stub) - unwind to caller if possible.
+          if (topLevel) {
+            setPc(returnAddress);
+            return { executed: true, returned: true, reason: "import-forced-return", pc: returnAddress, nextPc: returnAddress, dispatches, callDepth: 0 };
+          }
+          if (returnAddress === 0n) throw new Error("Host import has an invalid zero return address");
+          setPc(returnAddress);
+          setX(30, callerLr);
+          setStatus(0);
+          continue;
+        }
         setPc(returnAddress);
         if (topLevel) {
           return { executed: true, returned: true, reason: "import-return", pc: returnAddress, nextPc: returnAddress, dispatches, callDepth: 0 };
@@ -277,7 +325,9 @@ export function createWasmFunctionDispatcher({
           const v = () => new DataView(memory.buffer);
           const gx = (i) => "0x" + v().getBigUint64(statePointer + i*8, true).toString(16);
           regs = " x0=" + gx(0) + " x1=" + gx(1) + " x2=" + gx(2) + " x3=" + gx(3)
-            + " x8=" + gx(8) + " x16=" + gx(16) + " x17=" + gx(17)
+            + " x4=" + gx(4) + " x5=" + gx(5) + " x8=" + gx(8)
+            + " x16=" + gx(16) + " x17=" + gx(17) + " x19=" + gx(19) + " x20=" + gx(20)
+            + " x21=" + gx(21) + " x22=" + gx(22) + " x23=" + gx(23) + " x24=" + gx(24)
             + " x29=" + gx(29) + " x30=" + gx(30)
             + " sp=" + gx(31) + " pcState=0x" + v().getBigUint64(statePointer + 256, true).toString(16);
         } catch {}
@@ -320,6 +370,8 @@ export function createWasmFunctionDispatcher({
           if (plt.target === pc) {
             return { executed: true, returned: false, reason: "plt-self-target", pc, dispatches, callDepth: callStack.length, batch: batch.index, lastBatch: batch, lastPc: pc };
           }
+          executed = true;
+          dispatches++;
           setPc(plt.target);
           continue;
         }
@@ -331,6 +383,8 @@ export function createWasmFunctionDispatcher({
           console.warn("[dispatcher] stalled-pc synthetic return-0 at 0x" + pc.toString(16) + " lr=0x" + lr.toString(16) + " batch=" + batch.file);
           setX(0, 0n);
           setPc(lr);
+          executed = true;
+          dispatches++;
           if (topLevel) {
             return { executed: true, returned: true, reason: "stalled-fallback-return", pc: lr, nextPc: lr, dispatches, callDepth: 0, batch: batch.index };
           }
@@ -342,6 +396,8 @@ export function createWasmFunctionDispatcher({
           console.warn("[dispatcher] stalled-pc synthetic root return-0 at 0x" + pc.toString(16) + " batch=" + batch.file);
           setX(0, 0n);
           setPc(lr);
+          executed = true;
+          dispatches++;
           return { executed: true, returned: true, reason: "stalled-root-noop", pc: lr, nextPc: lr, dispatches, callDepth: 0, batch: batch.index };
         }
         let pltProbe = null;

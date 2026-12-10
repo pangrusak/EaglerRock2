@@ -131,13 +131,16 @@ export function createGuestMemoryMapper({
       ? 0xffff000000000000n + BigInt(hostOffset)
       : linearBase + BigInt(hostOffset);
     for (;;) {
-      const conflict = reserved.find(range => guestAddress < range.end && guestAddress + BigInt(length) > range.start);
+      const guestEnd = guestAddress + BigInt(length);
+      const conflict = mappings.find(mapping => guestAddress < mapping.guestEnd && guestEnd > mapping.guestStart)
+        || reserved.find(range => guestAddress < range.end && guestEnd > range.start);
       if (!conflict) break;
+      const conflictEnd = conflict.guestEnd ?? conflict.end;
       if (linearBase !== null) {
-        hostOffset = alignUp(Number(conflict.end - linearBase), alignment);
+        hostOffset = alignUp(Number(conflictEnd - linearBase), alignment);
         guestAddress = linearBase + BigInt(hostOffset);
       } else {
-        guestAddress = (conflict.end + BigInt(alignment - 1)) & ~BigInt(alignment - 1);
+        guestAddress = (conflictEnd + BigInt(alignment - 1)) & ~BigInt(alignment - 1);
       }
     }
     ensureCapacity(hostOffset + length);

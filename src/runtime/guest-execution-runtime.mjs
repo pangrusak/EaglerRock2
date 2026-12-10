@@ -157,12 +157,15 @@ export function createGuestExecutionRuntime({
   function ensureStack() {
     assertOpen();
     if (stack) return stack;
-    const start = mapper.allocateRuntime(stackBytes, 16, "aarch64-guest-stack");
+    const slack = 64 * 1024;
+    const total = stackBytes + slack * 2;
+    const start = mapper.allocateRuntime(total, 16, "aarch64-guest-stack");
+    const top = start + BigInt(slack + stackBytes);
     stack = Object.freeze({
       start,
-      end: start + BigInt(stackBytes),
-      size: stackBytes,
-      top: start + BigInt(stackBytes)
+      end: start + BigInt(total),
+      size: total,
+      top
     });
     return stack;
   }
@@ -325,15 +328,17 @@ export function createGuestExecutionRuntime({
       const result = await dispatcher.run(statePointer, {
         imports,
         createGuestContext,
-        maxDispatches: maxGuestDispatches
+        maxDispatches: maxGuestDispatches,
+        guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size)
       });
       if (!result.returned) {
         const lastBatch = result.lastBatch ? (result.lastBatch.file || (result.lastBatch.start + "-" + result.lastBatch.end)) : null;
         const lastPc = result.lastPc != null ? "0x" + BigInt(result.lastPc).toString(16) : null;
+        const probe = result.pltProbe ? ", pltProbe=" + JSON.stringify(result.pltProbe) : "";
         throw new RangeError("Nested guest call did not return cleanly (reason=" + result.reason
           + ", pc=0x" + BigInt(result.pc).toString(16)
           + ", dispatches=" + result.dispatches + ", callDepth=" + result.callDepth
-          + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + ")");
+          + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + probe + ")");
       }
       return Object.freeze({
         x0: readRegister(0),
@@ -349,22 +354,43 @@ export function createGuestExecutionRuntime({
     }
   }
 
-  async function initialize() {
+  async function initialize(options = {}) {
     assertOpen();
     if (!librarySet) throw new Error("No linked ELF library set was supplied; constructors cannot be run");
     if (initialized || initializationFailed) throw new Error("Guest library initialization has already been attempted");
     if (finalized) throw new Error("Guest runtime has already been finalized");
+    const tolerateErrors = options?.tolerateErrors !== false;
+    const errors = [];
     try {
       for (const library of librarySet.initializationOrder) {
         if (library.external) continue;
-        if (library.init !== null) await invokeGuest(library.init);
-        for (const address of library.initArray) await invokeGuest(address);
+        const runOne = async (address, kind) => {
+          try {
+            await invokeGuest(address);
+          } catch (error) {
+            const msg = error?.message || String(error);
+            errors.push({ library: library.name || library.path || null, kind, address: "0x" + BigInt(address).toString(16), message: msg });
+            if (!tolerateErrors) throw error;
+            if (typeof console !== "undefined" && console.warn) {
+              console.warn("[guest-init] tolerated " + kind + " failure for " + (library.name || library.path || "library") + " @0x" + BigInt(address).toString(16) + ": " + msg);
+            }
+          }
+        };
+        if (library.init !== null) {
+          if (typeof console !== "undefined" && console.warn) console.warn("[guest-init] init " + (library.name || library.path || "library") + " @0x" + BigInt(library.init).toString(16));
+          await runOne(library.init, "init");
+        }
+        for (const address of library.initArray) {
+          if (typeof console !== "undefined" && console.warn) console.warn("[guest-init] init_array " + (library.name || library.path || "library") + " @0x" + BigInt(address).toString(16));
+          await runOne(address, "init_array");
+        }
       }
       initialized = true;
-      return true;
+      return { ok: true, errors };
     } catch (error) {
       // Constructors are not safely restartable after partial execution.
       initializationFailed = true;
+      error.initErrors = errors;
       throw error;
     }
   }

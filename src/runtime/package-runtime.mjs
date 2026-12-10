@@ -273,11 +273,15 @@ export async function createPackagedGuestRuntime({
   });
   const bionicAssetImports = assetManager.register(runtime, importStubs);
   const fallbackImportLog = new Set();
-  const fallbackImports = runtime.registerFallbackImports((stub, guestAddress) => {
+  const fallbackImports = runtime.registerFallbackImports((stub, guestAddress, context) => {
     const symbol = stub?.symbol ?? stub?.name ?? ("0x" + guestAddress.toString(16));
-    if (fallbackImportLog.has(symbol)) return;
-    fallbackImportLog.add(symbol);
-    logFileOutput(5, "[imports] fallback stub invoked: " + symbol + " @0x" + guestAddress.toString(16));
+    if (!fallbackImportLog.has(symbol)) {
+      fallbackImportLog.add(symbol);
+      logFileOutput(5, "[imports] fallback stub invoked: " + symbol + " @0x" + guestAddress.toString(16));
+    }
+    if (symbol === "abort" || symbol === "__stack_chk_fail" || symbol === "__assert_fail" || symbol === "__assert2") {
+      throw new Error("Guest called " + symbol + " (fallback stub)");
+    }
   });
   if (fallbackImports.registered > 0) {
     logFileOutput(5, "[imports] registered " + fallbackImports.registered + " fallback import stubs (return 0)");
