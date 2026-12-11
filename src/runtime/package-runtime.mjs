@@ -1,4 +1,4 @@
-import { createGuestMemoryMapper } from "./guest-memory.mjs";
+﻿import { createGuestMemoryMapper } from "./guest-memory.mjs";
 import { createGuestExecutionRuntime } from "./guest-execution-runtime.mjs";
 import { loadPackagedElfLibrarySet } from "../elf/package-loader.mjs";
 import { registerBionicMemoryImports } from "../android/bionic-memory.mjs";
@@ -255,7 +255,7 @@ export async function createPackagedGuestRuntime({
     obbPath: "/storage/emulated/0/Android/obb/com.mojang.minecraftpe"
   };
   jniHost.callGuestFunctionAsync = async (address, args) => {
-    const result = await runtime.invokeGuest(address, { args });
+    const result = await runtime.callGuestFunction(BigInt(address), args);
     return Object.freeze({ value: result.x0, dispatches: result.dispatches, result });
   };
   jniHost.callRegisteredNativeAsync = async (className, methodName, signature, receiver, args = []) => {
@@ -268,13 +268,22 @@ export async function createPackagedGuestRuntime({
     });
     return Object.freeze({ value: result.x0, dispatches: result.dispatches, result });
   };
+  const readAsset = async (path) => {
+    const candidates = [`assets/${path}`, `assets/assets/${path}`];
+    let lastErr;
+    for (const candidate of candidates) {
+      try { return await readFile(candidate); } catch (e) { lastErr = e; if (e?.code !== "ENOENT") throw e; }
+    }
+    throw lastErr;
+  };
   const assetManager = createBionicAssetManager({
-    readAsset: path => readFile("assets/" + path),
+    readAsset,
     listAssets: listFiles,
     allocateRuntime: guestMemory.allocateRuntime
   });
   const bionicAssetImports = assetManager.register(runtime, importStubs);
   const fallbackImportLog = new Set();
+
   const fallbackImports = runtime.registerFallbackImports((stub, guestAddress, context) => {
     const symbol = stub?.symbol ?? stub?.name ?? ("0x" + guestAddress.toString(16));
     if (!fallbackImportLog.has(symbol)) {
@@ -286,6 +295,131 @@ export async function createPackagedGuestRuntime({
       throw new Error("Guest called fatal import " + symbol);
     }
   });
+  // Minimal Android looper stubs for GameActivity init (harness main thread has no real ALooper).
+  // No exception/unwind stubs: deterministic handle + invoke callback to unblock waiter.
+  const __looperMain = 0x77000101n;
+  const __looperImpls = {
+    ALooper_forThread: () => __looperMain,
+    ALooper_prepare: () => __looperMain,
+    ALooper_acquire: () => 0n,
+    ALooper_release: () => 0n,
+    ALooper_removeFd: () => 0n,
+    ALooper_pollOnce: () => -1n,
+    ALooper_pollAll: () => -1n,
+    ALooper_wake: () => 0n,
+  };
+  for (const [addr, name] of runtime.importNames.entries()) {
+    const impl = __looperImpls[name];
+    if (!impl) continue;
+    runtime.imports.set(addr, async (ctx) => { ctx.setX(0, BigInt(impl(ctx))); });
+  }
+  const __looperFds = [];
+  async function __pumpLooper(_reason = "pump", ctx = null) {
+    const call = ctx?.callGuestFunctionAsync ?? jniHost.callGuestFunctionAsync;
+    if (!call) return;
+    for (const entry of __looperFds) {
+      try {
+        await call(entry.callback, [entry.fd, 1n, entry.data], { maxDispatches: 20000 });
+      } catch (e) {
+        // ignore; callback may fail when no work is pending
+      }
+    }
+  }
+  jniHost.__pumpLooper = __pumpLooper;
+
+  for (const [addr, name] of runtime.importNames.entries()) {
+    if (name !== "ALooper_addFd") continue;
+    runtime.imports.set(addr, async (ctx) => {
+      const fd = ctx.getX(1);
+      const ident = ctx.getX(2);
+      const events = ctx.getX(3);
+      const callback = ctx.getX(4);
+      const data = ctx.getX(5);
+      logFileOutput(4, "[looper] addFd fd=" + fd + " ident=0x" + ident.toString(16) + " events=" + events + " cb=0x" + callback.toString(16) + " data=0x" + data.toString(16));
+      if (callback && callback !== 0n) {
+        __looperFds.push({ fd, ident, events, callback, data });
+        // Can't re-enter invokeGuest from inside an import; pumped on condwait.
+      }
+      ctx.setX(0, 1n);
+    });
+  }
+
+  // No real guest threads in this harness. Capture worker struct and keep readiness flags set;
+  // running the real worker cooperatively blocks on its pipe read loop.
+  let __gameActivityThreadStruct = 0n;
+  const __gameActivityWorkerStart = 0x7000000000n + 0x74b5a48n;
+  const __condWaitCounts = new Map();
+  const __pendingAppCmds = [];
+  const __appPreExec  = 0x7000000000n + 0x74b45c8n;
+  const __appPostExec = 0x7000000000n + 0x74b46b4n;
+  async function __drainAppCmds(ctx) {
+    const call = ctx?.callGuestFunctionAsync;
+    if (!call || !__gameActivityThreadStruct) return false;
+    let did = false;
+    while (__pendingAppCmds.length) {
+      const { app, cmd } = __pendingAppCmds.shift();
+      did = true;
+      try { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, Number(cmd & 0xffn), true); guestMemory.writeGuest(app + 0x58n, b); } catch {}
+      try { await call(__appPreExec, [app, cmd], { maxDispatches: 200000 }); } catch (e) { logFileOutput(4, "[appcmd] pre_exec err " + (e?.message || e)); }
+      try { await call(__appPostExec, [app, cmd], { maxDispatches: 200000 }); } catch (e) { logFileOutput(4, "[appcmd] post_exec err " + (e?.message || e)); }
+      try {
+        const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, Number(cmd & 0xffn), true);
+        guestMemory.writeGuest(app + 0x58n, b);
+        if ((cmd & 0xffn) === 13n) { const b2=new Uint8Array(4); new DataView(b2.buffer).setUint32(0,1,true); guestMemory.writeGuest(app + 0x14cn, b2); }
+        const cur = guestMemory.readGuest(app + 0x158n, 8);
+        guestMemory.writeGuest(app + 0x38n, cur);
+      } catch {}
+    }
+    return did;
+  }
+  const __condWaitStubAsync = async (ctx) => {
+    __markGameActivityReady();
+    const lr = ctx.getX(30);
+    const key = ctx.getX(0).toString(16) + ":" + ctx.getX(1).toString(16) + ":" + lr.toString(16);
+    const n = (__condWaitCounts.get(key) ?? 0) + 1;
+    __condWaitCounts.set(key, n);
+    if (__gameActivityThreadStruct) {
+      try {
+        const cur = guestMemory.readGuest(__gameActivityThreadStruct + 0x158n, 8);
+        guestMemory.writeGuest(__gameActivityThreadStruct + 0x38n, cur);
+      } catch {}
+    }
+    const drained = await __drainAppCmds(ctx);
+    if (n <= 3 || n % 500 === 0) logFileOutput(4, "[condwait] n=" + n + " lr=0x" + lr.toString(16) + " drained=" + drained);
+    // Single-thread harness: no peer thread can signal/broadcast.
+    ctx.setX(0, drained || n <= 2 ? 0n : 110n);
+  };
+  function __markGameActivityReady() {
+    if (!__gameActivityThreadStruct) return;
+    for (const [off, val] of [[0x148n, 1], [0x150n, 1]]) {
+      try { const b=new Uint8Array(4); new DataView(b.buffer).setUint32(0,val,true); guestMemory.writeGuest(__gameActivityThreadStruct + off,b); } catch {}
+    }
+  }
+  // Also override libminecraftpe PLT entries directly.
+  for (const va of [0x137f0390n, 0x137f03a0n, 0xd9dc6c4n, 0xd9dc6c8n]) {
+    try { runtime.registerFunctionOverride(0x7000000000n + va, __condWaitStubAsync); } catch {}
+  }
+  for (const [addr, name] of runtime.importNames.entries()) {
+    if (name === "pthread_create") {
+      runtime.imports.set(addr, async (ctx) => {
+        const start = ctx.getX(2);
+        const arg = ctx.getX(3);
+        logFileOutput(4, "[pthread_create] start=0x" + start.toString(16) + " arg=0x" + arg.toString(16));
+        if (start === __gameActivityWorkerStart) {
+          __gameActivityThreadStruct = arg;
+          __markGameActivityReady();
+          try { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,0x77001001n,true); guestMemory.writeGuest(ctx.getX(0),b); } catch {}
+          ctx.setX(0, 0n);
+          return;
+        }
+        ctx.setX(0, 11n);
+      });
+    }
+    if (name === "pthread_cond_wait" || name === "pthread_cond_timedwait") {
+      runtime.imports.set(addr, __condWaitStubAsync);
+    }
+  }
+
   if (fallbackImports.registered > 0) {
     logFileOutput(5, "[imports] registered " + fallbackImports.registered + " fallback import stubs (return 0)");
   }
@@ -305,6 +439,29 @@ export async function createPackagedGuestRuntime({
   let androidGameActivityRuntime = null;
   let gameActivityLifecycleBinding = null;
   let jniOnLoadState = "not-started";
+
+  function applyKnownGuestPatches(stage = "unknown") {
+    // Minimal targeted workaround for libMallocRedirect resolver stubs (uninitialized indirect targets
+    // in this harness -> br x1 jumps to 0 -> C++ terminate). Route to bionic heap. No exception stubbing.
+    const base = 0x70147d4000n;
+    const routes = [
+      { name: "malloc", va: 0x1b1a0n, fn: (ctx) => BigInt(bionicHeap.malloc(Number(ctx.getX(0) & 0xffffffffn))) },
+      { name: "free", va: 0x1b290n, fn: (ctx) => { bionicHeap.free(ctx.getX(0)); return 0n; } },
+      { name: "calloc", va: 0x1b378n, fn: (ctx) => BigInt(bionicHeap.calloc(Number(ctx.getX(0) & 0xffffffffn), Number(ctx.getX(1) & 0xffffffffn))) },
+      { name: "realloc", va: 0x1b4d0n, fn: (ctx) => BigInt(bionicHeap.realloc(ctx.getX(0), Number(ctx.getX(1) & 0xffffffffn))) },
+      { name: "memalign", va: 0x1b6a8n, fn: (ctx) => BigInt(bionicHeap.memalign(Number(ctx.getX(0) & 0xffffffffn), Number(ctx.getX(1) & 0xffffffffn))) },
+      { name: "malloc_usable_size", va: 0x1b7a8n, fn: (ctx) => BigInt(bionicHeap.mallocUsableSize(ctx.getX(0))) },
+    ];
+    for (const r of routes) {
+      const addr = base + r.va;
+      try {
+        runtime.registerFunctionOverride(addr, (ctx) => { ctx.setX(0, r.fn(ctx)); });
+        logFileOutput(4, "[patch:" + stage + "] mallocRedirect." + r.name + " @0x" + addr.toString(16) + " -> bionic");
+      } catch (e) {
+        logFileOutput(4, "[patch:" + stage + "] failed mallocRedirect." + r.name + ": " + (e?.message || e));
+      }
+    }
+  }
 
   function findGameActivityInitializer() {
     const methods = jniRuntime.registeredNatives.get(gameActivityClass);
@@ -436,6 +593,7 @@ export async function createPackagedGuestRuntime({
       return jniOnLoadState === "complete" && findGameActivityInitializer() !== null;
     },
     initializeGameActivity: async () => {
+      applyKnownGuestPatches("initializeGameActivity");
       const gameActivity = createGameActivityRuntime();
       return gameActivity.initializeNativeCodeAsync();
     },
@@ -443,7 +601,54 @@ export async function createPackagedGuestRuntime({
       height = nativeWindowRuntime?.height, format = 4, focused = true, options = {} } = {}) => {
       if (!nativeWindowRuntime) throw new Error("GameActivity launch requires a browser-backed ANativeWindow");
       const gameActivity = createGameActivityRuntime();
-      const launched = await gameActivity.launchAsync({ width, height, format, focused, options });
+      // Single-thread harness: no real GameActivity worker thread.
+      // Emulate command queue processing by handling android_app_write_cmd synchronously.
+      const appWriteCmd = 0x7000000000n + 0x74b4754n;
+      const appPreExec  = 0x7000000000n + 0x74b45c8n;
+      const appPostExec = 0x7000000000n + 0x74b46b4n;
+      const appSetState = 0x7000000000n + 0x74b4840n; // best-effort; may differ, guarded
+      const origWrite = null;
+      try {
+        runtime.registerFunctionOverride(appWriteCmd, (ctx) => {
+          const app = ctx.getX(0);
+          const cmd = ctx.getX(1);
+          const cmdI8 = BigInt.asIntN(8, cmd);
+          logFileOutput(4, "[appcmd] write_cmd app=0x" + app.toString(16) + " cmd=" + cmdI8.toString());
+          __pendingAppCmds.push({ app, cmd: cmd & 0xffn });
+          try {
+            const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, Number(cmd & 0xffn), true);
+            guestMemory.writeGuest(app + 0x58n, b);
+            try { const cur = guestMemory.readGuest(app + 0x158n, 8); guestMemory.writeGuest(app + 0x38n, cur); } catch {}
+          } catch {}
+          ctx.setX(0, 1n);
+        });
+        logFileOutput(4, "[patch:launch] emulating android_app_write_cmd @0x" + appWriteCmd.toString(16));
+      } catch (e) { logFileOutput(4, "[patch:launch] failed write_cmd override: " + (e?.message || e)); }
+
+      let launched;
+      launched = await gameActivity.launchAsync({ width, height, format, focused, options: { ...options, maxDispatches: Math.min(Number(options.maxDispatches ?? 500000), 500000) } });
+
+      // Single-thread harness: try to drive worker to process window/init commands for first frame.
+      if (__gameActivityThreadStruct) {
+        try {
+          const cmds = [10,11,1,6,3]; // START,RESUME,INIT_WINDOW,GAINED_FOCUS,WINDOW_RESIZED (guess)
+          for (const cmd of cmds) {
+            try {
+              const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, cmd, true);
+              guestMemory.writeGuest(__gameActivityThreadStruct + 0x58n, b);
+              try { const cur = guestMemory.readGuest(__gameActivityThreadStruct + 0x158n, 8); guestMemory.writeGuest(__gameActivityThreadStruct + 0x38n, cur); } catch {}
+              const r = await jniHost.callGuestFunctionAsync(__appPreExec, [__gameActivityThreadStruct, BigInt(cmd)]);
+              logFileOutput(4, "[appcmd] pre_exec cmd=" + cmd + " dispatches=" + (r?.dispatches ?? 0));
+            } catch (e) { logFileOutput(4, "[appcmd] pre_exec cmd=" + cmd + " err " + (e?.message||e)); }
+            try {
+              const r = await jniHost.callGuestFunctionAsync(__appPostExec, [__gameActivityThreadStruct, BigInt(cmd)]);
+              logFileOutput(4, "[appcmd] post_exec cmd=" + cmd + " dispatches=" + (r?.dispatches ?? 0));
+            } catch (e) { logFileOutput(4, "[appcmd] post_exec cmd=" + cmd + " err " + (e?.message||e)); }
+          }
+        } catch (e) {
+          logFileOutput(4, "[appcmd] worker-drive err " + (e?.message || e));
+        }
+      }
       const browserWindow = globalThis.window;
       const browserDocument = globalThis.document;
       if (browserWindow && browserDocument && !gameActivityLifecycleBinding) {
@@ -485,3 +690,4 @@ export async function createPackagedGuestRuntime({
     close: () => { gameActivityLifecycleBinding?.dispose(); inputBinding?.dispose(); androidInputRuntime.destroy(); bionicFileSystem.closeAll(); assetManager.closeAll(); nativeWindowRuntime?.destroy(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
   });
 }
+

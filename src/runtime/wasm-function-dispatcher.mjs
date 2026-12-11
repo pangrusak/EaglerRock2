@@ -203,7 +203,8 @@ export function createWasmFunctionDispatcher({
         if (topLevel && !rootReturn) {
           return { executed, returned: false, reason: "override-entry", pc, dispatches, callDepth: 0 };
         }
-        const callerLr = topLevel ? null : callStack.pop();
+        const callerFrame = topLevel ? null : callStack.pop();
+        const callerLr = callerFrame && typeof callerFrame === "object" ? callerFrame.savedLr : callerFrame;
         const context = createGuestContext
           ? createGuestContext({ statePointer, callStack, pc, dispatches })
           : (() => {
@@ -230,7 +231,7 @@ export function createWasmFunctionDispatcher({
           return { executed: true, returned: true, reason: "override-return", pc: returnAddress, nextPc: returnAddress, dispatches, callDepth: 0 };
         }
         if (returnAddress === 0n) throw new Error("Override handler returned with invalid zero return address");
-        setX(30, callerLr);
+        if (callerLr !== null && callerLr !== undefined) setX(30, callerLr);
         setStatus(0);
         continue;
       }
@@ -269,7 +270,9 @@ export function createWasmFunctionDispatcher({
               if (topLevel) {
                 return { executed: true, returned: true, reason: "null-pc-return", pc: lr, nextPc: lr, dispatches, callDepth: 0, lastBatch, lastPc };
               }
-              setX(30, callStack.pop());
+              // Reconcile shadow stack without forcing guest LR.
+              const idx = callStack.lastIndexOf(lr);
+              if (idx !== -1) callStack.length = idx;
               setStatus(0);
               continue;
             }
@@ -299,7 +302,8 @@ export function createWasmFunctionDispatcher({
           if (typeof onDispatch === "function") onDispatch({ type: "import-entry", pc, nextPc: pc, dispatches, callDepth: 0 });
           return { executed, returned: false, reason: "import-entry", pc, dispatches, callDepth: 0 };
         }
-        const callerLr = topLevel ? null : callStack.pop();
+        const callerFrame = topLevel ? null : callStack.pop();
+        const callerLr = callerFrame && typeof callerFrame === "object" ? callerFrame.savedLr : callerFrame;
         const context = createGuestContext
           ? createGuestContext({ statePointer, callStack, pc, dispatches })
           : (() => {
@@ -338,7 +342,7 @@ export function createWasmFunctionDispatcher({
           }
           if (returnAddress === 0n) throw new Error("Host import has an invalid zero return address");
           setPc(returnAddress);
-          setX(30, callerLr);
+          if (callerLr !== null && callerLr !== undefined) setX(30, callerLr);
           setStatus(0);
           continue;
         }
@@ -347,7 +351,7 @@ export function createWasmFunctionDispatcher({
           return { executed: true, returned: true, reason: "import-return", pc: returnAddress, nextPc: returnAddress, dispatches, callDepth: 0 };
         }
         if (returnAddress === 0n) throw new Error("Host import has an invalid zero return address");
-        setX(30, callerLr);
+        if (callerLr !== null && callerLr !== undefined) setX(30, callerLr);
         setStatus(0);
         continue;
       }
@@ -387,14 +391,46 @@ export function createWasmFunctionDispatcher({
       const nextPc = getPc();
 
       if (handoff === 1n) {
-        callStack.push(previousLr);
+        // Save caller's LR; the batch already set x30=returnSite and pc=callee.
+        callStack.push({ savedLr: previousLr, returnSite: getX(30) });
         continue;
       }
       if (handoff === 2n) {
-        if (callStack.length === 0) {
-          return { executed: true, returned: true, reason: "guest-return", pc: nextPc, nextPc, dispatches, callDepth: 0, batch: batch.index };
+        const retTarget = nextPc;
+        if (retTarget === RETURN_SENTINEL || (callStack.length === 0 && (retTarget === 0n || retTarget === RETURN_SENTINEL))) {
+          return { executed: true, returned: true, reason: "guest-return", pc: retTarget, nextPc: retTarget, dispatches, callDepth: callStack.length, batch: batch.index };
         }
-        setX(30, callStack.pop());
+        if (callStack.length === 0) {
+          return { executed: true, returned: true, reason: "guest-return", pc: retTarget, nextPc: retTarget, dispatches, callDepth: 0, batch: batch.index };
+        }
+        const top = callStack[callStack.length - 1];
+        const topReturnSite = (top && typeof top === "object") ? top.returnSite : top;
+        const topSavedLr = (top && typeof top === "object") ? top.savedLr : top;
+        if (retTarget === topReturnSite) {
+          // Normal return: restore caller's LR.
+          callStack.pop();
+          setX(30, topSavedLr);
+          setStatus(0);
+          continue;
+        }
+        // Non-matching return target: likely C++ unwind/longjmp landing pad.
+        // Find matching frame if one exists; otherwise keep guest LR/PC as-is.
+        let found = -1;
+        for (let i = callStack.length - 1; i >= 0; i--) {
+          const f = callStack[i];
+          const rs = (f && typeof f === "object") ? f.returnSite : f;
+          if (rs === retTarget) { found = i; break; }
+        }
+        if (found !== -1) {
+          const frame = callStack[found];
+          callStack.length = found;
+          const saved = (frame && typeof frame === "object") ? frame.savedLr : frame;
+          setX(30, saved);
+        } else {
+          // Unknown unwind/abnormal target: do not clobber guest LR/PC.
+          // Drop stale shadow frames so future normal calls can resync cleanly.
+          callStack.length = 0;
+        }
         setStatus(0);
         continue;
       }
@@ -472,7 +508,7 @@ export function createWasmFunctionDispatcher({
           if (topLevel) {
             return { executed: true, returned: true, reason: "stalled-fallback-return", pc: lr, nextPc: lr, dispatches, callDepth: 0, batch: batch.index };
           }
-          setX(30, callStack.pop());
+          { const f = callStack.pop(); const saved = (f && typeof f === "object") ? f.savedLr : f; if (saved !== undefined) setX(30, saved); }
           setStatus(0);
           continue;
         }

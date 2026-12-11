@@ -119,6 +119,22 @@ export function createBionicFileSystem({
     [2, { kind: "stderr", offset: 0n }]
   ]);
   let nextFd = 3;
+
+  function allocFd(file) {
+    let fd = nextFd;
+    while (descriptors.has(fd) || standard.has(fd)) fd++;
+    if (fd >= 3 + maximumOpenFiles) throw Object.assign(new Error("Open file descriptor limit reached"), { errno: EMFILE });
+    nextFd = fd + 1;
+    descriptors.set(fd, file);
+    return fd;
+  }
+
+  function createPipe() {
+    const buffer = { chunks: [], closedRead: false, closedWrite: false };
+    const rfd = allocFd({ kind: "pipe-r", pipe: buffer, offset: 0n, readable: true, writable: false });
+    const wfd = allocFd({ kind: "pipe-w", pipe: buffer, offset: 0n, readable: false, writable: true });
+    return [rfd, wfd];
+  }
   let cwd = "/";
   let mask = 0o022;
 
@@ -212,6 +228,20 @@ export function createBionicFileSystem({
       if (length) guest.writeGuest(buffer, new Uint8Array(length));
       return length;
     }
+    if (file.kind === "pipe-r") {
+      const length = asCount(count);
+      if (file.pipe.chunks.length === 0) {
+        if (file.pipe.closedWrite) return 0;
+        throw Object.assign(new Error("Pipe empty"), { errno: 11 }); // EAGAIN
+      }
+      const head = file.pipe.chunks[0];
+      const take = Math.min(length, head.length);
+      const out = head.slice(0, take);
+      file.pipe.chunks[0] = take === head.length ? null : head.slice(take);
+      if (file.pipe.chunks[0] === null) file.pipe.chunks.shift();
+      if (out.length) guest.writeGuest(buffer, out);
+      return out.length;
+    }
     if (!file.readable) throw Object.assign(new Error("Descriptor is not readable"), { errno: EBADF });
     const length = asCount(count);
     const at = offset === null ? file.offset : asOffset(offset);
@@ -234,6 +264,12 @@ export function createBionicFileSystem({
     }
     if (number === 0) throw Object.assign(new Error("Cannot write to input descriptor"), { errno: EBADF });
     const file = getFile(number);
+    if (file.kind === "pipe-w") {
+      if (file.pipe.closedRead) throw Object.assign(new Error("Broken pipe"), { errno: EPIPE });
+      const bytes = length ? guest.readGuest(buffer, length) : new Uint8Array();
+      if (bytes.length) file.pipe.chunks.push(bytes instanceof Uint8Array ? bytes.slice() : new Uint8Array(bytes));
+      return length;
+    }
     if (file.kind === "null" || file.kind === "zero") return length;
     if (!file.writable) throw Object.assign(new Error("Descriptor is not writable"), { errno: EBADF });
     const at = offset === null ? (file.append ? BigInt(file.bytes.length) : file.offset) : asOffset(offset);
@@ -553,9 +589,11 @@ export function createBionicFileSystem({
     return true;
   }
 
+  function pipe() { return createPipe(); }
+
   return Object.freeze({
     open, openAt, read, write, seek, close, stat, statAt, statFd, access, accessAt, getcwd, chdir, unlink, unlinkAt, rename, renameAt, mkdir, mkdirAt, rmdir, fsync, truncate,
-    writeFile, createFile, statInfo, statInfoAsync, primePackageAssets, primeStorage,
+    writeFile, createFile, statInfo, statInfoAsync, primePackageAssets, primeStorage, pipe,
     stats: () => Object.freeze({ openFiles: descriptors.size, overlayFiles: overlay.size, deletedFiles: deleted.size }),
     closeAll
   });
@@ -568,6 +606,20 @@ export function registerBionicFileImports(runtime, fileSystem, importStubs) {
   }
   if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
   const handlers = {
+    pipe(guest) {
+      try {
+        const out = guest.getX(0);
+        const [rfd, wfd] = fileSystem.pipe();
+        const bytes = new Uint8Array(8);
+        const dv = new DataView(bytes.buffer);
+        dv.setInt32(0, rfd, true); dv.setInt32(4, wfd, true);
+        guest.writeGuest(out, bytes);
+        guest.setX(0, 0n);
+      } catch (e) { errno(guest, e.errno ?? EINVAL); }
+    },
+    pipe2(guest) { return handlers.pipe(guest); },
+    fcntl(guest) { guest.setX(0, 0n); },
+    __fcntl_real(guest) { guest.setX(0, 0n); },
     async open(guest) { try { guest.setX(0, BigInt(await fileSystem.open(cString(guest, guest.getX(0)), guest.getX(1), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? (e instanceof TypeError ? EFAULT : EINVAL)); } },
     async open64(guest) { return handlers.open(guest); },
     async __open_2(guest) { return handlers.open(guest); },

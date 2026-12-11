@@ -222,11 +222,14 @@ export function createGuestExecutionRuntime({
 
   function createGuestContext() {
     const current = () => new DataView(memory.buffer);
+    const vregs = Array.from({ length: 32 }, () => ({ low: 0n, high: 0n }));
     return Object.freeze({
       memory,
       get activeThreadContext() { return activeThreadContext; },
       getX: index => readRegister(index),
       setX: (index, value) => writeRegister(index, value),
+      getV: (index) => vregs[index & 31] ?? { low: 0n, high: 0n },
+      setV: (index, low, high = 0n) => { const i = index & 31; vregs[i] = { low: BigInt(low) & 0xffffffffffffffffn, high: BigInt(high) & 0xffffffffffffffffn }; },
       getPc: () => current().getBigUint64(statePointer + PC_OFFSET, true),
       setPc: value => current().setBigUint64(statePointer + PC_OFFSET, asUint64(value, "PC"), true),
       getSp: () => current().getBigUint64(statePointer + SP_OFFSET, true),
