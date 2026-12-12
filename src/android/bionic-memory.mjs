@@ -28,6 +28,95 @@ function readCString(guest, address, limit = MAX_C_STRING) {
   return { bytes: Uint8Array.from(bytes), terminated: false };
 }
 
+function readGuestU64(guest, address) {
+  const b = guest.readGuest(BigInt(address), 8);
+  return new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0, true);
+}
+function readGuestI32(guest, address) {
+  const b = guest.readGuest(BigInt(address), 4);
+  return new DataView(b.buffer, b.byteOffset, 4).getInt32(0, true);
+}
+
+function createAarch64VaListReader(guest, vaListPtr) {
+  const base = BigInt(vaListPtr);
+  let stack = readGuestU64(guest, base);
+  const grTop = readGuestU64(guest, base + 8n);
+  let grOffs = readGuestI32(guest, base + 24n); // negative offset from gr_top
+  const nextGp = () => {
+    if (grOffs < 0) {
+      const ptr = grTop + BigInt(grOffs);
+      grOffs += 8;
+      return readGuestU64(guest, ptr);
+    }
+    const ptr = stack;
+    stack += 8n;
+    return readGuestU64(guest, ptr);
+  };
+  return { nextGp };
+}
+
+function formatGuestPrintf(guest, fmtPtr, getArg) {
+  const fmt = readCString(guest, fmtPtr, 64 * 1024).bytes;
+  let out = "";
+  for (let i = 0; i < fmt.length; i++) {
+    const ch = fmt[i];
+    if (ch !== 0x25 /* % */) { out += String.fromCharCode(ch); continue; }
+    i++;
+    if (i >= fmt.length) { out += "%"; break; }
+    // flags/width/precision
+    while (i < fmt.length && "-+ #0".includes(String.fromCharCode(fmt[i]))) i++;
+    while (i < fmt.length && ((fmt[i] >= 0x30 && fmt[i] <= 0x39) || fmt[i] === 0x2a /* * */)) {
+      if (fmt[i] === 0x2a) getArg();
+      i++;
+    }
+    if (i < fmt.length && fmt[i] === 0x2e /* . */) {
+      i++;
+      while (i < fmt.length && ((fmt[i] >= 0x30 && fmt[i] <= 0x39) || fmt[i] === 0x2a)) { if (fmt[i] === 0x2a) getArg(); i++; }
+    }
+    // length
+    let longCount = 0;
+    let isSizeT = false;
+    while (i < fmt.length && "hljztL".includes(String.fromCharCode(fmt[i]))) {
+      const lc = String.fromCharCode(fmt[i]);
+      if (lc === "l") longCount++;
+      if (lc === "z" || lc === "j" || lc === "t") isSizeT = true;
+      i++;
+    }
+    if (i >= fmt.length) break;
+    const spec = String.fromCharCode(fmt[i]);
+    if (spec === "%") { out += "%"; continue; }
+    const arg = getArg();
+    switch (spec) {
+      case "s": {
+        if (arg === 0n) { out += "(null)"; break; }
+        try { out += Buffer.from(readCString(guest, arg, 1024 * 1024).bytes).toString("utf8"); }
+        catch { out += "<invalid>"; }
+        break;
+      }
+      case "d": case "i": out += String(BigInt.asIntN(64, arg)); break;
+      case "u": out += String(BigInt.asUintN(64, arg)); break;
+      case "x": out += BigInt.asUintN(64, arg).toString(16); break;
+      case "X": out += BigInt.asUintN(64, arg).toString(16).toUpperCase(); break;
+      case "p": out += "0x" + BigInt.asUintN(64, arg).toString(16); break;
+      case "c": out += String.fromCharCode(Number(arg & 0xffn)); break;
+      default:
+        out += "%" + spec;
+        break;
+    }
+  }
+  return out;
+}
+
+function writeFormattedString(guest, dst, size, text) {
+  const bytes = Buffer.from(text, "utf8");
+  if (size > 0 && dst !== 0n) {
+    const n = Math.min(bytes.length, size - 1);
+    guest.writeGuest(dst, bytes.subarray(0, n));
+    guest.writeGuest(dst + BigInt(n), new Uint8Array([0]));
+  }
+  return BigInt(bytes.length);
+}
+
 function writeBytes(guest, address, bytes) {
   if (bytes.byteLength > 0) guest.writeGuest(address, bytes);
 }
@@ -357,8 +446,16 @@ export function registerBionicMemoryImports(runtime, importStubs) {
     __vsnprintf_chk(guest) {
       const dst = guest.getX(0);
       const size = lengthArgument(guest.getX(1), "vsnprintf size");
-      if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
-      returnValue(guest, 0n);
+      const fmt = guest.getX(3);
+      const vaList = guest.getX(4);
+      try {
+        const reader = createAarch64VaListReader(guest, vaList);
+        const text = formatGuestPrintf(guest, fmt, () => reader.nextGp());
+        returnValue(guest, writeFormattedString(guest, dst, size, text));
+      } catch {
+        if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+        returnValue(guest, 0n);
+      }
     },
     __vsprintf_chk(guest) {
       const dst = guest.getX(0);
@@ -368,8 +465,15 @@ export function registerBionicMemoryImports(runtime, importStubs) {
     __snprintf_chk(guest) {
       const dst = guest.getX(0);
       const size = lengthArgument(guest.getX(1), "snprintf size");
-      if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
-      returnValue(guest, 0n);
+      const fmt = guest.getX(4);
+      try {
+        let i = 5;
+        const text = formatGuestPrintf(guest, fmt, () => guest.getX(i++));
+        returnValue(guest, writeFormattedString(guest, dst, size, text));
+      } catch {
+        if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+        returnValue(guest, 0n);
+      }
     },
     __sprintf_chk(guest) {
       const dst = guest.getX(0);
@@ -379,8 +483,15 @@ export function registerBionicMemoryImports(runtime, importStubs) {
     snprintf(guest) {
       const dst = guest.getX(0);
       const size = lengthArgument(guest.getX(1), "snprintf size");
-      if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
-      returnValue(guest, 0n);
+      const fmt = guest.getX(2);
+      try {
+        let i = 3;
+        const text = formatGuestPrintf(guest, fmt, () => guest.getX(i++));
+        returnValue(guest, writeFormattedString(guest, dst, size, text));
+      } catch {
+        if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+        returnValue(guest, 0n);
+      }
     },
     sprintf(guest) {
       const dst = guest.getX(0);
@@ -390,8 +501,16 @@ export function registerBionicMemoryImports(runtime, importStubs) {
     vsnprintf(guest) {
       const dst = guest.getX(0);
       const size = lengthArgument(guest.getX(1), "vsnprintf size");
-      if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
-      returnValue(guest, 0n);
+      const fmt = guest.getX(2);
+      const vaList = guest.getX(3);
+      try {
+        const reader = createAarch64VaListReader(guest, vaList);
+        const text = formatGuestPrintf(guest, fmt, () => reader.nextGp());
+        returnValue(guest, writeFormattedString(guest, dst, size, text));
+      } catch {
+        if (size > 0 && dst !== 0n) guest.writeGuest(dst, new Uint8Array([0]));
+        returnValue(guest, 0n);
+      }
     },
     vsprintf(guest) {
       const dst = guest.getX(0);
