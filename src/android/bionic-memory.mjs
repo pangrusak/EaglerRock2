@@ -75,11 +75,11 @@ function formatGuestPrintf(guest, fmtPtr, getArg) {
     }
     // length
     let longCount = 0;
-    let isSizeT = false;
+    let sizeT = false;
     while (i < fmt.length && "hljztL".includes(String.fromCharCode(fmt[i]))) {
       const lc = String.fromCharCode(fmt[i]);
       if (lc === "l") longCount++;
-      if (lc === "z" || lc === "j" || lc === "t") isSizeT = true;
+      if (lc === "z" || lc === "j" || lc === "t") sizeT = true;
       i++;
     }
     if (i >= fmt.length) break;
@@ -93,10 +93,18 @@ function formatGuestPrintf(guest, fmtPtr, getArg) {
         catch { out += "<invalid>"; }
         break;
       }
-      case "d": case "i": out += String(BigInt.asIntN(64, arg)); break;
-      case "u": out += String(BigInt.asUintN(64, arg)); break;
-      case "x": out += BigInt.asUintN(64, arg).toString(16); break;
-      case "X": out += BigInt.asUintN(64, arg).toString(16).toUpperCase(); break;
+      case "d": case "i":
+        out += String((longCount >= 2 || sizeT) ? BigInt.asIntN(64, arg) : BigInt.asIntN(32, arg));
+        break;
+      case "u":
+        out += String((longCount >= 2 || sizeT) ? BigInt.asUintN(64, arg) : BigInt.asUintN(32, arg));
+        break;
+      case "x":
+        out += ((longCount >= 2 || sizeT) ? BigInt.asUintN(64, arg) : BigInt.asUintN(32, arg)).toString(16);
+        break;
+      case "X":
+        out += ((longCount >= 2 || sizeT) ? BigInt.asUintN(64, arg) : BigInt.asUintN(32, arg)).toString(16).toUpperCase();
+        break;
       case "p": out += "0x" + BigInt.asUintN(64, arg).toString(16); break;
       case "c": out += String.fromCharCode(Number(arg & 0xffn)); break;
       default:
@@ -363,12 +371,13 @@ export function registerBionicMemoryImports(runtime, importStubs) {
       const dstLen = lengthArgument(guest.getX(3), "__strncpy_chk2 dstlen");
       const srcSize = lengthArgument(guest.getX(4), "__strncpy_chk2 osrc");
       if (n > dstLen) throw new RangeError("__strncpy_chk2 buffer overflow");
-      if (srcSize !== 0xffffffff && n > srcSize) throw new RangeError("__strncpy_chk2 source overflow");
-      const srcBytes = readBytes(guest, src, Math.min(n, MAX_COPY_BYTES));
-      const terminatedAt = srcBytes.indexOf(0);
-      const copyLength = terminatedAt === -1 ? n : Math.min(terminatedAt + 1, n);
+      const readN = srcSize !== 0xffffffff ? Math.min(n, srcSize) : n;
+      let copyLength = 0;
+      for (; copyLength < readN; copyLength += 1) {
+        if (guest.readGuest(src + BigInt(copyLength), 1)[0] === 0) break;
+      }
       const output = new Uint8Array(n);
-      if (copyLength > 0) output.set(srcBytes.subarray(0, copyLength));
+      if (copyLength > 0) output.set(guest.readGuest(src, copyLength));
       writeBytes(guest, dst, output);
       returnValue(guest, dst);
     },

@@ -200,11 +200,6 @@ export function createWasmFunctionDispatcher({
         const returnAddress = getX(30);
         const topLevel = callStack.length === 0;
         const rootReturn = returnAddress === RETURN_SENTINEL || (topLevel && returnAddress === 0n);
-        if (topLevel && !rootReturn) {
-          return { executed, returned: false, reason: "override-entry", pc, dispatches, callDepth: 0 };
-        }
-        const callerFrame = topLevel ? null : callStack.pop();
-        const callerLr = callerFrame && typeof callerFrame === "object" ? callerFrame.savedLr : callerFrame;
         const context = createGuestContext
           ? createGuestContext({ statePointer, callStack, pc, dispatches })
           : (() => {
@@ -222,18 +217,26 @@ export function createWasmFunctionDispatcher({
               readGuest, writeGuest, readCString, guestOffset, guestToOffset: guestOffset,
             });
           })();
-        await override(context);
-        executed = true;
-        dispatches++;
-        lastPc = pc;
-        setPc(returnAddress);
-        if (topLevel) {
-          return { executed: true, returned: true, reason: "override-return", pc: returnAddress, nextPc: returnAddress, dispatches, callDepth: 0 };
+        const overrideResult = await override(context);
+        if (overrideResult !== false && overrideResult?.continue !== true) {
+          if (topLevel && !rootReturn) {
+            return { executed, returned: false, reason: "override-entry", pc, dispatches, callDepth: 0 };
+          }
+          const callerFrame = topLevel ? null : callStack.pop();
+          const callerLr = callerFrame && typeof callerFrame === "object" ? callerFrame.savedLr : callerFrame;
+          executed = true;
+          dispatches++;
+          lastPc = pc;
+          setPc(returnAddress);
+          if (topLevel) {
+            return { executed: true, returned: true, reason: "override-return", pc: returnAddress, nextPc: returnAddress, dispatches, callDepth: 0 };
+          }
+          if (returnAddress === 0n) throw new Error("Override handler returned with invalid zero return address");
+          if (callerLr !== null && callerLr !== undefined) setX(30, callerLr);
+          setStatus(0);
+          continue;
         }
-        if (returnAddress === 0n) throw new Error("Override handler returned with invalid zero return address");
-        if (callerLr !== null && callerLr !== undefined) setX(30, callerLr);
-        setStatus(0);
-        continue;
+        // false/continue:true => observe only, fall through to real function dispatch.
       }
       const batch = findBatch(pc);
       if (!batch) {

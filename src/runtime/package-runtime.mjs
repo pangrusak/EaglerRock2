@@ -176,6 +176,93 @@ export async function createPackagedGuestRuntime({
   const bionicTlsImports = registerBionicTlsImports(tlsImportHost, importStubs, tls.modules);
   const bionicHeap = createBionicHeap(guestMemory, heapOptions);
   const bionicHeapImports = registerBionicHeapImports(runtime, bionicHeap, importStubs);
+
+  // __emutls_get_address (LLVM emulated TLS) - used by libminecraftpe JSON/bootstrap code.
+  // Control layout: { size_t size; size_t align; uintptr_t object; void* value; }
+  const emutlsObjects = new Map();
+  let emutlsLogCount = 0;
+  const emutlsGetAddress = async (guest) => {
+    const control = BigInt.asUintN(64, BigInt(guest.getX(0)));
+    const cached = emutlsObjects.get(control);
+    if (cached !== undefined) {
+      guest.setX(0, cached);
+      return;
+    }
+    if (control < 0x1000n) throw new RangeError("__emutls_get_address invalid control 0x" + control.toString(16));
+    const ctrl = guestMemory.readGuest(control, 32);
+    const view = new DataView(ctrl.buffer, ctrl.byteOffset, ctrl.byteLength);
+    const size = Number(view.getBigUint64(0, true));
+    const align = Number(view.getBigUint64(8, true)) || 1;
+    const existing = view.getBigUint64(16, true);
+    const valuePtr = view.getBigUint64(24, true);
+    if (existing !== 0n) {
+      emutlsObjects.set(control, existing);
+      guest.setX(0, existing);
+      return;
+    }
+    if (!Number.isSafeInteger(size) || size < 0 || size > 16 * 1024 * 1024) {
+      throw new RangeError("__emutls_get_address invalid size " + size + " control=0x" + control.toString(16));
+    }
+    const alignN = Math.max(align, 1);
+    const allocSize = size + alignN;
+    const raw = BigInt(bionicHeap.malloc(allocSize));
+    if (raw === 0n) throw new RangeError("__emutls_get_address allocation failed");
+    const aligned = (raw + BigInt(alignN - 1)) & ~(BigInt(alignN - 1));
+    if (size > 0) {
+      const out = new Uint8Array(size);
+      if (valuePtr !== 0n) out.set(guestMemory.readGuest(valuePtr, size));
+      guestMemory.writeGuest(aligned, out);
+    }
+    const ptrBuf = new Uint8Array(8);
+    new DataView(ptrBuf.buffer).setBigUint64(0, aligned, true);
+    guestMemory.writeGuest(control + 16n, ptrBuf);
+    emutlsObjects.set(control, aligned);
+    if (emutlsLogCount++ < 40) {
+      logFileOutput(4, `[emutls] #${emutlsLogCount} control=0x${control.toString(16)} size=${size} align=${align} value=0x${valuePtr.toString(16)} -> 0x${aligned.toString(16)} lr=0x${BigInt.asUintN(64, BigInt(guest.getX(30))).toString(16)}`);
+    }
+    guest.setX(0, aligned);
+  };
+  const rootLib = librarySet?.libraries?.get?.(librarySet.root);
+  const mcBase = BigInt(rootLib?.mapping?.loadBias ?? rootLib?.loadBias ?? 0n);
+  const readU64Guest = (addr) => {
+    try {
+      const b = guestMemory.readGuest(BigInt(addr), 8);
+      return new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0, true);
+    } catch {
+      return 0n;
+    }
+  };
+  const writeU64Guest = (addr, value) => {
+    const b = new Uint8Array(8);
+    new DataView(b.buffer).setBigUint64(0, BigInt.asUintN(64, BigInt(value)), true);
+    guestMemory.writeGuest(BigInt(addr), b);
+  };
+  if (mcBase !== 0n) {
+    runtime.registerFunctionOverride(mcBase + 0x137b4120n, emutlsGetAddress);
+
+    // android_main bootstrap stores android_app* into this global; later code expects
+    // app+0x10 -> activity-like struct with +0x20 = internalDataPath.
+    runtime.registerFunctionOverride(mcBase + 0x133c5e98n, async (guest) => {
+      const app = BigInt.asUintN(64, BigInt(guest.getX(0)));
+      writeU64Guest(mcBase + 0x143bba78n, app);
+      if (app > 0x1000n) {
+        const activity = readU64Guest(app);
+        if (activity > 0x1000n) {
+          if (readU64Guest(app + 0x10n) === 0n) writeU64Guest(app + 0x10n, activity);
+          const actInternal = readU64Guest(activity + 0x20n);
+          if (readU64Guest(app + 0x20n) === 0n && actInternal !== 0n) writeU64Guest(app + 0x20n, actInternal);
+          const actExternal = readU64Guest(activity + 0x28n);
+          if (readU64Guest(app + 0x28n) === 0n && actExternal !== 0n) writeU64Guest(app + 0x28n, actExternal);
+        }
+      }
+    });
+  }
+  for (const stub of importStubs) {
+    if (stub?.name === "__emutls_get_address" && stub.address !== undefined) {
+      runtime.registerFunctionOverride(BigInt(stub.address), emutlsGetAddress);
+      runtime.registerImport(BigInt(stub.address), emutlsGetAddress, stub.name);
+    }
+  }
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
   const bionicPthreadImports = registerBionicPthreadImports(runtime, importStubs);
   const bionicCxxAbiImports = registerBionicCxxAbiImports(runtime, importStubs);
