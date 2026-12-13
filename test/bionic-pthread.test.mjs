@@ -61,9 +61,10 @@ test("registers and executes pthread mutex and rwlock imports using guest shared
   const call=async(name,args=[])=>runtime.invokeGuest(BigInt(stubs.find(s=>s.name===name).address),{args:[base,...args]});
   assert.equal((await call("pthread_mutex_init")).x0,0n);
   assert.equal((await call("pthread_mutex_lock")).x0,0n);
-  assert.equal((await call("pthread_mutex_trylock")).x0,16n);
+  assert.equal((await call("pthread_mutex_trylock")).x0,0n);
   assert.equal((await call("pthread_mutex_unlock")).x0,0n);
   assert.equal((await call("pthread_mutex_trylock")).x0,0n);
+  assert.equal((await call("pthread_mutex_unlock")).x0,0n);
   assert.equal((await call("pthread_mutex_unlock")).x0,0n);
   assert.equal((await call("pthread_rwlock_init",[0n])).x0,0n);
   assert.equal((await call("pthread_rwlock_rdlock",[0n])).x0,0n);
@@ -97,11 +98,45 @@ test("rejects malformed mutex pointers and does not unlock another thread's mute
     initialMemoryPages:16,maximumMemoryPages:32,stackBytes:4096,dispatchManifest:manifest,loadBytes:async()=>wasm});
   const base=0x6ffff00000n+0x2000n;
   guestMemory.mapRegion({guestAddress:base,size:64,permissions:"rw",name:"pthread-test"});
-  const stubs=[{name:"pthread_mutex_lock",address:"0x7000003000"},{name:"pthread_mutex_unlock",address:"0x7000003004"}];
+  const stubs=[{name:"pthread_mutex_lock",address:"0x7000003000"},{name:"pthread_mutex_unlock",address:"0x7000003004"},{name:"pthread_mutex_trylock",address:"0x7000003008"}];
   registerBionicPthreadImports(runtime,stubs);
   assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[base]})).x0,0n);
   const word=new Int32Array(memory.buffer,guestMemory.guestToOffset(base),1);
   Atomics.store(word,0,2);
+  assert.equal((await runtime.invokeGuest(0x7000003008n,{args:[base]})).x0,16n);
   assert.equal((await runtime.invokeGuest(0x7000003004n,{args:[base]})).x0,1n);
+  runtime.close();
+});
+
+test("mutex leaked by a finished sync thread can be re-locked by the same single-agent thread", async () => {
+  const memory = new WebAssembly.Memory({initial:16,maximum:32,shared:true});
+  const guestMemory = createGuestMemoryMapper({memory,maximumBytes:32*65536,linearBaseGuestAddress:0x6ffff00000n});
+  const runtime = createGuestExecutionRuntime({memory,guestMemory,guestMemoryBase:0x6ffff00000n,
+    initialMemoryPages:16,maximumMemoryPages:32,stackBytes:4096,dispatchManifest:manifest,loadBytes:async()=>wasm});
+  const base=0x6ffff00000n+0x2000n;
+  guestMemory.mapRegion({guestAddress:base,size:128,permissions:"rw",name:"pthread-test"});
+  const stubs=[
+    ["pthread_mutex_init",0x7000003000n],["pthread_mutex_lock",0x7000003004n],
+    ["pthread_mutex_trylock",0x7000003008n],["pthread_mutex_unlock",0x700000300cn],
+    ["pthread_mutexattr_init",0x7000003010n],["pthread_mutexattr_settype",0x7000003014n],
+    ["pthread_mutexattr_destroy",0x7000003018n]
+  ].map(([name,address])=>({name,address:"0x"+address.toString(16)}));
+  registerBionicPthreadImports(runtime,stubs);
+  const call=async(name,args=[])=>runtime.invokeGuest(BigInt(stubs.find(s=>s.name===name).address),{args:[base,...args]});
+  assert.equal((await call("pthread_mutex_init",[0n])).x0,0n);
+  assert.equal((await call("pthread_mutex_lock")).x0,0n);
+  assert.equal((await call("pthread_mutex_lock")).x0,0n);
+  assert.equal((await call("pthread_mutex_unlock")).x0,0n);
+  assert.equal((await call("pthread_mutex_unlock")).x0,0n);
+  assert.equal((await call("pthread_mutex_trylock")).x0,0n);
+  assert.equal((await call("pthread_mutex_unlock")).x0,0n);
+  const attributeAddress=base+32n;
+  assert.equal((await runtime.invokeGuest(0x7000003010n,{args:[attributeAddress]})).x0,0n);
+  assert.equal((await runtime.invokeGuest(0x7000003014n,{args:[attributeAddress,2n]})).x0,0n);
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[base+16n,attributeAddress]})).x0,0n);
+  assert.equal((await runtime.invokeGuest(0x7000003004n,{args:[base+16n]})).x0,0n);
+  assert.equal((await runtime.invokeGuest(0x7000003004n,{args:[base+16n]})).x0,35n);
+  assert.equal((await runtime.invokeGuest(0x700000300cn,{args:[base+16n]})).x0,0n);
+  assert.equal((await runtime.invokeGuest(0x7000003018n,{args:[attributeAddress]})).x0,0n);
   runtime.close();
 });

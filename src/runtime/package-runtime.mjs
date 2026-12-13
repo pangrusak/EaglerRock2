@@ -434,6 +434,7 @@ export async function createPackagedGuestRuntime({
   // No real guest threads in this harness. Capture worker struct and keep readiness flags set;
   // running the real worker cooperatively blocks on its pipe read loop.
   let __gameActivityThreadStruct = 0n;
+  let __nextGuestTid = 0x77001002n;
   const __gameActivityWorkerStart = 0x7000000000n + 0x74b5a48n;
   const __condWaitCounts = new Map();
   const __pendingAppCmds = [];
@@ -499,7 +500,16 @@ export async function createPackagedGuestRuntime({
           ctx.setX(0, 0n);
           return;
         }
-        ctx.setX(0, 11n);
+        try {
+          const tid = __nextGuestTid++;
+          const out = ctx.getX(0);
+          if (out !== 0n) { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,tid,true); guestMemory.writeGuest(out,b); }
+        } catch {}
+        try {
+          const call = ctx?.callGuestFunctionAsync;
+          if (call) await call(start, [arg], { maxDispatches: 300000 });
+        } catch (e) { logFileOutput(4, "[pthread_create] thread 0x" + start.toString(16) + " run ended: " + (e?.message || e)); }
+        ctx.setX(0, 0n);
       });
     }
     if (name === "pthread_cond_wait" || name === "pthread_cond_timedwait") {
@@ -526,18 +536,30 @@ export async function createPackagedGuestRuntime({
   let androidGameActivityRuntime = null;
   let gameActivityLifecycleBinding = null;
   let jniOnLoadState = "not-started";
+  let libraryConstructorsRan = false;
+  async function runLibraryConstructors(options) {
+    if (libraryConstructorsRan) return Object.freeze({ ok: true, errors: Object.freeze([]) });
+    libraryConstructorsRan = true;
+    return runtime.initialize(options);
+  }
 
   function applyKnownGuestPatches(stage = "unknown") {
     // Minimal targeted workaround for libMallocRedirect resolver stubs (uninitialized indirect targets
     // in this harness -> br x1 jumps to 0 -> C++ terminate). Route to bionic heap. No exception stubbing.
     const base = 0x70147d4000n;
+    // VAs are the libMallocRedirect internal redirector functions that the
+    // exported stubs branch to (verified against its dynsym/PLT):
+    // malloc@0x1bbf4->0x1b1a0, free@0x1bbf8->0x1b290, realloc@0x1bbfc->0x1b378,
+    // calloc@0x1bc00->0x1b680, malloc_usable_size@0x1bc04->0x1b484,
+    // memalign@0x1bc08->0x1b574 (exported stub swaps x0/x1 first, so the
+    // internal entry sees (size, alignment)).
     const routes = [
       { name: "malloc", va: 0x1b1a0n, fn: (ctx) => BigInt(bionicHeap.malloc(Number(ctx.getX(0) & 0xffffffffn))) },
       { name: "free", va: 0x1b290n, fn: (ctx) => { bionicHeap.free(ctx.getX(0)); return 0n; } },
-      { name: "calloc", va: 0x1b378n, fn: (ctx) => BigInt(bionicHeap.calloc(Number(ctx.getX(0) & 0xffffffffn), Number(ctx.getX(1) & 0xffffffffn))) },
-      { name: "realloc", va: 0x1b4d0n, fn: (ctx) => BigInt(bionicHeap.realloc(ctx.getX(0), Number(ctx.getX(1) & 0xffffffffn))) },
-      { name: "memalign", va: 0x1b6a8n, fn: (ctx) => BigInt(bionicHeap.memalign(Number(ctx.getX(0) & 0xffffffffn), Number(ctx.getX(1) & 0xffffffffn))) },
-      { name: "malloc_usable_size", va: 0x1b7a8n, fn: (ctx) => BigInt(bionicHeap.mallocUsableSize(ctx.getX(0))) },
+      { name: "realloc", va: 0x1b378n, fn: (ctx) => BigInt(bionicHeap.realloc(ctx.getX(0), Number(ctx.getX(1) & 0xffffffffn))) },
+      { name: "calloc", va: 0x1b680n, fn: (ctx) => BigInt(bionicHeap.calloc(Number(ctx.getX(0) & 0xffffffffn), Number(ctx.getX(1) & 0xffffffffn))) },
+      { name: "memalign", va: 0x1b574n, fn: (ctx) => BigInt(bionicHeap.memalign(Number(ctx.getX(1) & 0xffffffffn), Number(ctx.getX(0) & 0xffffffffn))) },
+      { name: "malloc_usable_size", va: 0x1b484n, fn: (ctx) => BigInt(bionicHeap.mallocUsableSize(ctx.getX(0))) },
     ];
     for (const r of routes) {
       const addr = base + r.va;
@@ -604,6 +626,7 @@ export async function createPackagedGuestRuntime({
   async function invokeJniOnLoad() {
     if (jniOnLoadState !== "not-started") throw new Error("JNI_OnLoad has already been attempted");
     jniOnLoadState = "running";
+    try { await runLibraryConstructors(); } catch (error) { jniOnLoadState = "failed"; throw error; }
     const rootLibrary = librarySet.libraries.get(librarySet.root);
     let entry = rootLibrary?.exports?.find(symbol => symbol.name === "JNI_OnLoad" && symbol.type === 2);
     if (!entry) {
@@ -761,7 +784,7 @@ export async function createPackagedGuestRuntime({
     librarySet,
     runtimeManifest,
     dispatchManifest,
-    initialize: (options) => runtime.initialize(options),
+    initialize: (options) => runLibraryConstructors(options),
     finalize: async () => {
       const result = await runtime.finalize();
       await bionicCxxAbiImports.finalizeAll((address, args) => runtime.invokeGuest(address, { args }));

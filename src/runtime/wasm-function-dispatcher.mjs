@@ -1,6 +1,8 @@
 const DISPATCH_FORMAT = "eaglerrock-wasm-dispatch-v1";
 const STATE_BYTES = 824;
 const PC_OFFSET = 256;
+const SP_OFFSET = 248;
+const VECTOR_REGISTER_BASE_OFFSET = 288;
 const CALL_STATUS_OFFSET = 280;
 const RETURN_SENTINEL = 0xfffffffffffffff0n;
 
@@ -129,6 +131,7 @@ export function createWasmFunctionDispatcher({
     let lastPc = null;
     const stalledSyntheticCounts = new Map();
     let stalledSyntheticTotal = 0;
+    let veneerSteps = 0;
     const view = () => new DataView(memory.buffer);
     const getX = index => view().getBigUint64(statePointer + index * 8, true);
     const setX = (index, value) => view().setBigUint64(statePointer + index * 8, BigInt.asUintN(64, BigInt(value)), true);
@@ -190,6 +193,81 @@ export function createWasmFunctionDispatcher({
       if (target == null) return null;
       const handler = imports.get(target);
       return { target, handler: typeof handler === "function" ? handler : null, gotSlot };
+    }
+
+    function guestByteOffset(addr, size) {
+      let a;
+      try {
+        a = typeof guestToOffset === "function"
+          ? guestToOffset(BigInt.asUintN(64, BigInt(addr)), size)
+          : Number(BigInt.asUintN(64, BigInt(addr)));
+      } catch { return null; }
+      const n = Number(a);
+      if (!Number.isInteger(n) || n < 0 || n + size > memory.buffer.byteLength) return null;
+      return n;
+    }
+    function readGuestBytes(addr, size) {
+      const o = guestByteOffset(addr, size);
+      if (o == null) return null;
+      return new Uint8Array(memory.buffer).slice(o, o + size);
+    }
+    function writeGuestBytes(addr, bytes) {
+      const o = guestByteOffset(addr, bytes.length);
+      if (o == null) return false;
+      new Uint8Array(memory.buffer).set(bytes, o);
+      return true;
+    }
+    function executeVeneerLoadStore(w) {
+      if (((w & 0x3b000000) >>> 0) !== 0x39000000) return false;
+      const sizeField = w >>> 30;
+      const simd = ((w >>> 26) & 1) === 1;
+      const opc = (w >>> 22) & 3;
+      const imm12 = (w >>> 10) & 0xfff;
+      const rn = (w >>> 5) & 0x1f;
+      const rt = w & 0x1f;
+      let accessBytes, scale, isLoad;
+      if (!simd) {
+        if (opc > 1) return false;
+        isLoad = opc === 1;
+        accessBytes = 1 << sizeField;
+        scale = sizeField;
+      } else if (opc === 2 || opc === 3) {
+        if (sizeField !== 0) return false;
+        isLoad = opc === 3;
+        accessBytes = 16;
+        scale = 4;
+      } else {
+        isLoad = opc === 1;
+        accessBytes = 1 << sizeField;
+        scale = sizeField;
+      }
+      const base = rn === 31 ? view().getBigUint64(statePointer + SP_OFFSET, true) : getX(rn);
+      const addr = BigInt.asUintN(64, base + BigInt(imm12 << scale));
+      if (!simd) {
+        if (isLoad) {
+          const bytes = readGuestBytes(addr, accessBytes);
+          if (!bytes) return false;
+          let value = 0n;
+          for (let i = accessBytes - 1; i >= 0; i--) value = (value << 8n) | BigInt(bytes[i]);
+          if (rt !== 31) setX(rt, value);
+          return true;
+        }
+        const value = rt === 31 ? 0n : getX(rt);
+        const bytes = new Uint8Array(accessBytes);
+        for (let i = 0; i < accessBytes; i++) bytes[i] = Number((value >> BigInt(i * 8)) & 0xffn);
+        return writeGuestBytes(addr, bytes);
+      }
+      const slot = statePointer + VECTOR_REGISTER_BASE_OFFSET + rt * 16;
+      const v = view();
+      if (isLoad) {
+        const bytes = readGuestBytes(addr, accessBytes);
+        if (!bytes) return false;
+        for (let i = 0; i < 16; i++) v.setUint8(slot + i, i < accessBytes ? bytes[i] : 0);
+        return true;
+      }
+      const bytes = new Uint8Array(accessBytes);
+      for (let i = 0; i < accessBytes; i++) bytes[i] = v.getUint8(slot + i);
+      return writeGuestBytes(addr, bytes);
     }
 
     while (dispatches < maxDispatches) {
@@ -450,6 +528,7 @@ export function createWasmFunctionDispatcher({
           }
           executed = true;
           dispatches++;
+          veneerSteps = 0;
           if (typeof onDispatch === "function") onDispatch({ type: "stalled-plt", pc, nextPc: plt.target, dispatches, callDepth: callStack.length, gotSlot: plt.gotSlot, target: plt.target });
           setPc(plt.target);
           continue;
@@ -467,6 +546,7 @@ export function createWasmFunctionDispatcher({
             if (isBl) setX(30, BigInt.asUintN(64, pc + 4n));
             executed = true;
             dispatches++;
+            veneerSteps = 0;
             if (typeof onDispatch === "function") onDispatch({ type: isBl ? "stalled-bl" : "stalled-b", pc, nextPc: target, dispatches, callDepth: callStack.length });
             setPc(target);
             continue;
@@ -478,8 +558,17 @@ export function createWasmFunctionDispatcher({
             if (isLink) setX(30, BigInt.asUintN(64, pc + 4n));
             executed = true;
             dispatches++;
+            veneerSteps = 0;
             if (typeof onDispatch === "function") onDispatch({ type: "stalled-br", pc, nextPc: target, dispatches, callDepth: callStack.length, rn });
             setPc(target);
+            continue;
+          }
+          if (veneerSteps < 8 && executeVeneerLoadStore(ins0)) {
+            veneerSteps++;
+            executed = true;
+            dispatches++;
+            if (typeof onDispatch === "function") onDispatch({ type: "stalled-veneer", pc, nextPc: pc + 4n, dispatches, callDepth: callStack.length });
+            setPc(pc + 4n);
             continue;
           }
         }
@@ -508,6 +597,7 @@ export function createWasmFunctionDispatcher({
           setPc(lr);
           executed = true;
           dispatches++;
+          veneerSteps = 0;
           if (topLevel) {
             return { executed: true, returned: true, reason: "stalled-fallback-return", pc: lr, nextPc: lr, dispatches, callDepth: 0, batch: batch.index };
           }
@@ -530,6 +620,7 @@ export function createWasmFunctionDispatcher({
         } catch (e) { pltProbe = { error: String(e) }; }
         return { executed: true, returned: false, reason: "stalled-pc", pc: nextPc, nextPc, dispatches, callDepth: callStack.length, batch: batch.index, lastBatch: batch, lastPc: pc, pltProbe };
       }
+      veneerSteps = 0;
       // A normal branch or tail call can move directly into another batch.
       // The next loop iteration resolves that PC or reports a true unmapped edge.
     }

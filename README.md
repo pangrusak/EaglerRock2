@@ -33,6 +33,17 @@ Implemented:
 
 Not implemented: complete Android system-library/Bionic dependency providers, symbol version negotiation, full relocation coverage (including TLSDESC/IFUNC and Android packed relocations), per-segment memory protection, pthread thread creation/join and per-thread TLS lifecycle/destructors, broad Java framework coverage, full GLES coverage and visible frame presentation, GameActivity MotionEvent/KeyEvent delivery, Android audio/FM0D integration, Bedrock game boot, and a complete Android process/game lifecycle.
 
+## Bootstrap JSON blocker: Advanced SIMD `MOVI cmode=1110` fix
+
+The runtime boots through `JNI_OnLoad` → `initializeGameActivity` → `launchGameActivity` → `android_main` and begins reading `bootstrap.json`, but guest JSON parsing previously failed with `(offset 252645135): "(null)"` (`252645135 = 0x0f0f0f0f`). Root cause was in the translator, not in tokenization or the `__cxa_guard` init at guest `0x133ef140` (statically traced: guard → `memset` of the parser global at `0x143bc690` → parser-template copy at `0x13617004` → parse entry `0x1361715c` → reset at `0x13617c84`):
+
+- At `0x13617cec`, `movi d0, #0x000000ffffffff` followed by `str d0, [x19, #0x28]` must write `0x00000000ffffffff` to parser `+0x28`. The old decoder replicated the imm8 byte (`0x0f` → `0x0f0f0f0f0f0f0f0f`), corrupting that sentinel and every other cmode=1110 mask (simdjson shuffle/mask constants; ~900 affected words in `libminecraftpe.so`).
+- `+0x50 = 1` after the reset is the intended allocated-block count, not an error flag; `parseD` (`0x13616ff4`) actually returns `([result+0xc] != 0)`.
+
+Fix (`engine`, submodule working tree): `Aarch64Decoder` now decodes cmode=1110 by the U bit — U=1 is the `Dd`/`Vd.2d` 64-bit immediate form (each imm8 bit becomes a `0xff` byte, bit 0 = least significant byte), U=0 is the `Vd.8b`/`16b` byte-replicate form — with the matching mask in `Aarch64Ir` and corrected expectations in `Aarch64DecoderTest`, `Aarch64IrTest`, and `Aarch64WasmEmitterTest`. Targeted engine tests (210) and the full engine suite (436 tests, run as rebuild step `[1/4]`) pass.
+
+Instead of a full cold retranslation (the `format-v3` WASM cache key fingerprints `Aarch64Decoder`/`Aarch64Ir`/`Aarch64WasmEmitter` bytecode, so any translator change invalidates every cached function; a cold `npm run build:android` reports ~5h ETA for 821,346 `libminecraftpe.so` functions), the existing payload batches were patched surgically with `scripts/_patchmovi.py`: guest cmode=1110 MOVIs were matched in address order against the SIMD-immediate `i64.const`+store sequences in each batch (`payload/code/eaglerrock-dispatch-manifest.json` ranges), and only those lanes were re-encoded (3,165 patches across 290 batches; all patched batches pass `WebAssembly.validate`; pre-patch copies are in `build/android/movi-backups/`). Isolated probes then show the reset at `0x13617c84` writing `+0x28 = 0xffffffff`, and `android_main`'s bootstrap parse succeeding (`parseD` error word `0`). A further blocker found downstream was a swapped realloc/calloc pair in the libMallocRedirect workaround routes in `src/runtime/package-runtime.mjs` (exported stubs branch realloc→internal `0x1b378`, calloc→`0x1b680`); fixing it clears the OpenSSL `LH_insert` growth `calloc` fault. Execution now stalls later in OpenSSL initialization (dispatcher synthetic return at VA `0x79809dc`). First frame presented (FFP, EGL surface/present) is **not yet verified** — it remains downstream of the remaining initialization blockers. The incomplete cold-rebuild output was left at `build/android-partial-movi/` (git-ignored build output, safe to delete).
+
 ## First-time setup
 
 ```sh
@@ -80,4 +91,7 @@ The ERPAK001 development shell is separate from the imported harness PAK format.
 
 ```sh
 npm test
+mvn --batch-mode --no-transfer-progress -f engine/pom.xml test
 ```
+
+`npm test` runs the JavaScript runtime/package tests. The Maven command runs the translator (decoder/IR/WASM emitter) tests in the `engine` submodule; `npm run build:android` also runs it as its `[1/4]` verify step.

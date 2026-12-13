@@ -97,3 +97,48 @@ test("secure random imports fill guest memory and enforce getentropy limits",asy
   assert.equal((await runtime.invokeGuest(0x7000003004n,{args:[base,257n]})).x0,0xffffffffffffffffn);
   runtime.close();
 });
+
+test("syscall dispatches SYS_getrandom and SYS_gettid; arc4random_buf fills the buffer",async()=>{
+  const memory=new WebAssembly.Memory({initial:16,maximum:32,shared:true});
+  const mapper=createGuestMemoryMapper({memory,maximumBytes:32*65536,linearBaseGuestAddress:0x6ffff00000n});
+  const runtime=createGuestExecutionRuntime({memory,guestMemory:mapper,guestMemoryBase:0x6ffff00000n,
+    initialMemoryPages:16,maximumMemoryPages:32,stackBytes:4096,dispatchManifest:manifest,loadBytes:async()=>wasm});
+  const base=0x6ffff02000n;
+  mapper.mapRegion({guestAddress:base,size:512,permissions:"rw",name:"syscall-test"});
+  const report=registerBionicSystemImports(runtime,[
+    {name:"syscall",address:"0x7000003000"},
+    {name:"arc4random_buf",address:"0x7000003004"}
+  ],{randomBytes:length=>new Uint8Array(length).fill(0x5a)});
+  assert.equal(report.registered.length,2);
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[278n,base,16n,0n]})).x0,16n);
+  assert.deepEqual([...mapper.readGuest(base,16)],Array(16).fill(0x5a));
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[278n,base,0n,0n]})).x0,0n);
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[178n]})).x0,1n);
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[140n,base+64n]})).x0,1n);
+  assert.equal(new DataView(mapper.readGuest(base+64n,4).buffer).getUint32(0,true),1);
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[9999n]})).x0,0xffffffffffffffffn);
+  // rt_sigaction with a bad sigsetsize fails; with 8 it succeeds and clears oact.
+  mapper.writeGuest(base+96n,new Uint8Array(32).fill(0x7f));
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[134n,11n,base,base+96n,0n]})).x0,0xffffffffffffffffn);
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[134n,11n,base,base+96n,8n]})).x0,0n);
+  assert.deepEqual([...mapper.readGuest(base+96n,32)],Array(32).fill(0));
+  // rt_sigprocmask saves the (empty) current mask into oset.
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[135n,0n,0n,base+160n,8n]})).x0,0n);
+  assert.deepEqual([...mapper.readGuest(base+160n,8)],Array(8).fill(0));
+  // sigaltstack reports SS_DISABLE in oss.
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[132n,0n,base+192n]})).x0,0n);
+  assert.equal(new DataView(mapper.readGuest(base+192n+8n,4).buffer).getUint32(0,true),2);
+  // tgkill and prctl are accepted no-ops.
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[131n,1n,1n,11n]})).x0,0n);
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[167n,4n,1n]})).x0,0n);
+  // anonymous mmap allocates mapped guest memory; munmap/mprotect are accepted.
+  const mapped=(await runtime.invokeGuest(0x7000003000n,{args:[222n,0n,8192n,3n,0x22n,0xffffffffffffffffn,0n]})).x0;
+  assert.notEqual(mapped,0n);
+  assert.equal(mapped & 0xfffn,0n);
+  mapper.writeGuest(mapped,new Uint8Array([1,2,3]));
+  assert.deepEqual([...mapper.readGuest(mapped,3)],[1,2,3]);
+  assert.equal((await runtime.invokeGuest(0x7000003000n,{args:[215n,mapped,8192n]})).x0,0n);
+  await runtime.invokeGuest(0x7000003004n,{args:[base+128n,8n]});
+  assert.deepEqual([...mapper.readGuest(base+128n,8)],Array(8).fill(0x5a));
+  runtime.close();
+});

@@ -40,11 +40,11 @@ function mutexMetadata(guest, pointer) {
   return { type: word(guest, pointer + 4n), recursion: word(guest, pointer + 8n) };
 }
 
-function mutexInit(guest, pointer, attributes = 0n) {
+function mutexInit(guest, pointer, attributeMap, attributes = 0n) {
   if (pointer === 0n) return EINVAL;
   let type = 0;
   if (attributes !== 0n) {
-    const entry = guest.pthreadMutexAttributes.get(attributes);
+    const entry = attributeMap.get(attributes);
     if (!entry) return EINVAL;
     type = entry.type;
   }
@@ -74,11 +74,9 @@ function mutexLock(guest, pointer, tryOnly = false) {
       }
       if (observed === tid) {
         const type = Atomics.load(meta.type, 0);
-        if (type === 1) {
-          Atomics.add(meta.recursion, 0, 1);
-          return 0;
-        }
         if (type === 2) return EDEADLK;
+        Atomics.add(meta.recursion, 0, 1);
+        return 0;
       }
       if (tryOnly) return EBUSY;
       // Atomics.wait blocks the calling agent. Never block the browser UI thread.
@@ -255,7 +253,7 @@ export function registerBionicPthreadImports(runtime, importStubs) {
       entry.type = type;
       setReturn(guest, 0);
     },
-    pthread_mutex_init(guest) { setReturn(guest, mutexInit({ ...guest, pthreadMutexAttributes: attributes }, guest.getX(0), guest.getX(1))); },
+    pthread_mutex_init(guest) { setReturn(guest, mutexInit(guest, guest.getX(0), attributes, guest.getX(1))); },
     pthread_mutex_destroy(guest) {
       try {
         const pointer = guest.getX(0), owner = word(guest, pointer);
@@ -267,8 +265,8 @@ export function registerBionicPthreadImports(runtime, importStubs) {
         setReturn(guest, 0);
       } catch { setReturn(guest, EINVAL); }
     },
-    pthread_mutex_lock(guest) { setReturn(guest, mutexLock({ ...guest, pthreadMutexAttributes: attributes }, guest.getX(0))); },
-    pthread_mutex_trylock(guest) { setReturn(guest, mutexLock({ ...guest, pthreadMutexAttributes: attributes }, guest.getX(0), true)); },
+    pthread_mutex_lock(guest) { setReturn(guest, mutexLock(guest, guest.getX(0))); },
+    pthread_mutex_trylock(guest) { setReturn(guest, mutexLock(guest, guest.getX(0), true)); },
     pthread_mutex_unlock(guest) { setReturn(guest, mutexUnlock(guest, guest.getX(0))); },
     pthread_rwlock_init(guest) {
       try { writeU32(guest, guest.getX(0), 0); setReturn(guest, 0); } catch { setReturn(guest, EINVAL); }

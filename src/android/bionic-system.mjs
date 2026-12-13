@@ -2,6 +2,8 @@ const EINVAL = 22;
 const ENAMETOOLONG = 36;
 const MAX_RANDOM_BYTES = 1024 * 1024;
 const PAGE_SIZE = 4096;
+const EPERM = 1;
+const ENOMEM = 12;
 const EFAULT = 14;
 const EIO = 5;
 const ENOSYS = 38;
@@ -166,6 +168,29 @@ export function registerBionicSystemImports(runtime, importStubs, {
   }
 
   let abortMessage = "";
+  function fillGuestRandom(guest, pointer, length, flags) {
+    if (!Number.isSafeInteger(length) || length < 0 || length > MAX_RANDOM_BYTES
+        || (flags & ~3) !== 0 || (length > 0 && pointer === 0n)) {
+      return fail(guest, EINVAL);
+    }
+    if (length === 0) return guest.setX(0, 0n);
+    try {
+      let offset = 0;
+      while (offset < length) {
+        const count = Math.min(65536, length - offset);
+        const bytes = randomBytes(count);
+        if (!(bytes instanceof Uint8Array) || bytes.byteLength !== count) {
+          return fail(guest, ENOSYS);
+        }
+        guest.writeGuest(pointer + BigInt(offset), bytes);
+        offset += count;
+      }
+      guest.setX(0, BigInt(length));
+    } catch (error) {
+      if (error instanceof RangeError) fail(guest, EFAULT);
+      else throw error;
+    }
+  }
   const handlers = {
     __android_log_write(guest) {
       try { emitLog(guest.getX(0), readCString(guest, guest.getX(1)), readCString(guest, guest.getX(2))); guest.setX(0, 1n); }
@@ -360,27 +385,90 @@ export function registerBionicSystemImports(runtime, importStubs, {
       guest.setX(0, 0n);
     },
     getrandom(guest) {
-      const pointer = guest.getX(0), length = Number(guest.getX(1)), flags = Number(guest.getX(2));
-      if (!Number.isSafeInteger(length) || length < 0 || length > MAX_RANDOM_BYTES
-          || (flags & ~3) !== 0 || (length > 0 && pointer === 0n)) {
-        return fail(guest, EINVAL);
+      fillGuestRandom(guest, guest.getX(0), Number(guest.getX(1)), Number(guest.getX(2)));
+    },
+    syscall(guest) {
+      const number = Number(guest.getX(0));
+      if (number === 278) { // SYS_getrandom (arm64): buf, length, flags in x1..x3
+        fillGuestRandom(guest, guest.getX(1), Number(guest.getX(2)), Number(guest.getX(3)));
+        return;
       }
-      if (length === 0) return guest.setX(0, 0n);
-      try {
-        let offset = 0;
-        while (offset < length) {
-          const count = Math.min(65536, length - offset);
-          const bytes = randomBytes(count);
-          if (!(bytes instanceof Uint8Array) || bytes.byteLength !== count) {
-            return fail(guest, ENOSYS);
-          }
-          guest.writeGuest(pointer + BigInt(offset), bytes);
-          offset += count;
+      if (number === 178) { // SYS_gettid
+        guest.setX(0, BigInt(guest.activeThreadContext?.threadId ?? 1));
+        return;
+      }
+      if (number === 140) { // SYS_set_tid_address
+        const tid = guest.activeThreadContext?.threadId ?? 1;
+        const pointer = guest.getX(1);
+        if (pointer !== 0n) writeU32(guest, pointer, tid);
+        guest.setX(0, BigInt(tid));
+        return;
+      }
+      if (number === 131 || number === 167) { // SYS_tgkill, SYS_prctl: accepted, no signal delivery modeled
+        guest.setX(0, 0n);
+        return;
+      }
+      if (number === 132) { // SYS_sigaltstack(ss, oss)
+        const oss = guest.getX(2);
+        if (oss !== 0n) {
+          const cleared = new Uint8Array(24);
+          new DataView(cleared.buffer).setUint32(8, 2, true); // SS_DISABLE
+          guest.writeGuest(oss, cleared);
         }
-        guest.setX(0, BigInt(length));
-      } catch (error) {
-        if (error instanceof RangeError) fail(guest, EFAULT);
-        else throw error;
+        guest.setX(0, 0n);
+        return;
+      }
+      if (number === 134) { // SYS_rt_sigaction(signum, act, oact, sigsetsize)
+        if (Number(guest.getX(4)) !== 8) return fail(guest, EINVAL);
+        const oact = guest.getX(3);
+        if (oact !== 0n) guest.writeGuest(oact, new Uint8Array(32));
+        guest.setX(0, 0n);
+        return;
+      }
+      if (number === 135) { // SYS_rt_sigprocmask(how, set, oset, sigsetsize)
+        if (Number(guest.getX(4)) !== 8) return fail(guest, EINVAL);
+        const oset = guest.getX(3);
+        if (oset !== 0n) guest.writeGuest(oset, new Uint8Array(8));
+        guest.setX(0, 0n);
+        return;
+      }
+      if (number === 215 || number === 226) { // SYS_munmap, SYS_mprotect: mappings are retained
+        guest.setX(0, 0n);
+        return;
+      }
+      if (number === 222) { // SYS_mmap(addr, length, prot, flags, fd, offset)
+        const addr = guest.getX(1);
+        const length = Number(guest.getX(2));
+        if (addr !== 0n || !Number.isSafeInteger(length) || length < 0 || length > MAX_RANDOM_BYTES) {
+          return fail(guest, EINVAL);
+        }
+        try {
+          const aligned = Math.ceil(length / 4096) * 4096;
+          const allocated = runtime.guestMemory?.allocateRuntime(aligned, 4096, "syscall-mmap");
+          if (allocated === undefined) return fail(guest, ENOMEM);
+          guest.setX(0, BigInt(allocated));
+        } catch {
+          return fail(guest, ENOMEM);
+        }
+        return;
+      }
+      if (number === 93 || number === 94) { // SYS_exit, SYS_exit_group
+        throw new Error("Guest syscall exit(" + number + ") code=" + guest.getX(1));
+      }
+      if (number === 117) return fail(guest, EPERM); // SYS_ptrace
+      if (number === 172) { // SYS_pselect6: report immediate timeout
+        guest.setX(0, 0n);
+        return;
+      }
+      fail(guest, ENOSYS);
+    },
+    arc4random_buf(guest) {
+      const pointer = guest.getX(0), length = Number(guest.getX(1));
+      if (pointer === 0n || !Number.isSafeInteger(length) || length < 0 || length > MAX_RANDOM_BYTES) return;
+      try {
+        fillRandom(guest, pointer, length, randomBytes);
+      } catch {
+        guest.writeGuest(pointer, new Uint8Array(length));
       }
     },
     getentropy(guest) {

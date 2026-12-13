@@ -89,6 +89,38 @@ function parentPath(path) {
   return index <= 0 ? "/" : path.slice(0, index);
 }
 
+const VIRTUAL_CPU_COUNT = 4;
+
+function virtualCpuInfo() {
+  const blocks = [];
+  for (let i = 0; i < VIRTUAL_CPU_COUNT; i++) {
+    blocks.push([
+      `processor\t: ${i}`,
+      "BogoMIPS\t: 38.40",
+      "Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp",
+      "CPU implementer\t: 0x41",
+      "CPU architecture\t: 8",
+      "CPU variant\t: 0x0",
+      "CPU part\t: 0xd05",
+      "CPU revision\t: 0"
+    ].join("\n"));
+  }
+  return blocks.join("\n\n") + "\n";
+}
+
+const VIRTUAL_FILES = new Map();
+{
+  const encoder = new TextEncoder();
+  const cpuList = `0-${VIRTUAL_CPU_COUNT - 1}\n`;
+  for (const [path, contents] of [
+    ["/sys/devices/system/cpu/possible", cpuList],
+    ["/sys/devices/system/cpu/present", cpuList],
+    ["/sys/devices/system/cpu/online", cpuList],
+    ["/sys/devices/system/cpu/kernel_max", `${VIRTUAL_CPU_COUNT - 1}\n`],
+    ["/proc/cpuinfo", virtualCpuInfo()]
+  ]) VIRTUAL_FILES.set(path, encoder.encode(contents));
+}
+
 /**
  * A bounded POSIX file-descriptor layer. Package files are read-only by default;
  * guest writes become an overlay and are flushed through an optional persistent
@@ -145,6 +177,12 @@ export function createBionicFileSystem({
       knownFiles.add(path);
       fileSizes.set(path, bytes.byteLength);
       return bytes;
+    }
+    const virtual = VIRTUAL_FILES.get(path);
+    if (virtual) {
+      knownFiles.add(path);
+      fileSizes.set(path, virtual.byteLength);
+      return virtual;
     }
     if (storage?.readFile) {
       const stored = await storage.readFile(path);
@@ -244,13 +282,14 @@ export function createBionicFileSystem({
     }
     if (!file.readable) throw Object.assign(new Error("Descriptor is not readable"), { errno: EBADF });
     const length = asCount(count);
-    const at = offset === null ? file.offset : asOffset(offset);
+    const sequential = offset === null || BigInt.asIntN(64, BigInt(offset)) === -1n;
+    const at = sequential ? file.offset : asOffset(offset);
     if (at < 0n) throw Object.assign(new Error("Negative read offset"), { errno: EINVAL });
     const start = Number(at);
     const end = Math.min(file.bytes.length, start + length);
     const result = start >= file.bytes.length ? new Uint8Array() : file.bytes.slice(start, end);
     if (result.length) guest.writeGuest(buffer, result);
-    if (offset === null) file.offset += BigInt(result.length);
+    if (sequential) file.offset += BigInt(result.length);
     return result.length;
   }
 
@@ -272,7 +311,7 @@ export function createBionicFileSystem({
     }
     if (file.kind === "null" || file.kind === "zero") return length;
     if (!file.writable) throw Object.assign(new Error("Descriptor is not writable"), { errno: EBADF });
-    const at = offset === null ? (file.append ? BigInt(file.bytes.length) : file.offset) : asOffset(offset);
+    const at = (offset === null || BigInt.asIntN(64, BigInt(offset)) === -1n) ? (file.append ? BigInt(file.bytes.length) : file.offset) : asOffset(offset);
     if (at < 0n || at > BigInt(MAX_FILE_BYTES) || at + BigInt(length) > BigInt(MAX_FILE_BYTES)) {
       throw Object.assign(new Error("Invalid or oversized file write"), { errno: EINVAL });
     }
@@ -629,6 +668,8 @@ export function registerBionicFileImports(runtime, fileSystem, importStubs) {
     async creat(guest) { try { guest.setX(0, BigInt(await fileSystem.open(cString(guest, guest.getX(0)), O_CREAT | O_WRONLY | O_TRUNC, guest.getX(1)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     async close(guest) { try { guest.setX(0, await fileSystem.close(guest.getX(0)) ? 0n : 0n); } catch (e) { errno(guest, e.errno ?? EBADF); } },
     async read(guest) { try { guest.setX(0, BigInt(await fileSystem.read(guest.getX(0), guest, guest.getX(1), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? (e instanceof RangeError ? EFAULT : EINVAL)); } },
+    async __read_chk(guest) { try { if (BigInt.asUintN(64, guest.getX(3)) < BigInt.asUintN(64, guest.getX(2))) throw Object.assign(new Error("Buffer size too small"), { errno: EINVAL }); guest.setX(0, BigInt(await fileSystem.read(guest.getX(0), guest, guest.getX(1), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? (e instanceof RangeError ? EFAULT : EINVAL)); } },
+    async __pread64_chk(guest) { try { if (BigInt.asUintN(64, guest.getX(4)) < BigInt.asUintN(64, guest.getX(2))) throw Object.assign(new Error("Buffer size too small"), { errno: EINVAL }); guest.setX(0, BigInt(await fileSystem.read(guest.getX(0), guest, guest.getX(1), guest.getX(2), guest.getX(3)))); } catch (e) { errno(guest, e.errno ?? (e instanceof RangeError ? EFAULT : EINVAL)); } },
     async write(guest) { try { guest.setX(0, BigInt(await fileSystem.write(guest.getX(0), guest, guest.getX(1), guest.getX(2)))); } catch (e) { errno(guest, e.errno ?? (e instanceof RangeError ? EFAULT : EINVAL)); } },
     async pread64(guest) { try { guest.setX(0, BigInt(await fileSystem.read(guest.getX(0), guest, guest.getX(1), guest.getX(2), guest.getX(3)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },
     async pwrite64(guest) { try { guest.setX(0, BigInt(await fileSystem.write(guest.getX(0), guest, guest.getX(1), guest.getX(2), guest.getX(3)))); } catch (e) { errno(guest, e.errno ?? EINVAL); } },

@@ -37,6 +37,7 @@ test("lazily loads and dispatches shared-memory WASM batches by guest PC", async
   });
   const view=new DataView(memory.buffer);
   view.setBigUint64(256,startB,true);
+  view.setBigUint64(240,startB,true);
   const second=await dispatcher.run(0);
   assert.equal(second.executed,true);
   assert.equal(second.nextPc,startB);
@@ -46,7 +47,7 @@ test("lazily loads and dispatches shared-memory WASM batches by guest PC", async
   await dispatcher.run(0);
   assert.equal(view.getBigUint64(512,true),11n);
   assert.equal(fetches,1);
-  assert.deepEqual(dispatcher.stats(),{cachedBatches:1,loadingBatches:0,cacheHits:1,loads:1});
+  assert.deepEqual(dispatcher.stats(),{cachedBatches:1,loadingBatches:0,cacheHits:1,loads:1,functionOverrides:0});
   view.setBigUint64(256,0x7000003000n,true);
   assert.equal((await dispatcher.run(0)).executed,false);
 });
@@ -90,4 +91,53 @@ test("awaits asynchronous host imports before returning to the caller", async ()
   assert.equal(settled, true);
   assert.equal(result.returned, true);
   assert.equal(view.getBigUint64(0, true), 42n);
+});
+
+test("executes untranslated veneer load/store stubs at stalled PCs", async () => {
+  const startA=0x7000001000n,startB=0x7000002000n;
+  const combined=combineWasmFunctionModules([
+    {bytes:functionModule(11,startA),start:startA,end:startA+4n},
+    {bytes:functionModule(22,startB),start:startB,end:startB+4n}
+  ]);
+  const memory=new WebAssembly.Memory({initial:16,maximum:65536,shared:true});
+  const dispatcher=createWasmFunctionDispatcher({
+    memory,
+    manifest:{format:"eaglerrock-wasm-dispatch-v1",sharedMemory:true,batches:[
+      {file:"batch-0.wasm",start:"0x7000001000",end:"0x7000006004",functions:2}
+    ]},
+    loadBytes:async()=>combined
+  });
+  const view=new DataView(memory.buffer);
+  const guestToOffset=addr=>Number(BigInt(addr)-0x7000000000n);
+  const bInsn=(from,to)=>(0x14000000|(Number((to-from)/4n)&0x3ffffff))>>>0;
+  const put32=(guestAddr,value)=>view.setUint32(Number(guestAddr-0x7000000000n),value>>>0,true);
+  const veneerQ=0x7000005000n;
+  put32(veneerQ,0x3dc3e520);
+  put32(veneerQ+4n,bInsn(veneerQ+4n,startB));
+  view.setBigUint64(9*8,0x7000006000n,true);
+  const pattern=Uint8Array.from({length:16},(_,i)=>i+1);
+  new Uint8Array(memory.buffer).set(pattern,0x6000+0xf90);
+  view.setBigUint64(240,startB,true);
+  view.setBigUint64(256,veneerQ,true);
+  const r1=await dispatcher.run(0,{guestToOffset});
+  assert.equal(r1.executed,true);
+  assert.equal(r1.nextPc,startB);
+  assert.deepEqual([...new Uint8Array(memory.buffer).slice(288,304)],[...pattern]);
+  const veneerX=0x7000005010n;
+  put32(veneerX,0xf9402120);
+  put32(veneerX+4n,bInsn(veneerX+4n,startA));
+  view.setBigUint64(0x6000+0x40,0x1122334455667788n,true);
+  view.setBigUint64(240,startA,true);
+  view.setBigUint64(256,veneerX,true);
+  const r2=await dispatcher.run(0,{guestToOffset});
+  assert.equal(r2.nextPc,startA);
+  assert.equal(view.getBigUint64(0,true),0x1122334455667788n);
+  const gapNop=0x7000005020n;
+  put32(gapNop,0xd503201f);
+  view.setBigUint64(240,startA,true);
+  view.setBigUint64(256,gapNop,true);
+  view.setBigUint64(0,99n,true);
+  const r3=await dispatcher.run(0,{guestToOffset});
+  assert.equal(r3.returned,true);
+  assert.equal(view.getBigUint64(0,true),0n);
 });

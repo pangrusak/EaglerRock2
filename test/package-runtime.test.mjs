@@ -149,7 +149,8 @@ test("loads a verified runtime manifest, relocated ELF set, and dispatches a pac
   loaded.guestMemory.mapRegion({ guestAddress: mutexAddress, size: 16, permissions: "rw", name: "pthread-mutex" });
   assert.equal((await loaded.runtime.invokeGuest(0x700000300cn, { args: [mutexAddress] })).x0, 0n);
   assert.equal((await loaded.runtime.invokeGuest(0x7000003010n, { args: [mutexAddress] })).x0, 0n);
-  assert.equal((await loaded.runtime.invokeGuest(0x7000003014n, { args: [mutexAddress] })).x0, 16n);
+  assert.equal((await loaded.runtime.invokeGuest(0x7000003014n, { args: [mutexAddress] })).x0, 0n);
+  assert.equal((await loaded.runtime.invokeGuest(0x7000003018n, { args: [mutexAddress] })).x0, 0n);
   assert.equal((await loaded.runtime.invokeGuest(0x7000003018n, { args: [mutexAddress] })).x0, 0n);
   const fileMemoryAddress = tlsIndexAddress + 32n;
   loaded.guestMemory.mapRegion({ guestAddress: fileMemoryAddress, size: 512, permissions: "rw", name: "file-io-test" });
