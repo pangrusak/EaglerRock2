@@ -185,6 +185,11 @@ export function createGuestExecutionRuntime({
     return threadId;
   }
 
+  // Register main thread (thread 1) with the existing state area
+  threads.set(1, new ThreadContext(1, statePointer, null, null, null));
+  threads.get(1).status = THREAD_READY;
+  nextThreadId = 2;
+
   function requestYield() {
     yieldRequested = true;
   }
@@ -350,7 +355,9 @@ export function createGuestExecutionRuntime({
     stackPointer = null,
     maxDispatches = maxGuestDispatches,
     onDispatch = null,
-    createGuestContext: createGuestContextOverride = null
+    createGuestContext: createGuestContextOverride = null,
+    threadId = null,
+    yieldOnBudget = false
   } = {}) {
     assertOpen();
     if (invocationActive) throw new Error("Reentrant guest invocation is not supported yet");
@@ -360,40 +367,66 @@ export function createGuestExecutionRuntime({
     if (!Number.isSafeInteger(maxDispatches) || maxDispatches < 1 || maxDispatches > 10_000_000) {
       throw new RangeError("maxDispatches override must be an integer from 1 through 10000000");
     }
+
+    let ctx = null;
+    let isResuming = false;
+
+    if (threadId !== null && threadId !== undefined) {
+      ctx = threads.get(threadId);
+      if (ctx) {
+        isResuming = true;
+        statePointer = ctx.statePointer;
+      }
+    } else if (threads.has(1)) {
+      statePointer = threads.get(1).statePointer;
+    }
+
     const pc = asUint64(address, "Guest entrypoint");
     const sp = stackPointer === null ? ensureStack().top : asUint64(stackPointer, "Guest stack pointer");
     invocationActive = true;
     try {
       const registers = view();
-      new Uint8Array(memory.buffer, statePointer, STATE_BYTES).fill(0);
-      for (let index = 0; index < args.length; index++) {
-        writeRegister(index, args[index]);
+      if (!isResuming) {
+        new Uint8Array(memory.buffer, statePointer, STATE_BYTES).fill(0);
+        for (let index = 0; index < args.length; index++) {
+          writeRegister(index, args[index]);
+        }
+        registers.setBigUint64(statePointer + SP_OFFSET, sp, true);
+        registers.setBigUint64(statePointer + PC_OFFSET, pc, true);
+        registers.setBigUint64(statePointer + 30 * 8, 0xfffffffffffffff0n, true);
+        registers.setBigUint64(statePointer + NZCV_OFFSET, 0n, true);
+        registers.setBigUint64(statePointer + GUEST_MEMORY_BASE_OFFSET, linearBase, true);
+        registers.setBigUint64(statePointer + CALL_STATUS_OFFSET, 0n, true);
+        registers.setBigUint64(statePointer + TPIDR_EL0_OFFSET, mapper.getTpidrEl0?.() ?? 0n, true);
+        registers.setBigUint64(statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
+        registers.setBigUint64(statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
       }
-      registers.setBigUint64(statePointer + SP_OFFSET, sp, true);
-      registers.setBigUint64(statePointer + PC_OFFSET, pc, true);
-      registers.setBigUint64(statePointer + 30 * 8, 0xfffffffffffffff0n, true);
-      registers.setBigUint64(statePointer + NZCV_OFFSET, 0n, true);
-      registers.setBigUint64(statePointer + GUEST_MEMORY_BASE_OFFSET, linearBase, true);
-      registers.setBigUint64(statePointer + CALL_STATUS_OFFSET, 0n, true);
-      registers.setBigUint64(statePointer + TPIDR_EL0_OFFSET, mapper.getTpidrEl0?.() ?? 0n, true);
-      registers.setBigUint64(statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
-      registers.setBigUint64(statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
 
       const result = await dispatcher.run(statePointer, {
         imports,
-        createGuestContext: createGuestContextOverride ?? createGuestContext,
+        createGuestContext: createGuestContextOverride ?? (() => createGuestContext({ threadId: ctx?.threadId ?? 1 })),
         onDispatch,
         maxDispatches,
-        guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size)
+        guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
+        shouldYield: () => yieldRequested
       });
-      if (!result.returned) {
-        const lastBatch = result.lastBatch ? (result.lastBatch.file || (result.lastBatch.start + "-" + result.lastBatch.end)) : null;
-    const lastPc = result.lastPc != null ? "0x" + BigInt(result.lastPc).toString(16) : null;
-    throw new RangeError("Guest execution did not return cleanly (reason=" + result.reason
-      + ", pc=0x" + BigInt(result.pc).toString(16)
-      + ", dispatches=" + result.dispatches + ", callDepth=" + result.callDepth
-      + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + (result.pltProbe ? ", pltProbe=" + JSON.stringify(result.pltProbe) : "") + ")");
+
+      if (result.reason === "thread-yield") {
+        return { yielded: true, reason: "thread-yield", x0: readRegister(0), pc: result.pc, dispatches: result.dispatches };
       }
+
+      if (!result.returned) {
+        if (result.reason === "dispatch-budget" && yieldOnBudget) {
+          return { yielded: true, reason: "dispatch-budget", x0: readRegister(0), pc: result.pc, dispatches: result.dispatches };
+        }
+        const lastBatch = result.lastBatch ? (result.lastBatch.file || (result.lastBatch.start + "-" + result.lastBatch.end)) : null;
+        const lastPc = result.lastPc != null ? "0x" + BigInt(result.lastPc).toString(16) : null;
+        throw new RangeError("Guest execution did not return cleanly (reason=" + result.reason
+          + ", pc=0x" + BigInt(result.pc).toString(16)
+          + ", dispatches=" + result.dispatches + ", callDepth=" + result.callDepth
+          + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + (result.pltProbe ? ", pltProbe=" + JSON.stringify(result.pltProbe) : "") + ")");
+      }
+
       invocationCount++;
       return Object.freeze({
         x0: readRegister(0),
@@ -407,6 +440,97 @@ export function createGuestExecutionRuntime({
     } finally {
       invocationActive = false;
     }
+  }
+
+  async function runScheduler(options = {}) {
+    const maxTimeSlice = options.timeSlice ?? timeSlice;
+    const maxTotalDispatches = options.maxTotalDispatches;
+    let totalDispatches = 0;
+    schedulerRunning = true;
+    try {
+      while (readyQueue.length > 0) {
+        const threadId = readyQueue.shift();
+        const ctx = threads.get(threadId);
+        if (!ctx || ctx.status === THREAD_TERMINATED) continue;
+
+        ctx.status = THREAD_RUNNING;
+        currentThread = ctx;
+        clearYield();
+
+        let result;
+        if (ctx.status === THREAD_READY && !ctx.entryPoint) {
+          // Main thread already initialized via invokeGuest
+          result = await dispatcher.run(ctx.statePointer, {
+            imports,
+            createGuestContext: () => createGuestContext({ threadId: ctx.threadId }),
+            maxDispatches: maxTimeSlice,
+            guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
+            shouldYield: () => yieldRequested
+          });
+        } else if (ctx.status === THREAD_READY) {
+          // First run of a spawned thread - initialize state
+          const regs = view();
+          new Uint8Array(memory.buffer, ctx.statePointer, STATE_BYTES).fill(0);
+          regs.setBigUint64(ctx.statePointer + SP_OFFSET, ctx.stackPointer, true);
+          regs.setBigUint64(ctx.statePointer + PC_OFFSET, ctx.entryPoint, true);
+          regs.setBigUint64(ctx.statePointer + 30 * 8, 0xfffffffffffffff0n, true);
+          regs.setBigUint64(ctx.statePointer + NZCV_OFFSET, 0n, true);
+          regs.setBigUint64(ctx.statePointer + GUEST_MEMORY_BASE_OFFSET, linearBase, true);
+          regs.setBigUint64(ctx.statePointer + CALL_STATUS_OFFSET, 0n, true);
+          regs.setBigUint64(ctx.statePointer + TPIDR_EL0_OFFSET, mapper.getTpidrEl0?.() ?? 0n, true);
+          regs.setBigUint64(ctx.statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
+          regs.setBigUint64(ctx.statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
+          statePointer = ctx.statePointer;
+          result = await dispatcher.run(ctx.statePointer, {
+            imports,
+            createGuestContext: () => createGuestContext({ threadId: ctx.threadId }),
+            maxDispatches: maxTimeSlice,
+            guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
+            shouldYield: () => yieldRequested
+          });
+        } else {
+          // Resuming a blocked/yielded thread - state is already in memory
+          statePointer = ctx.statePointer;
+          result = await dispatcher.run(ctx.statePointer, {
+            imports,
+            createGuestContext: () => createGuestContext({ threadId: ctx.threadId }),
+            maxDispatches: maxTimeSlice,
+            guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
+            shouldYield: () => yieldRequested
+          });
+        }
+
+        totalDispatches += result.dispatches;
+        if (maxTotalDispatches !== undefined && totalDispatches >= maxTotalDispatches) {
+          // Put current thread back and stop
+          if (ctx.status === THREAD_RUNNING) {
+            ctx.status = THREAD_READY;
+            readyQueue.push(threadId);
+          }
+          break;
+        }
+
+        if (result.reason === "thread-yield") {
+          // Thread explicitly yielded (blocked on mutex/cond) - don't requeue
+          ctx.status = THREAD_BLOCKED;
+        } else if (result.reason === "dispatch-budget") {
+          // Time slice expired - requeue
+          ctx.status = THREAD_READY;
+          readyQueue.push(threadId);
+        } else if (result.returned) {
+          // Thread finished
+          terminateThread(ctx.threadId, result.x0 ?? 0n);
+        } else {
+          // Unexpected - block for safety
+          ctx.status = THREAD_BLOCKED;
+        }
+
+        currentThread = null;
+      }
+    } finally {
+      schedulerRunning = false;
+    }
+    return { totalDispatches, threadsRemaining: readyQueue.length + blockedThreads.size };
   }
 
   async function callGuestFunction(address, args = []) {
@@ -577,9 +701,21 @@ export function createGuestExecutionRuntime({
         closed,
         registeredImports: imports.size,
         declaredImportStubs: declaredStubs.size,
-        dispatcher: dispatcher.stats()
+        dispatcher: dispatcher.stats(),
+        threads: threads.size,
+        readyQueue: readyQueue.length,
+        blockedThreads: blockedThreads.size,
+        currentThread: currentThread?.threadId ?? null
       });
     },
+    spawnThread,
+    runScheduler,
+    requestYield,
+    blockThread,
+    unblockThread,
+    getCurrentThread: () => currentThread?.threadId ?? null,
+    getThreads: () => new Map(threads),
+    getReadyQueue: () => [...readyQueue],
     close() {
       if (invocationActive) throw new Error("Cannot close the runtime during guest execution");
       if (closed) return false;

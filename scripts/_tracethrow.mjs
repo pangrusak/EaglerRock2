@@ -240,5 +240,16 @@ if (gameActivityThreadStruct) {
   }
 }
 let hb=0;
-try{ await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], maxDispatches: 10000000, onDispatch: (d)=>{ hb++; if((hb%500000)===0) console.log("[HB] dispatches="+d.dispatches+" pc=0x"+d.pc.toString(16)+" depth="+d.callDepth); } }); console.log("ANDROID_MAIN_RETURNED"); }
+let androidMainYields = 0;
+try{
+  let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], threadId: 1n, maxDispatches: 1000000, yieldOnBudget: true, onDispatch: (d)=>{ hb++; if((hb%500000)===0) console.log("[HB] dispatches="+d.dispatches+" pc=0x"+d.pc.toString(16)+" depth="+d.callDepth); } });
+  while (result.yielded) {
+    androidMainYields++;
+    console.log("[PROBE] android_main yielded (yield#"+androidMainYields+", reason="+result.reason+"), running scheduler...");
+    const sched = await runtime.runScheduler({ maxTotalDispatches: 5000000 });
+    console.log("[PROBE] scheduler done: totalDispatches="+sched.totalDispatches+" threadsRemaining="+sched.threadsRemaining);
+    result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], threadId: 1n, maxDispatches: 1000000, yieldOnBudget: true, onDispatch: (d)=>{ hb++; if((hb%500000)===0) console.log("[HB] dispatches="+d.dispatches+" pc=0x"+d.pc.toString(16)+" depth="+d.callDepth); } });
+  }
+  console.log("ANDROID_MAIN_RETURNED");
+}
 catch(e){ console.log("ERR",e?.message); console.log("inParseC="+inParseC+" events="+events.length); for(const e of events.slice(-30)) console.log("  "+e); console.log(e?.stack?.split("\n").slice(0,3).join("\n")); }

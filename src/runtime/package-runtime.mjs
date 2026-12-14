@@ -437,6 +437,7 @@ export async function createPackagedGuestRuntime({
   let __nextGuestTid = 0x77001002n;
   const __gameActivityWorkerStart = 0x7000000000n + 0x74b5a48n;
   const __condWaitCounts = new Map();
+  const mutexes = new Map(); // guestAddress -> { owner, waiters: Set<threadId>, type, recursion }
   const __pendingAppCmds = [];
   const __appPreExec  = 0x7000000000n + 0x74b45c8n;
   const __appPostExec = 0x7000000000n + 0x74b46b4n;
@@ -461,28 +462,42 @@ export async function createPackagedGuestRuntime({
     return did;
   }
   const __condWaitStubAsync = async (ctx) => {
-    __markGameActivityReady();
-    const lr = ctx.getX(30);
-    const key = ctx.getX(0).toString(16) + ":" + ctx.getX(1).toString(16) + ":" + lr.toString(16);
-    const n = (__condWaitCounts.get(key) ?? 0) + 1;
-    __condWaitCounts.set(key, n);
-    if (__gameActivityThreadStruct) {
-      try {
-        const cur = guestMemory.readGuest(__gameActivityThreadStruct + 0x158n, 8);
-        guestMemory.writeGuest(__gameActivityThreadStruct + 0x38n, cur);
-      } catch {}
+    const tid = ctx.threadId;
+    const condPtr = ctx.getX(0);
+    const mutexPtr = ctx.getX(1);
+    // Release the mutex while waiting
+    const m = mutexes.get(mutexPtr);
+    if (m && m.owner === tid) {
+      m.owner = null;
+      m.recursion = 0;
+      const waiter = m.waiters.values().next().value;
+      if (waiter !== undefined) {
+        m.waiters.delete(waiter);
+        m.owner = waiter;
+        runtime.unblockThread(waiter);
+      }
     }
-    const drained = await __drainAppCmds(ctx);
-    if (n <= 3 || n % 500 === 0) logFileOutput(4, "[condwait] n=" + n + " lr=0x" + lr.toString(16) + " drained=" + drained);
-    // Single-thread harness: no peer thread can signal/broadcast.
-    // Return 0 (spurious wakeup) so the waiting thread proceeds.
+    // Block on cond var until signaled
+    runtime.blockThread(tid, 'cond-wait', condPtr);
+    runtime.requestYield();
     ctx.setX(0, 0n);
   };
   const __condTimedWaitStubAsync = async (ctx) => {
-    __markGameActivityReady();
-    const drained = await __drainAppCmds(ctx);
-    // No peer thread can signal and we cannot model real time, so report
-    // ETIMEDOUT immediately. This lets the game's timed-wait loop exit.
+    const tid = ctx.threadId;
+    const condPtr = ctx.getX(0);
+    const mutexPtr = ctx.getX(1);
+    const m = mutexes.get(mutexPtr);
+    if (m && m.owner === tid) {
+      m.owner = null;
+      m.recursion = 0;
+      const waiter = m.waiters.values().next().value;
+      if (waiter !== undefined) {
+        m.waiters.delete(waiter);
+        m.owner = waiter;
+        runtime.unblockThread(waiter);
+      }
+    }
+    // Timed wait: return ETIMEDOUT so the game's timeout loop exits
     ctx.setX(0, 110n);
   };
   function __markGameActivityReady() {
@@ -500,27 +515,29 @@ export async function createPackagedGuestRuntime({
       runtime.imports.set(addr, async (ctx) => {
         const start = ctx.getX(2);
         const arg = ctx.getX(3);
+        const out = ctx.getX(0);
         logFileOutput(4, "[pthread_create] start=0x" + start.toString(16) + " arg=0x" + arg.toString(16));
         if (start === __gameActivityWorkerStart) {
           __gameActivityThreadStruct = arg;
           __markGameActivityReady();
-          try { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,0x77001001n,true); guestMemory.writeGuest(ctx.getX(0),b); } catch {}
+          try { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,0x77001001n,true); guestMemory.writeGuest(out,b); } catch {}
           ctx.setX(0, 0n);
           return;
         }
         try {
           const tid = __nextGuestTid++;
-          const out = ctx.getX(0);
           if (out !== 0n) { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,tid,true); guestMemory.writeGuest(out,b); }
         } catch {}
-        // Single-thread harness: run non-worker thread briefly so that
-        // android_main's post-pthread_create initialization can proceed.
-        // Game threads are main loops that never return; cap dispatches to
-        // avoid blocking forever, then return success regardless.
+        // Spawn the thread on the scheduler instead of running synchronously.
+        // Game threads are main loops; the scheduler time-slices them.
         try {
-          const call = ctx?.callGuestFunctionAsync;
-          if (call) await call(start, [arg], { maxDispatches: 100000 });
-        } catch {}
+          runtime.spawnThread(start, arg);
+          logFileOutput(4, "[pthread_create] spawned thread tid=0x" + tid.toString(16) + " start=0x" + start.toString(16));
+        } catch (e) {
+          logFileOutput(4, "[pthread_create] spawn failed: " + (e?.message || e));
+          ctx.setX(0, 22n); // EINVAL
+          return;
+        }
         ctx.setX(0, 0n);
       });
     }
@@ -529,6 +546,106 @@ export async function createPackagedGuestRuntime({
     }
     if (name === "pthread_cond_timedwait") {
       runtime.imports.set(addr, __condTimedWaitStubAsync);
+    }
+    if (name === "pthread_mutex_lock") {
+      runtime.imports.set(addr, async (ctx) => {
+        const mutexPtr = ctx.getX(0);
+        const tid = ctx.threadId;
+        let m = mutexes.get(mutexPtr);
+        if (!m) {
+          m = { owner: null, waiters: new Set(), type: "normal", recursion: 0 };
+          mutexes.set(mutexPtr, m);
+        }
+        if (m.owner === null) {
+          m.owner = tid;
+          ctx.setX(0, 0n);
+          return;
+        }
+        if (m.owner === tid) {
+          // Single-agent semantics: same-thread relock succeeds (implicitly recursive)
+          m.recursion++;
+          ctx.setX(0, 0n);
+          return;
+        }
+        runtime.blockThread(tid, "mutex-contended", mutexPtr);
+        m.waiters.add(tid);
+        runtime.requestYield();
+        ctx.setX(0, 0n);
+      });
+    }
+    if (name === "pthread_mutex_unlock") {
+      runtime.imports.set(addr, async (ctx) => {
+        const mutexPtr = ctx.getX(0);
+        const tid = ctx.threadId;
+        const m = mutexes.get(mutexPtr);
+        if (!m || m.owner !== tid) { ctx.setX(0, 1n); return; }
+        if (m.recursion > 0) { m.recursion--; ctx.setX(0, 0n); return; }
+        m.owner = null;
+        m.recursion = 0;
+        const waiter = m.waiters.values().next().value;
+        if (waiter !== undefined) {
+          m.waiters.delete(waiter);
+          m.owner = waiter;
+          runtime.unblockThread(waiter);
+        }
+        ctx.setX(0, 0n);
+      });
+    }
+    if (name === "pthread_mutex_trylock") {
+      runtime.imports.set(addr, async (ctx) => {
+        const mutexPtr = ctx.getX(0);
+        const tid = ctx.threadId;
+        let m = mutexes.get(mutexPtr);
+        if (!m) {
+          m = { owner: null, waiters: new Set(), type: "normal", recursion: 0 };
+          mutexes.set(mutexPtr, m);
+        }
+        if (m.owner === null) { m.owner = tid; ctx.setX(0, 0n); return; }
+        if (m.owner === tid) { m.recursion++; ctx.setX(0, 0n); return; }
+        ctx.setX(0, 16n);
+      });
+    }
+    if (name === "pthread_mutex_init") {
+      runtime.imports.set(addr, async (ctx) => {
+        const mutexPtr = ctx.getX(0);
+        const attrPtr = ctx.getX(1);
+        let type = "normal";
+        if (attrPtr !== 0n) {
+          try { const t = guestMemory.readGuest(attrPtr, 4); const tv = new DataView(t.buffer).getUint32(0, true); if (tv === 1) type = "recursive"; else if (tv === 2) type = "errorcheck"; } catch {}
+        }
+        mutexes.set(mutexPtr, { owner: null, waiters: new Set(), type, recursion: 0 });
+        ctx.setX(0, 0n);
+      });
+    }
+    if (name === "pthread_cond_signal") {
+      runtime.imports.set(addr, async (ctx) => {
+        const condPtr = ctx.getX(0);
+        for (const [tid, tc] of runtime.getThreads()) {
+          if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
+            runtime.unblockThread(tid);
+            break;
+          }
+        }
+        ctx.setX(0, 0n);
+      });
+    }
+    if (name === "pthread_cond_broadcast") {
+      runtime.imports.set(addr, async (ctx) => {
+        const condPtr = ctx.getX(0);
+        for (const [tid, tc] of runtime.getThreads()) {
+          if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
+            runtime.unblockThread(tid);
+          }
+        }
+        ctx.setX(0, 0n);
+      });
+    }
+    if (name === "pthread_cond_destroy" || name === "pthread_mutex_destroy") {
+      runtime.imports.set(addr, async (ctx) => {
+        const ptr = ctx.getX(0);
+        mutexes.delete(ptr);
+        ctx.setX(0, 0n);
+      });
     }
   }
 
@@ -757,6 +874,14 @@ export async function createPackagedGuestRuntime({
     get gameActivityBootstrapAvailable() {
       return jniOnLoadState === "complete" && findGameActivityInitializer() !== null;
     },
+    spawnThread: (entryPoint, arg, stackPointer) => runtime.spawnThread(entryPoint, arg, stackPointer),
+    runScheduler: (options) => runtime.runScheduler(options),
+    requestYield: () => runtime.requestYield(),
+    blockThread: (tid, reason, blockOn) => runtime.blockThread(tid, reason, blockOn),
+    unblockThread: (tid) => runtime.unblockThread(tid),
+    getCurrentThread: () => runtime.getCurrentThread(),
+    getThreads: () => runtime.getThreads(),
+    getReadyQueue: () => runtime.getReadyQueue(),
     initializeGameActivity: async () => {
       applyKnownGuestPatches("initializeGameActivity");
       const gameActivity = createGameActivityRuntime();
