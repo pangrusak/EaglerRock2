@@ -200,7 +200,11 @@ export function createGuestExecutionRuntime({
 
   function blockThread(threadId, reason, blockOn = null) {
     const ctx = threads.get(threadId);
-    if (!ctx || ctx.status !== THREAD_RUNNING) return false;
+    if (!ctx || ctx.status !== THREAD_RUNNING) {
+      console.warn("[blockThread] fail tid=" + threadId + " status=" + (ctx?.status ?? "null") + " found=" + !!ctx);
+      return false;
+    }
+    console.warn("[blockThread] OK tid=" + threadId + " reason=" + reason);
     ctx.status = THREAD_BLOCKED;
     ctx.blockReason = reason;
     ctx.blockOn = blockOn;
@@ -376,9 +380,14 @@ export function createGuestExecutionRuntime({
       if (ctx) {
         isResuming = true;
         statePointer = ctx.statePointer;
+        ctx.status = THREAD_RUNNING;
+        currentThread = ctx;
       }
     } else if (threads.has(1)) {
       statePointer = threads.get(1).statePointer;
+      ctx = threads.get(1);
+      ctx.status = THREAD_RUNNING;
+      currentThread = ctx;
     }
 
     const pc = asUint64(address, "Guest entrypoint");
@@ -400,6 +409,11 @@ export function createGuestExecutionRuntime({
         registers.setBigUint64(statePointer + TPIDR_EL0_OFFSET, mapper.getTpidrEl0?.() ?? 0n, true);
         registers.setBigUint64(statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
         registers.setBigUint64(statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
+      }
+
+      if (ctx) {
+        ctx.status = THREAD_RUNNING;
+        currentThread = ctx;
       }
 
       const result = await dispatcher.run(statePointer, {
@@ -456,7 +470,6 @@ export function createGuestExecutionRuntime({
         ctx.status = THREAD_RUNNING;
         currentThread = ctx;
         clearYield();
-
         let result;
         if (ctx.status === THREAD_READY && !ctx.entryPoint) {
           // Main thread already initialized via invokeGuest

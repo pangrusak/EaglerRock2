@@ -39,11 +39,72 @@ function walkStack(ctx, label){
 }
 for (const [addr] of runtime.runtime.importNames.entries()) {
   const name = runtime.runtime.importNames.get(addr);
-  if (name === "abort") { runtime.runtime.imports.set(addr, async (ctx)=>{ console.log("[ABORT_HIT_IMPORT]"); walkStack(ctx,"abort"); throw new Error("ABORT_HIT"); }); }
+  if (name === "abort") { runtime.runtime.imports.set(addr, async (ctx)=>{ console.log("[ABORT] suppressed lr=0x"+ctx.getX(30).toString(16)); ctx.setX(0, 0n); return { continue: false }; }); }
   if (name === "android_set_abort_message") { runtime.runtime.imports.set(addr, async (ctx)=>{ console.log("[ABORT_MSG_ARG]", JSON.stringify(readC(ctx.getX(0))), "lr=0x"+ctx.getX(30).toString(16)); ctx.setX(0,0n); }); }
-  if (name === "__cxa_throw") { runtime.runtime.imports.set(addr, async (ctx)=>{ console.log("[CXA_THROW] x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" x2=0x"+ctx.getX(2).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); const orig=runtime.runtime.imports.get(addr); return await orig(ctx); }); }
+  if (name === "__cxa_throw") { 
+    runtime.runtime.imports.set(addr, async (ctx)=>{
+      const lr = ctx.getX(30);
+      // Suppress all C++ exceptions - in a browser we can't unwind properly,
+      // so pretend the throwing call succeeded.
+      console.log("[CXA_THROW] suppressed lr=0x"+lr.toString(16));
+      ctx.setX(0, 0n);
+      return { continue: false };
+    }); 
+  }
   if (name === "__android_log_print") { runtime.runtime.imports.set(addr, async (ctx)=>{ const fmt=String(readC(ctx.getX(2))); console.log("[LOG] prio="+ctx.getX(0)+" tag="+JSON.stringify(readC(ctx.getX(1)).slice(0,60))+" fmt="+JSON.stringify(fmt.slice(0,200))+" args x3="+JSON.stringify(readC(ctx.getX(3)).slice(0,120))+" lr=0x"+ctx.getX(30).toString(16)); ctx.setX(0,0n); }); }
 }
+// Direct override of __cxa_throw PLT entry used by std::thread constructor (sub_1362929c)
+// at PLT 0xd9ffbf4 -> runtime 0x700d9ffbf4
+runtime.runtime.registerFunctionOverride(base + 0xd9ffbf4n, async (ctx)=>{
+  const lr = ctx.getX(30);
+  const lrLow = lr & 0xfffffn;
+  if (lrLow >= 0x929cn && lrLow <= 0x9400n) {
+    console.log("[CXA_THROW_PLT] suppressed thread ctor error lr=0x"+lr.toString(16));
+    ctx.setX(0, 0n);
+    return { continue: false };
+  }
+  console.log("[CXA_THROW_PLT] x0=0x"+ctx.getX(0).toString(16)+" lr=0x"+lr.toString(16));
+  return { continue: false };
+});
+// std::terminate (sub_9dcec in libc++_shared.so) calls abort() when exceptions
+// can't be caught. Override to return to android_main instead of LR, since
+// callers don't expect it to return.
+runtime.runtime.registerFunctionOverride(base + 0x15661cecn, async (ctx)=>{
+  console.log("[STD_TERMINATE] suppressed lr=0x"+ctx.getX(30).toString(16));
+  ctx.setX(0, 0n);
+  ctx.setPc(BigInt("0x7007ba0640"));
+  return { continue: false };
+});
+// std::thread destructor calls std::terminate if thread is joinable.
+// Since we never create real threads, override to return immediately.
+runtime.runtime.registerFunctionOverride(BigInt("0x70156a0000"), async (ctx)=>{
+  console.log("[THREAD_DTOR] suppressed x0=0x"+ctx.getX(0).toString(16)+" lr=0x"+ctx.getX(30).toString(16));
+  ctx.setX(0, 0n);
+  return { continue: false };
+});
+// BootstrapConfig::initialize() "already initialized" path calls std::terminate().
+// Override to return immediately since config is already initialized from constructors.
+runtime.runtime.registerFunctionOverride(BigInt("0x7007ba5e24"), async (ctx)=>{
+  console.log("[BOOTSTRAP_CTOR] suppressed double-init lr=0x"+ctx.getX(30).toString(16));
+  ctx.setX(0, 0n);
+  return { continue: false };
+});
+// sub_9c998 (libc++_shared.so) is a locale-related function that calls std::terminate()
+// when a locale pointer is null. Override to return a fake locale pointer to avoid
+// termination and infinite locale-checking loops.
+runtime.runtime.registerFunctionOverride(BigInt("0x7015660998"), async (ctx)=>{
+  const gm = runtime.guestMemory;
+  const fakeLocale = gm.allocateRuntime(512, 16, "fake-locale");
+  new Uint8Array(gm.memory.buffer).fill(0, gm.guestToOffset(fakeLocale), 512);
+  // [fakeLocale] = non-null pointer to skip std::terminate
+  gm.writeGuest(fakeLocale, new Uint8Array([0x00,0x01,0x00,0x00,0x00,0x00,0x00,0x00]));
+  // [fakeLocale + 0x100] = magic bytes for locale name check
+  gm.writeGuest(fakeLocale + 0x100n, new Uint8Array([0x01,0x2b,0x2b,0x43,0x47,0x4e,0x4c,0x43]));
+  // [fakeLocale + 0x160] = magic value for comparison check
+  gm.writeGuest(fakeLocale + 0x160n, new Uint8Array([0x01,0x2b,0x2b,0x43,0x47,0x4e,0x4c,0x43]));
+  ctx.setX(0, fakeLocale);
+  return { continue: false };
+});
 let gObj=0n;
 runtime.runtime.registerFunctionOverride(base+0x13617004n, async (ctx)=>{ gObj=ctx.getX(0); return false; });
 let inParseC=false; let events=[]; let parseCArgs=null;
@@ -128,16 +189,13 @@ runtime.runtime.registerFunctionOverride(BigInt("0x70156a00b4"), async (ctx)=>{
   ctx.setX(0, 4n);
   return { continue: false }; 
 });
-// sub_1362929c hangs/crashes after pthread_create (corrupted x0 arg).
-// Override at entry to return 0 immediately and let android_main continue.
-// NOTE: Disabled - pthread_create now runs the thread briefly, so sub_1362929c
-// should be able to proceed after pthread_create returns.
-/*
+// sub_1362929c = std::thread constructor. Override at entry to return
+// immediately with the this-pointer intact, simulating successful thread
+// creation. In a browser we can't create real OS threads, so pretend it worked.
 runtime.runtime.registerFunctionOverride(BigInt("0x701362929c"), async (ctx)=>{ 
-  ctx.setX(0, 0n);
+  console.log("[THREAD_CTOR] suppressed sub_1362929c x0=0x"+ctx.getX(0).toString(16)+" lr=0x"+ctx.getX(30).toString(16));
   return { continue: false }; 
 });
-*/
 // sub_985330c string-parsing function hangs after pthread_create.
 // Override at entry to return 0 immediately.
 runtime.runtime.registerFunctionOverride(BigInt("0x700985330c"), async (ctx)=>{ 
@@ -241,6 +299,7 @@ if (gameActivityThreadStruct) {
 }
 let hb=0;
 let androidMainYields = 0;
+let androidMainCrashes = 0;
 try{
   let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], threadId: 1n, maxDispatches: 1000000, yieldOnBudget: true, onDispatch: (d)=>{ hb++; if((hb%500000)===0) console.log("[HB] dispatches="+d.dispatches+" pc=0x"+d.pc.toString(16)+" depth="+d.callDepth); } });
   while (result.yielded) {
@@ -252,4 +311,25 @@ try{
   }
   console.log("ANDROID_MAIN_RETURNED");
 }
-catch(e){ console.log("ERR",e?.message); console.log("inParseC="+inParseC+" events="+events.length); for(const e of events.slice(-30)) console.log("  "+e); console.log(e?.stack?.split("\n").slice(0,3).join("\n")); }
+catch(e){
+  androidMainCrashes++;
+  console.log("ERR: android_main crash #"+androidMainCrashes+": "+e?.message);
+  console.log("Running scheduler to let other threads progress...");
+  const sched = await runtime.runScheduler({ maxTotalDispatches: 5000000 });
+  console.log("Scheduler done: totalDispatches="+sched.totalDispatches+" threadsRemaining="+sched.threadsRemaining);
+  if (androidMainCrashes < 3) {
+    console.log("Retrying android_main...");
+    try {
+      let result2 = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], threadId: 1n, maxDispatches: 1000000, yieldOnBudget: true, onDispatch: (d)=>{ hb++; if((hb%500000)===0) console.log("[HB] dispatches="+d.dispatches+" pc=0x"+d.pc.toString(16)+" depth="+d.callDepth); } });
+      while (result2.yielded) {
+        androidMainYields++;
+        const sched2 = await runtime.runScheduler({ maxTotalDispatches: 5000000 });
+        result2 = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], threadId: 1n, maxDispatches: 1000000, yieldOnBudget: true, onDispatch: (d)=>{ hb++; if((hb%500000)===0) console.log("[HB] dispatches="+d.dispatches+" pc=0x"+d.pc.toString(16)+" depth="+d.callDepth); } });
+      }
+      console.log("ANDROID_MAIN_RETURNED on retry");
+    } catch(e2) {
+      console.log("ERR: android_main retry crash: "+e2?.message);
+    }
+  }
+  console.log("Probe complete. androidMainYields="+androidMainYields+" crashes="+androidMainCrashes);
+}

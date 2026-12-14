@@ -522,6 +522,14 @@ export async function createPackagedGuestRuntime({
           __markGameActivityReady();
           try { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,0x77001001n,true); guestMemory.writeGuest(out,b); } catch {}
           ctx.setX(0, 0n);
+          // Spawn the GameActivity worker as a scheduler thread too
+          try {
+            const tid = __nextGuestTid++;
+            runtime.spawnThread(start, arg);
+            logFileOutput(4, "[pthread_create] spawned GameActivity worker tid=0x" + tid.toString(16) + " start=0x" + start.toString(16));
+          } catch (e) {
+            logFileOutput(4, "[pthread_create] GameActivity worker spawn failed: " + (e?.message || e));
+          }
           return;
         }
         try {
