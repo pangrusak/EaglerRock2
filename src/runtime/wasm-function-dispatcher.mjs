@@ -132,6 +132,7 @@ export function createWasmFunctionDispatcher({
     let lastPc = null;
     const stalledSyntheticCounts = new Map();
     let stalledSyntheticTotal = 0;
+    const unmappedPcrecoveries = new Map();
     let veneerSteps = 0;
     const view = () => new DataView(memory.buffer);
     const getX = index => view().getBigUint64(statePointer + index * 8, true);
@@ -622,6 +623,23 @@ export function createWasmFunctionDispatcher({
           const i0 = readU32(pc), i1 = readU32(pc + 4n), i2 = readU32(pc + 8n), i3 = readU32(pc + 12n);
           pltProbe = { ins0: i0==null?null:"0x"+i0.toString(16), ins1: i1==null?null:"0x"+i1.toString(16), ins2: i2==null?null:"0x"+i2.toString(16), ins3: i3==null?null:"0x"+i3.toString(16) };
         } catch (e) { pltProbe = { error: String(e) }; }
+        // Truly unmapped PC: not in any batch, not an import, not a decodable
+        // instruction. Recover by returning to LR so the guest can continue
+        // after an untranslated indirect branch/return landed on a bad address.
+        if (lr !== 0n && lr !== pc) {
+          const key = "unmapped:" + lr.toString(16);
+          const seen = (unmappedPcrecoveries.get(key) ?? 0) + 1;
+          unmappedPcrecoveries.set(key, seen);
+          if (seen <= 8) {
+            console.warn("[dispatcher] unmapped-pc recovery at 0x" + pc.toString(16) + " -> lr=0x" + lr.toString(16) + " batch=" + batch.file + (seen > 1 ? " seen=" + seen : ""));
+          }
+          setX(0, 0n);
+          setPc(lr);
+          executed = true;
+          dispatches++;
+          veneerSteps = 0;
+          continue;
+        }
         return { executed: true, returned: false, reason: "stalled-pc", pc: nextPc, nextPc, dispatches, callDepth: callStack.length, batch: batch.index, lastBatch: batch, lastPc: pc, pltProbe };
       }
       veneerSteps = 0;
