@@ -122,6 +122,34 @@ runtime.runtime.registerFunctionOverride(loopFuncEntry, async (ctx)=>{
   ctx.setX(0, 0n);
   return { continue: false }; 
 });
+// hardware_concurrency() calls sysconf(97) and may hang processing the result.
+// Override to return 4 directly.
+runtime.runtime.registerFunctionOverride(BigInt("0x70156a00b4"), async (ctx)=>{ 
+  ctx.setX(0, 4n);
+  return { continue: false }; 
+});
+// sub_1362929c hangs/crashes after pthread_create (corrupted x0 arg).
+// Override at entry to return 0 immediately and let android_main continue.
+// NOTE: Disabled - pthread_create now runs the thread briefly, so sub_1362929c
+// should be able to proceed after pthread_create returns.
+/*
+runtime.runtime.registerFunctionOverride(BigInt("0x701362929c"), async (ctx)=>{ 
+  ctx.setX(0, 0n);
+  return { continue: false }; 
+});
+*/
+// sub_985330c string-parsing function hangs after pthread_create.
+// Override at entry to return 0 immediately.
+runtime.runtime.registerFunctionOverride(BigInt("0x700985330c"), async (ctx)=>{ 
+  ctx.setX(0, 0n);
+  return { continue: false }; 
+});
+// sub_135fd3f0 hangs after pthread_create.
+// Override at entry to return 0 immediately.
+runtime.runtime.registerFunctionOverride(BigInt("0x70135fd3f0"), async (ctx)=>{ 
+  ctx.setX(0, 0n);
+  return { continue: false }; 
+});
 let globalAssetManager = 0n;
 let gameActivityThreadStruct = 0n;
 let mutexLogCount = 0;
@@ -211,5 +239,6 @@ if (gameActivityThreadStruct) {
     if (vt) for (let o=0n;o<0xb0n;o+=8n) { const v=readU64(vt+o)??0n; console.log("[probe] vt+0x"+o.toString(16)+" = 0x"+v.toString(16)); }
   }
 }
-try{ await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], maxDispatches: 10000000 }); console.log("ANDROID_MAIN_RETURNED"); }
+let hb=0;
+try{ await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], maxDispatches: 10000000, onDispatch: (d)=>{ hb++; if((hb%500000)===0) console.log("[HB] dispatches="+d.dispatches+" pc=0x"+d.pc.toString(16)+" depth="+d.callDepth); } }); console.log("ANDROID_MAIN_RETURNED"); }
 catch(e){ console.log("ERR",e?.message); console.log("inParseC="+inParseC+" events="+events.length); for(const e of events.slice(-30)) console.log("  "+e); console.log(e?.stack?.split("\n").slice(0,3).join("\n")); }

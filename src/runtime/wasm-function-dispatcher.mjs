@@ -110,7 +110,8 @@ export function createWasmFunctionDispatcher({
     createGuestContext = null,
     maxDispatches = 1_000_000,
     guestToOffset = null,
-    onDispatch = null
+    onDispatch = null,
+    shouldYield = () => false
   } = {}) {
     if (!Number.isSafeInteger(statePointer) || statePointer < 0
         || statePointer + STATE_BYTES > memory.buffer.byteLength) {
@@ -271,6 +272,9 @@ export function createWasmFunctionDispatcher({
     }
 
     while (dispatches < maxDispatches) {
+      if (shouldYield()) {
+        return { executed, returned: false, reason: "thread-yield", pc: getPc(), dispatches, callDepth: callStack.length, batch: lastBatch, lastPc };
+      }
       const pc = getPc();
       if (typeof onDispatch === "function") onDispatch({ type: "step", pc, dispatches, callDepth: callStack.length, lr: getX(30) });
       const override = functionOverrides.get(pc);

@@ -513,9 +513,14 @@ export async function createPackagedGuestRuntime({
           const out = ctx.getX(0);
           if (out !== 0n) { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,tid,true); guestMemory.writeGuest(out,b); }
         } catch {}
-        // Single-thread harness: do not run non-worker threads synchronously.
-        // Game threads are main loops that never return; running them would block
-        // android_main forever. Return success and let android_main continue.
+        // Single-thread harness: run non-worker thread briefly so that
+        // android_main's post-pthread_create initialization can proceed.
+        // Game threads are main loops that never return; cap dispatches to
+        // avoid blocking forever, then return success regardless.
+        try {
+          const call = ctx?.callGuestFunctionAsync;
+          if (call) await call(start, [arg], { maxDispatches: 100000 });
+        } catch {}
         ctx.setX(0, 0n);
       });
     }

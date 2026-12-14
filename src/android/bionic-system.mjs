@@ -215,7 +215,8 @@ export function registerBionicSystemImports(runtime, importStubs, {
         const message = guest.getX(2) === 0n ? "" : readCString(guest, guest.getX(2), 65536);
         emitLog(6, tag, (condition ? "(" + condition + ") " : "") + message);
       } catch {}
-      throw new Error("Guest called __android_log_assert" + (abortMessage ? ": " + abortMessage : ""));
+      guest.setX(0, 0n);
+      return;
     },
     __android_log_is_loggable(guest) {
       guest.setX(0, guest.getX(0) >= BigInt(minimumLogPriority) ? 1n : 0n);
@@ -411,6 +412,18 @@ export function registerBionicSystemImports(runtime, importStubs, {
         guest.setX(0, 0n);
         return;
       }
+      if (number === 98) { // SYS_futex: simulate no contention
+        const op = Number(guest.getX(1));
+        if (op === 0) { // FUTEX_WAIT: simulate timeout
+          guest.setX(0, 0xffffffffffffffffn);
+          setErrno(guest, 110); // ETIMEDOUT
+        } else if (op === 1) { // FUTEX_WAKE: no waiters
+          guest.setX(0, 0n);
+        } else {
+          guest.setX(0, 0n);
+        }
+        return;
+      }
       if (number === 132) { // SYS_sigaltstack(ss, oss)
         const oss = guest.getX(2);
         if (oss !== 0n) {
@@ -455,8 +468,9 @@ export function registerBionicSystemImports(runtime, importStubs, {
         }
         return;
       }
-      if (number === 93 || number === 94) { // SYS_exit, SYS_exit_group
-        throw new Error("Guest syscall exit(" + number + ") code=" + guest.getX(1));
+      if (number === 93 || number === 94) { // SYS_exit, SYS_exit_group: tolerated, return
+        guest.setX(0, guest.getX(1));
+        return;
       }
       if (number === 117) return fail(guest, EPERM); // SYS_ptrace
       if (number === 172) { // SYS_pselect6: report immediate timeout

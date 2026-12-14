@@ -104,7 +104,7 @@ export function createGuestExecutionRuntime({
   }
 
   const stateGuestAddress = mapper.allocateRuntime(STATE_BYTES, 16, "aarch64-register-state");
-  const statePointer = mapper.guestToOffset(stateGuestAddress, STATE_BYTES);
+  let statePointer = mapper.guestToOffset(stateGuestAddress, STATE_BYTES);
   const view = () => new DataView(memory.buffer);
   const dispatcher = createWasmFunctionDispatcher({
     memory,
@@ -132,6 +132,98 @@ export function createGuestExecutionRuntime({
     throw new TypeError("threadContext must contain a positive integer threadId");
   }
   const activeThreadPointer = threadPointer == null ? null : asUint64(threadPointer, "Thread pointer");
+
+  // ---- Multi-threaded scheduler state ----
+  const THREAD_READY = "ready";
+  const THREAD_RUNNING = "running";
+  const THREAD_BLOCKED = "blocked";
+  const THREAD_TERMINATED = "terminated";
+
+  const threads = new Map();      // threadId -> ThreadContext
+  const readyQueue = [];          // array of threadId
+  const blockedThreads = new Map(); // threadId -> { reason, blockOn }
+  let currentThread = null;       // ThreadContext or null
+  let nextThreadId = 2;           // thread 1 is the main thread
+  const timeSlice = 10000;        // dispatches per quantum
+  let yieldRequested = false;     // set by import handlers to request yield
+  let schedulerRunning = false;   // whether runScheduler is active
+
+  class ThreadContext {
+    constructor(threadId, statePointer, stackPointer, entryPoint, arg) {
+      this.threadId = threadId;
+      this.statePointer = statePointer;
+      this.stackPointer = stackPointer;
+      this.entryPoint = entryPoint;
+      this.arg = arg;
+      this.status = THREAD_READY;
+      this.exitCode = 0n;
+      this.joinResolvers = [];
+      this.blockReason = null;
+      this.blockOn = null;
+    }
+  }
+
+  function allocateThreadState() {
+    const addr = mapper.allocateRuntime(STATE_BYTES, 16, "thread-state");
+    return mapper.guestToOffset(addr, STATE_BYTES);
+  }
+
+  function allocateThreadStack() {
+    const slack = 64 * 1024;
+    const total = stackBytes + slack * 2;
+    const start = mapper.allocateRuntime(total, 16, "thread-stack");
+    return start + BigInt(slack + stackBytes);
+  }
+
+  function spawnThread(entryPoint, arg, stackPointer = null) {
+    const threadId = nextThreadId++;
+    const statePointer = allocateThreadState();
+    const sp = stackPointer ?? allocateThreadStack();
+    const ctx = new ThreadContext(threadId, statePointer, sp, entryPoint, arg);
+    threads.set(threadId, ctx);
+    readyQueue.push(threadId);
+    return threadId;
+  }
+
+  function requestYield() {
+    yieldRequested = true;
+  }
+
+  function clearYield() {
+    yieldRequested = false;
+  }
+
+  function blockThread(threadId, reason, blockOn = null) {
+    const ctx = threads.get(threadId);
+    if (!ctx || ctx.status !== THREAD_RUNNING) return false;
+    ctx.status = THREAD_BLOCKED;
+    ctx.blockReason = reason;
+    ctx.blockOn = blockOn;
+    blockedThreads.set(threadId, { reason, blockOn });
+    return true;
+  }
+
+  function unblockThread(threadId) {
+    const ctx = threads.get(threadId);
+    if (!ctx || ctx.status !== THREAD_BLOCKED) return false;
+    ctx.status = THREAD_READY;
+    ctx.blockReason = null;
+    ctx.blockOn = null;
+    blockedThreads.delete(threadId);
+    readyQueue.push(threadId);
+    return true;
+  }
+
+  function terminateThread(threadId, exitCode = 0n) {
+    const ctx = threads.get(threadId);
+    if (!ctx) return false;
+    ctx.status = THREAD_TERMINATED;
+    ctx.exitCode = exitCode;
+    blockedThreads.delete(threadId);
+    for (const resolver of ctx.joinResolvers) resolver(exitCode);
+    ctx.joinResolvers = [];
+    return true;
+  }
 
   function assertOpen() {
     if (closed) throw new Error("Guest execution runtime is closed");
@@ -220,27 +312,29 @@ export function createGuestExecutionRuntime({
     return guestAddress;
   }
 
-  function createGuestContext() {
+  function createGuestContext({ statePointer: ctxStatePointer = statePointer, threadId = currentThread?.threadId ?? 1 } = {}) {
     const current = () => new DataView(memory.buffer);
     const vregs = Array.from({ length: 32 }, () => ({ low: 0n, high: 0n }));
     return Object.freeze({
       memory,
-      get activeThreadContext() { return activeThreadContext; },
-      getX: index => readRegister(index),
-      setX: (index, value) => writeRegister(index, value),
+      get activeThreadContext() { return { threadId }; },
+      getX: index => current().getBigUint64(ctxStatePointer + index * 8, true),
+      setX: (index, value) => current().setBigUint64(ctxStatePointer + index * 8, BigInt.asUintN(64, BigInt(value)), true),
       getV: (index) => vregs[index & 31] ?? { low: 0n, high: 0n },
       setV: (index, low, high = 0n) => { const i = index & 31; vregs[i] = { low: BigInt(low) & 0xffffffffffffffffn, high: BigInt(high) & 0xffffffffffffffffn }; },
-      getPc: () => current().getBigUint64(statePointer + PC_OFFSET, true),
-      setPc: value => current().setBigUint64(statePointer + PC_OFFSET, asUint64(value, "PC"), true),
-      getSp: () => current().getBigUint64(statePointer + SP_OFFSET, true),
-      setSp: value => current().setBigUint64(statePointer + SP_OFFSET, asUint64(value, "SP"), true),
-      getNzcv: () => current().getBigUint64(statePointer + NZCV_OFFSET, true),
-      getTpidrEl0: () => activeThreadPointer ?? mapper.getTpidrEl0?.() ?? 0n,
-      setNzcv: value => current().setBigUint64(statePointer + NZCV_OFFSET, asUint64(value, "NZCV"), true),
+      getPc: () => current().getBigUint64(ctxStatePointer + PC_OFFSET, true),
+      setPc: value => current().setBigUint64(ctxStatePointer + PC_OFFSET, asUint64(value, "PC"), true),
+      getSp: () => current().getBigUint64(ctxStatePointer + SP_OFFSET, true),
+      setSp: value => current().setBigUint64(ctxStatePointer + SP_OFFSET, asUint64(value, "SP"), true),
+      getNzcv: () => current().getBigUint64(ctxStatePointer + NZCV_OFFSET, true),
+      getTpidrEl0: () => current().getBigUint64(ctxStatePointer + TPIDR_EL0_OFFSET, true),
+      setNzcv: value => current().setBigUint64(ctxStatePointer + NZCV_OFFSET, asUint64(value, "NZCV"), true),
       readGuest: (address, size) => mapper.readGuest(address, size),
       writeGuest: (address, bytes) => mapper.writeGuest(address, bytes),
       guestOffset: (address, size = 1) => mapper.guestToOffset(address, size),
       imports,
+      shouldYield: () => yieldRequested,
+      threadId,
       callGuestFunction,
       callGuestFunctionAsync: callGuestFunction,
       moduleFor: address => {
