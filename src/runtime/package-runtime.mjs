@@ -475,7 +475,15 @@ export async function createPackagedGuestRuntime({
     const drained = await __drainAppCmds(ctx);
     if (n <= 3 || n % 500 === 0) logFileOutput(4, "[condwait] n=" + n + " lr=0x" + lr.toString(16) + " drained=" + drained);
     // Single-thread harness: no peer thread can signal/broadcast.
-    ctx.setX(0, drained || n <= 2 ? 0n : 110n);
+    // Return 0 (spurious wakeup) so the waiting thread proceeds.
+    ctx.setX(0, 0n);
+  };
+  const __condTimedWaitStubAsync = async (ctx) => {
+    __markGameActivityReady();
+    const drained = await __drainAppCmds(ctx);
+    // No peer thread can signal and we cannot model real time, so report
+    // ETIMEDOUT immediately. This lets the game's timed-wait loop exit.
+    ctx.setX(0, 110n);
   };
   function __markGameActivityReady() {
     if (!__gameActivityThreadStruct) return;
@@ -505,15 +513,17 @@ export async function createPackagedGuestRuntime({
           const out = ctx.getX(0);
           if (out !== 0n) { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,tid,true); guestMemory.writeGuest(out,b); }
         } catch {}
-        try {
-          const call = ctx?.callGuestFunctionAsync;
-          if (call) await call(start, [arg], { maxDispatches: 300000 });
-        } catch (e) { logFileOutput(4, "[pthread_create] thread 0x" + start.toString(16) + " run ended: " + (e?.message || e)); }
+        // Single-thread harness: do not run non-worker threads synchronously.
+        // Game threads are main loops that never return; running them would block
+        // android_main forever. Return success and let android_main continue.
         ctx.setX(0, 0n);
       });
     }
-    if (name === "pthread_cond_wait" || name === "pthread_cond_timedwait") {
+    if (name === "pthread_cond_wait") {
       runtime.imports.set(addr, __condWaitStubAsync);
+    }
+    if (name === "pthread_cond_timedwait") {
+      runtime.imports.set(addr, __condTimedWaitStubAsync);
     }
   }
 
@@ -537,13 +547,17 @@ export async function createPackagedGuestRuntime({
   let gameActivityLifecycleBinding = null;
   let jniOnLoadState = "not-started";
   let libraryConstructorsRan = false;
+  let guestPatchesApplied = false;
   async function runLibraryConstructors(options) {
     if (libraryConstructorsRan) return Object.freeze({ ok: true, errors: Object.freeze([]) });
     libraryConstructorsRan = true;
+    applyKnownGuestPatches("runLibraryConstructors");
     return runtime.initialize(options);
   }
 
   function applyKnownGuestPatches(stage = "unknown") {
+    if (guestPatchesApplied) return;
+    guestPatchesApplied = true;
     // Minimal targeted workaround for libMallocRedirect resolver stubs (uninitialized indirect targets
     // in this harness -> br x1 jumps to 0 -> C++ terminate). Route to bionic heap. No exception stubbing.
     const base = 0x70147d4000n;
@@ -555,11 +569,13 @@ export async function createPackagedGuestRuntime({
     // internal entry sees (size, alignment)).
     const routes = [
       { name: "malloc", va: 0x1b1a0n, fn: (ctx) => BigInt(bionicHeap.malloc(Number(ctx.getX(0) & 0xffffffffn))) },
-      { name: "free", va: 0x1b290n, fn: (ctx) => { bionicHeap.free(ctx.getX(0)); return 0n; } },
+      { name: "free", va: 0x1b290n, fn: (ctx) => { try { bionicHeap.free(ctx.getX(0)); } catch {} return 0n; } },
       { name: "realloc", va: 0x1b378n, fn: (ctx) => BigInt(bionicHeap.realloc(ctx.getX(0), Number(ctx.getX(1) & 0xffffffffn))) },
       { name: "calloc", va: 0x1b680n, fn: (ctx) => BigInt(bionicHeap.calloc(Number(ctx.getX(0) & 0xffffffffn), Number(ctx.getX(1) & 0xffffffffn))) },
       { name: "memalign", va: 0x1b574n, fn: (ctx) => BigInt(bionicHeap.memalign(Number(ctx.getX(1) & 0xffffffffn), Number(ctx.getX(0) & 0xffffffffn))) },
       { name: "malloc_usable_size", va: 0x1b484n, fn: (ctx) => BigInt(bionicHeap.mallocUsableSize(ctx.getX(0))) },
+      { name: "strdup", va: 0x1bc80n, fn: (ctx) => BigInt(bionicHeap.strdup(ctx.getX(0))) },
+      { name: "posix_memalign", va: 0x1bc18n, fn: (ctx) => BigInt(bionicHeap.posixMemalign(Number(ctx.getX(1) & 0xffffffffn), Number(ctx.getX(0) & 0xffffffffn))) }
     ];
     for (const r of routes) {
       const addr = base + r.va;
@@ -568,6 +584,40 @@ export async function createPackagedGuestRuntime({
         logFileOutput(4, "[patch:" + stage + "] mallocRedirect." + r.name + " @0x" + addr.toString(16) + " -> bionic");
       } catch (e) {
         logFileOutput(4, "[patch:" + stage + "] failed mallocRedirect." + r.name + ": " + (e?.message || e));
+      }
+    }
+
+    // Guest dynamic-linker stubs used by libMallocRedirect init to resolve the real
+    // allocators. No libc.so is loaded in this harness, so route dlsym/dlfcn to the
+    // same bionic-heap-backed redirectors. dlsym(handle, name) reads the symbol name
+    // from guest memory and returns the override address, or 0 if unknown.
+    const dlsymMap = new Map(routes.map(r => [r.name, base + r.va]));
+    for (const [name, addr] of [["dlsym", base + 0x1bd30n], ["dlopen", base + 0x1bce0n],
+      ["dlclose", base + 0x1b9e8n], ["dlerror", base + 0x175e4n]]) {
+      try {
+        runtime.registerFunctionOverride(addr, (ctx) => {
+          if (name === "dlsym") {
+            const symAddr = ctx.getX(1);
+            let symbol = null;
+            try {
+              const bytes = ctx.readCString ? ctx.readCString(symAddr, 256) : null;
+              if (bytes && bytes.terminated) {
+                symbol = new TextDecoder().decode(bytes.bytes);
+              }
+            } catch {}
+            const resolved = dlsymMap.get(symbol ?? "") ?? null;
+            ctx.setX(0, resolved ?? 0n);
+          } else if (name === "dlopen") {
+            ctx.setX(0, 1n); // success pseudo-handle
+          } else if (name === "dlclose") {
+            ctx.setX(0, 0n);
+          } else {
+            ctx.setX(0, 0n); // dlerror: no error
+          }
+        });
+        logFileOutput(4, "[patch:" + stage + "] mallocRedirect." + name + " @0x" + addr.toString(16) + " -> host stub");
+      } catch (e) {
+        logFileOutput(4, "[patch:" + stage + "] failed mallocRedirect." + name + ": " + (e?.message || e));
       }
     }
   }

@@ -20,7 +20,7 @@ const { createPackagedGuestRuntime } = await import(pathToFileURL(path.join(root
 const payloadRoot=path.join(root,"build/android/payload");
 const readPkg=async (p)=>{const direct=path.join(payloadRoot,p); try{return new Uint8Array(await readFile(direct));}catch(e){ if(e?.code==="ENOENT"&&!p.startsWith("code/")) return new Uint8Array(await readFile(path.join(payloadRoot,"code",p))); throw e;}};
 const listFiles = async (prefix) => { const { readdir } = await import("node:fs/promises"); const out=[]; async function walk(dir,rel){ let ents; try{ents=await readdir(dir,{withFileTypes:true});}catch{return;} for(const e of ents){ const r=rel?rel+"/"+e.name:e.name; if(e.isDirectory()) await walk(path.join(dir,e.name),r); else out.push(r);} } await walk(payloadRoot,""); return out.filter(p=>p.startsWith(prefix)); };
-const runtime=await createPackagedGuestRuntime({ readFile: readPkg, listFiles, logFileOutput: ()=>{}, maxGuestDispatches: 500000, surfaceWidth:960, surfaceHeight:540 });
+const runtime=await createPackagedGuestRuntime({ readFile: readPkg, listFiles, logFileOutput: ()=>{}, maxGuestDispatches: 10000000, surfaceWidth:960, surfaceHeight:540 });
 const readC=(p)=>{try{if(!p||p===0n)return"<null>";const off=runtime.guestMemory.guestToOffset(p,1);const mem=new Uint8Array(runtime.guestMemory.memory.buffer);let s="";for(let i=0;i<1200;i++){const b=mem[off+i]; if(!b) break; s+=String.fromCharCode(b);} return s;}catch{return"<e>";}};
 const readU32=(p)=>{try{const off=runtime.guestMemory.guestToOffset(p,4); return new DataView(runtime.guestMemory.memory.buffer).getUint32(off,true);}catch{return null;}};
 const readU64=(p)=>{try{const off=runtime.guestMemory.guestToOffset(p,8); return new DataView(runtime.guestMemory.memory.buffer).getBigUint64(off,true);}catch{return null;}};
@@ -84,6 +84,7 @@ runtime.runtime.registerFunctionOverride(lib6Bias + 0xb8088n, async (ctx)=>{
 });
 runtime.runtime.registerFunctionOverride(lib6Bias + 0x9cee0n, async (ctx)=>{ console.log("[STD_TERMINATE] lr=0x"+ctx.getX(30).toString(16)); walkStack(ctx,"terminate"); return false; });
 runtime.runtime.registerFunctionOverride(lib6Bias + 0xcbae8n, async (ctx)=>{ const bc=readU64(base+0x14435000n); const bk=readU64(base+0x14434ff8n); const sz=readU32(base+0x14435010n); const mlf=readU32(base+0x14435018n); console.log("[__next_prime] n=0x"+ctx.getX(0).toString(16)+" ("+ctx.getX(0)+") lr=0x"+ctx.getX(30).toString(16)+" bucketCount=0x"+(bc??0n).toString(16)+" buckets=0x"+(bk??0n).toString(16)+" size="+sz+" mlfBits=0x"+(mlf??0).toString(16)+" mlfFloat="+new DataView(new Uint32Array([mlf??0]).buffer).getFloat32(0,true)); return false; });
+runtime.runtime.registerFunctionOverride(base+0x136cff70n, async (ctx)=>{ const tp=ctx.getX(0); const nc=ctx.getX(1); try{ const b8=ctx.readGuest(tp+8n,8); const cur=new DataView(b8.buffer).getBigUint64(0,true); console.log("[sub_136cff70] ENTER tablePtr=0x"+tp.toString(16)+" newCount="+nc+" curBucketCount=0x"+cur.toString(16)); }catch(e){ console.log("[sub_136cff70] ENTER tablePtr=0x"+tp.toString(16)+" newCount="+nc+" readErr="+e.message); } return false; });
 runtime.runtime.registerFunctionOverride(base+0x137a4784n, async (ctx)=>{ console.log("[table_ctor enter] mlfBits=0x"+(readU32(base+0x14435018n)??0).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
 runtime.runtime.registerFunctionOverride(base+0x137b4600n, async (ctx)=>{ console.log("[mutex_init_137b4600] x0=0x"+ctx.getX(0).toString(16)+" mlfBits=0x"+(readU32(base+0x14435018n)??0).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
 runtime.runtime.registerFunctionOverride(base+0x133c5ea4n, async (ctx)=>{ const S=readU64(base+0x143bba78n); const f10=S?readU64(S+0x10n):null; const f20=f10?readU64(f10+0x20n):null; console.log("[trapfn_133c5ea4 enter] x0=0x"+ctx.getX(0).toString(16)+" S=0x"+(S??0n).toString(16)+" *(S+0x10)=0x"+(f10??0n).toString(16)+" *(f10+0x20)=0x"+(f20??0n).toString(16)+" path="+JSON.stringify(f20?readC(f20):null)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
@@ -114,6 +115,13 @@ runtime.runtime.registerFunctionOverride(base+0x70b2330n, async (ctx)=>{ console
 runtime.runtime.registerFunctionOverride(base+0x70b1a2cn, async (ctx)=>{ console.log("[cpuinfo_get_cores enter] lr=0x"+ctx.getX(30).toString(16)+" initFlag="+(readU32(base+0x1413cb1cn)&0xff)); return false; });
 runtime.runtime.registerFunctionOverride(base+0x137026c4n, async (ctx)=>{ console.log("[producer 137026c4 enter] w0=0x"+ctx.getX(0).toString(16)+" x8(out)=0x"+ctx.getX(8).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
 runtime.runtime.registerFunctionOverride(base+0x13701bc8n, async (ctx)=>{ console.log("[worker 13701bc8 enter] x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" w2=0x"+ctx.getX(2).toString(16)+" w3=0x"+ctx.getX(3).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
+// sub_74b58d0 loop: calls PLT 0xd9dc6cc repeatedly until it returns ETIMEDOUT (0x6e=110).
+// Override the function entry to return immediately (simulating timeout expiry).
+const loopFuncEntry = BigInt("0x70074b58d0");
+runtime.runtime.registerFunctionOverride(loopFuncEntry, async (ctx)=>{ 
+  ctx.setX(0, 0n);
+  return { continue: false }; 
+});
 let globalAssetManager = 0n;
 let gameActivityThreadStruct = 0n;
 let mutexLogCount = 0;
@@ -203,5 +211,5 @@ if (gameActivityThreadStruct) {
     if (vt) for (let o=0n;o<0xb0n;o+=8n) { const v=readU64(vt+o)??0n; console.log("[probe] vt+0x"+o.toString(16)+" = 0x"+v.toString(16)); }
   }
 }
-try{ await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], maxDispatches: 5000000 }); console.log("ANDROID_MAIN_RETURNED"); }
+try{ await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], maxDispatches: 10000000 }); console.log("ANDROID_MAIN_RETURNED"); }
 catch(e){ console.log("ERR",e?.message); console.log("inParseC="+inParseC+" events="+events.length); for(const e of events.slice(-30)) console.log("  "+e); console.log(e?.stack?.split("\n").slice(0,3).join("\n")); }

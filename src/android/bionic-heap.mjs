@@ -260,7 +260,19 @@ export function registerBionicHeapImports(runtime, heap, importStubs) {
       guest.writeGuest(pointer, output);
       guest.setX(0, pointer);
     },
-    __strndup(guest) { handlers.strndup(guest); }
+    __strndup(guest) { handlers.strndup(guest); },
+    strdup(guest) {
+      const source = guest.getX(0);
+      const bytes = readCString(guest, source);
+      if (!bytes.terminated) throw new RangeError("strdup source exceeded the bounded C-string scan limit");
+      const pointer = safeAllocation(() => heap.malloc(bytes.bytes.length + 1));
+      if (pointer === 0n) { guest.setX(0, 0n); return; }
+      const output = new Uint8Array(bytes.bytes.length + 1);
+      output.set(bytes.bytes);
+      guest.writeGuest(pointer, output);
+      guest.setX(0, pointer);
+    },
+    __strdup(guest) { handlers.strdup(guest); }
   };
   const registered = [], unhandled = [];
   const seen = new Set();
