@@ -279,8 +279,11 @@ export function registerBionicSystemImports(runtime, importStubs, {
         [2, 100], // _SC_CLK_TCK
         [4, 1024], // _SC_OPEN_MAX
         [30, PAGE_SIZE], // _SC_PAGESIZE / _SC_PAGE_SIZE
+        [39, 65536], // _SC_PHYS_PAGES
+        [40, 65536], // _SC_AVPHYS_PAGES
         [83, 4], // _SC_NPROCESSORS_CONF: four virtual cores exposed
-        [84, 4] // _SC_NPROCESSORS_ONLN
+        [84, 4], // _SC_NPROCESSORS_ONLN
+        [97, 4] // _SC_NPROCESSORS_ONLN (Bionic variant): four virtual cores
       ]);
       guest.setX(0, values.has(selector) ? BigInt(values.get(selector)) : 0xffffffffffffffffn);
     },
