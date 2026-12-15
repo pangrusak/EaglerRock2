@@ -396,7 +396,7 @@ const mutexHistory = new Map();
 const mutexWords = (p) => { try { return [0,4,8,12,16,20].map(o => readU32(BigInt(p) + BigInt(o))); } catch { return []; } };
 for (const [addr] of runtime.runtime.importNames.entries()) {
   const name = runtime.runtime.importNames.get(addr);
-  if (name.startsWith("egl") || name.startsWith("ANativeWindow") || name === "glClear" || name === "glFinish" || name.startsWith("AAsset") || name === "pthread_create" || name === "pthread_mutex_lock" || name === "pthread_mutex_trylock" || name === "pthread_mutex_unlock" || name === "pthread_mutex_init" || name === "pthread_cond_wait" || name === "pthread_cond_timedwait" || name === "syscall" || name === "arc4random_buf" || name === "getrandom" || name === "openat" || name === "__openat" || name === "openat64" || name === "__openat_2" || name === "fopen" || name === "fopen64" || name === "open" || name === "open64" || name === "__open_2" || name === "getauxval" || name === "sched_getaffinity" || name === "sysconf" || name === "__read_chk" || name === "__pread64_chk" || name === "read" || name === "pread64") {
+  if (name.startsWith("egl") || name.startsWith("ANativeWindow") || name === "glClear" || name === "glFinish" || name.startsWith("AAsset") || name === "pthread_create" || name === "pthread_mutex_lock" || name === "pthread_mutex_trylock" || name === "pthread_mutex_unlock" || name === "pthread_mutex_init" || name === "pthread_cond_wait" || name === "pthread_cond_timedwait" || name === "syscall" || name === "poll" || name === "ppoll" || name === "epoll_wait" || name === "epoll_pwait" || name === "arc4random_buf" || name === "getrandom" || name === "openat" || name === "__openat" || name === "openat64" || name === "__openat_2" || name === "fopen" || name === "fopen64" || name === "open" || name === "open64" || name === "__open_2" || name === "getauxval" || name === "sched_getaffinity" || name === "sysconf" || name === "__read_chk" || name === "__pread64_chk" || name === "read" || name === "pread64") {
     const orig = runtime.runtime.imports.get(addr);
     runtime.runtime.imports.set(addr, async (ctx)=>{
       const isMutex = name.startsWith("pthread_mutex");
@@ -497,7 +497,8 @@ if (gameActivityThreadStruct) {
   }
 }
 let hb=0;
-const diagOnDispatch=(d)=>{ hb++; diagRing.push("d="+d.dispatches+" pc=0x"+d.pc.toString(16)+" lr=0x"+(d.lr??0n).toString(16)+" depth="+d.callDepth); if(diagRing.length>300) diagRing.shift(); if((d.pc & 3n)!==0n){ console.log("[UNALIGNED_PC] pc=0x"+d.pc.toString(16)+" lr=0x"+(d.lr??0n).toString(16)+" dispatches="+d.dispatches+"\n"+diagRing.join("\n")); diagRing.length=0; } if((hb%250000)===0) console.log("[HB] dispatches="+d.dispatches+" pc=0x"+d.pc.toString(16)+" depth="+d.callDepth); };
+const pcHist=new Map();
+const diagOnDispatch=(d)=>{ hb++; const pk=d.pc.toString(16); pcHist.set(pk,(pcHist.get(pk)||0)+1); diagRing.push("d="+d.dispatches+" pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" depth="+d.callDepth); if(diagRing.length>300) diagRing.shift(); if((d.pc & 3n)!==0n){ console.log("[UNALIGNED_PC] pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" dispatches="+d.dispatches+"\n"+diagRing.join("\n")); diagRing.length=0; } if((hb%250000)===0){ console.log("[HB] dispatches="+d.dispatches+" pc=0x"+pk+" depth="+d.callDepth); const top=[...pcHist.entries()].sort((a,b)=>b[1]-a[1]).slice(0,8); console.log("[HB_TOP] "+top.map(([k,v])=>"0x"+k+"x"+v).join(" ")); pcHist.clear(); } };
 let androidMainYields = 0;
 let androidMainCrashes = 0;
 try{
