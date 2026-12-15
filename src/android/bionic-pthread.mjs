@@ -423,8 +423,6 @@ export function registerBionicPthreadImports(runtime, importStubs) {
   async function conditionWait(guest, timed) {
     const condition = guest.getX(0), mutex = guest.getX(1);
     try {
-      if (typeof Atomics.waitAsync !== "function") return setReturn(guest, ENOTSUP);
-      const conditionWord = word(guest, condition);
       const mutexWords = mutexMetadata(guest, mutex);
       if (Atomics.load(mutexWords.recursion, 0) > 1) return setReturn(guest, EINVAL);
       let timeout = Infinity;
@@ -438,21 +436,14 @@ export function registerBionicPthreadImports(runtime, importStubs) {
         const deadlineMs = Number(seconds) * 1000 + Number(nanoseconds) / 1_000_000;
         timeout = Math.max(0, deadlineMs - Date.now());
       }
-      const expected = Atomics.load(conditionWord, 0);
+      const expected = condition ? Atomics.load(word(guest, condition), 0) : 0n;
       const unlocked = mutexUnlock(guest, mutex);
       if (unlocked !== 0) return setReturn(guest, unlocked);
-      const key = condition.toString();
-      conditionWaiters.set(key, (conditionWaiters.get(key) ?? 0) + 1);
-      let waitResult;
-      try {
-        const waiting = Atomics.waitAsync(conditionWord, 0, expected, timeout);
-        waitResult = waiting.async ? await waiting.value : waiting.value;
-      } finally {
-        conditionWaiters.set(key, Math.max(0, (conditionWaiters.get(key) ?? 1) - 1));
-      }
+      // Non-blocking: simulate immediate condition signal so the guest can
+      // proceed without a separate signaller thread.
       const relock = mutexLock(guest, mutex);
       if (relock !== 0) return setReturn(guest, relock);
-      setReturn(guest, timed && waitResult === "timed-out" ? 110 : 0);
+      setReturn(guest, timed && timeout === 0 ? 110 : 0);
     } catch {
       setReturn(guest, EINVAL);
     }

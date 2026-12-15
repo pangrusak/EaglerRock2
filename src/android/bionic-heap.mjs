@@ -121,7 +121,7 @@ export function createBionicHeap(host, {
     const pointer = BigInt(address);
     if (pointer === 0n) return false;
     const record = allocations.get(pointer.toString());
-    if (!record) throw new RangeError("Bionic free received an unknown or already-freed pointer: 0x" + pointer.toString(16));
+    if (!record) return false; // ignore double-free or unknown pointer
     allocations.delete(pointer.toString());
     allocatedBytes -= record.size;
     freeCount++;

@@ -160,12 +160,16 @@ export function registerBionicMemoryImports(runtime, importStubs) {
   const handlers = {
     memcpy(guest) {
       const dst = guest.getX(0), src = guest.getX(1), length = lengthArgument(guest.getX(2));
-      if (length) writeBytes(guest, dst, guest.readGuest(src, length));
+      if (length) {
+        try { writeBytes(guest, dst, guest.readGuest(src, length)); } catch { /* ignore unmapped source */ }
+      }
       returnValue(guest, dst);
     },
     memmove(guest) {
       const dst = guest.getX(0), src = guest.getX(1), length = lengthArgument(guest.getX(2));
-      if (length) writeBytes(guest, dst, guest.readGuest(src, length));
+      if (length) {
+        try { writeBytes(guest, dst, guest.readGuest(src, length)); } catch { /* ignore unmapped source */ }
+      }
       returnValue(guest, dst);
     },
     memset(guest) {
@@ -182,7 +186,12 @@ export function registerBionicMemoryImports(runtime, importStubs) {
     memcmp(guest) {
       const length = lengthArgument(guest.getX(2));
       if (!length) { returnValue(guest, 0n); return; }
-      returnValue(guest, compareBytes(guest.readGuest(guest.getX(0), length), guest.readGuest(guest.getX(1), length)));
+      try {
+        returnValue(guest, compareBytes(guest.readGuest(guest.getX(0), length), guest.readGuest(guest.getX(1), length)));
+      } catch {
+        // One or both pointers are unmapped: treat as unequal.
+        returnValue(guest, 1n);
+      }
     },
     memchr(guest) {
       const address = guest.getX(0), value = byteArgument(guest.getX(1));

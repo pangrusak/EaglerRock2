@@ -41,16 +41,6 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
   const name = runtime.runtime.importNames.get(addr);
   if (name === "abort") { runtime.runtime.imports.set(addr, async (ctx)=>{ console.log("[ABORT] suppressed lr=0x"+ctx.getX(30).toString(16)); ctx.setX(0, 0n); return { continue: false }; }); }
   if (name === "android_set_abort_message") { runtime.runtime.imports.set(addr, async (ctx)=>{ console.log("[ABORT_MSG_ARG]", JSON.stringify(readC(ctx.getX(0))), "lr=0x"+ctx.getX(30).toString(16)); ctx.setX(0,0n); }); }
-  if (name === "__cxa_throw") { 
-    runtime.runtime.imports.set(addr, async (ctx)=>{
-      const lr = ctx.getX(30);
-      // Suppress all C++ exceptions - in a browser we can't unwind properly,
-      // so pretend the throwing call succeeded.
-      console.log("[CXA_THROW] suppressed lr=0x"+lr.toString(16));
-      ctx.setX(0, 0n);
-      return { continue: false };
-    }); 
-  }
   if (name === "__android_log_print") { runtime.runtime.imports.set(addr, async (ctx)=>{ const fmt=String(readC(ctx.getX(2))); console.log("[LOG] prio="+ctx.getX(0)+" tag="+JSON.stringify(readC(ctx.getX(1)).slice(0,60))+" fmt="+JSON.stringify(fmt.slice(0,200))+" args x3="+JSON.stringify(readC(ctx.getX(3)).slice(0,120))+" lr=0x"+ctx.getX(30).toString(16)); ctx.setX(0,0n); }); }
 }
 // Direct override of __cxa_throw PLT entry used by std::thread constructor (sub_1362929c)
@@ -284,7 +274,7 @@ runtime.runtime.registerFunctionOverride(lib6Bias + 0x9cee0n, async (ctx)=>{
   ctx.setX(0, 0n);
   return { continue: false };
 });
-runtime.runtime.registerFunctionOverride(lib6Bias + 0xcbae8n, async (ctx)=>{ const bc=readU64(base+0x14435000n); const bk=readU64(base+0x14434ff8n); const sz=readU32(base+0x14435010n); const mlf=readU32(base+0x14435018n); console.log("[__next_prime] n=0x"+ctx.getX(0).toString(16)+" ("+ctx.getX(0)+") lr=0x"+ctx.getX(30).toString(16)+" bucketCount=0x"+(bc??0n).toString(16)+" buckets=0x"+(bk??0n).toString(16)+" size="+sz+" mlfBits=0x"+(mlf??0).toString(16)+" mlfFloat="+new DataView(new Uint32Array([mlf??0]).buffer).getFloat32(0,true)); ctx.setX(0, 16n); return { continue: false }; });
+runtime.runtime.registerFunctionOverride(lib6Bias + 0xcbae8n, async (ctx)=>{ const bc=readU64(base+0x14435000n); const bk=readU64(base+0x14434ff8n); const sz=readU32(base+0x14435010n); const mlf=readU32(base+0x14435018n); console.log("[__next_prime] n=0x"+ctx.getX(0).toString(16)+" ("+ctx.getX(0)+") lr=0x"+ctx.getX(30).toString(16)+" bucketCount=0x"+(bc??0n).toString(16)+" buckets=0x"+(bk??0n).toString(16)+" size="+sz+" mlfBits=0x"+(mlf??0).toString(16)+" mlfFloat="+new DataView(new Uint32Array([mlf??0]).buffer).getFloat32(0,true)); return false; });
 runtime.runtime.registerFunctionOverride(base+0x136cff70n, async (ctx)=>{ const tp=ctx.getX(0); const nc=ctx.getX(1); try{ const b8=ctx.readGuest(tp+8n,8); const cur=new DataView(b8.buffer).getBigUint64(0,true); console.log("[sub_136cff70] ENTER tablePtr=0x"+tp.toString(16)+" newCount="+nc+" curBucketCount=0x"+cur.toString(16)); }catch(e){ console.log("[sub_136cff70] ENTER tablePtr=0x"+tp.toString(16)+" newCount="+nc+" readErr="+e.message); } return false; });
 runtime.runtime.registerFunctionOverride(base+0x137a4784n, async (ctx)=>{ console.log("[table_ctor enter] mlfBits=0x"+(readU32(base+0x14435018n)??0).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
 runtime.runtime.registerFunctionOverride(base+0x137b4600n, async (ctx)=>{ console.log("[mutex_init_137b4600] x0=0x"+ctx.getX(0).toString(16)+" mlfBits=0x"+(readU32(base+0x14435018n)??0).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
@@ -351,30 +341,9 @@ runtime.runtime.registerFunctionOverride(BigInt("0x70156e8a70"), async (ctx)=>{
   ctx.setX(0, 0n);
   return { continue: false };
 });
-// Continuation after sub_124a70 returns at 0x70156e8aa0 - override too.
-// Skip past the crash at 0x70156cd8c4 by returning to 0x70156cd8c8.
-runtime.runtime.registerFunctionOverride(BigInt("0x70156e8aa0"), async (ctx)=>{
-  console.log("[sub_124a70+0x30] suppressed lr=0x"+ctx.getX(30).toString(16)+" -> skipping to 0x70156cd8c8");
-  ctx.setX(0, 0n);
-  return { continue: false, returnAddress: BigInt("0x70156cd8c8") };
-});
-// sub_124aa0 at 0x70156cd8c0 is called by bl at 0x70156cd8c0. Override to return 1 (non-zero),
-// so cbnz x0 at 0x70156cd8c4 branches to 0x1098d8 (function epilogue) instead of falling
-// through to 0x70156cd8c8 which does a virtual function call that traps.
-runtime.runtime.registerFunctionOverride(BigInt("0x70156cd8c0"), async (ctx)=>{
-  console.log("[sub_124aa0] suppressed lr=0x"+ctx.getX(30).toString(16)+" -> returning 1");
-  ctx.setX(0, 1n);
-  return { continue: false, returnAddress: BigInt("0x70156cd8c4") };
-});
 // std::locale::~locale() destructor in libc++ - override at entry to return 0.
 runtime.runtime.registerFunctionOverride(BigInt("0x70156cd810"), async (ctx)=>{
   console.log("[std::locale::~locale] suppressed lr=0x"+ctx.getX(30).toString(16));
-  ctx.setX(0, 0n);
-  return { continue: false };
-});
-// std::locale::~locale epilogue at 0x70156cd8c4 - override to return 0.
-runtime.runtime.registerFunctionOverride(BigInt("0x70156cd8c4"), async (ctx)=>{
-  console.log("[std::locale::~locale+0xb4] suppressed lr=0x"+ctx.getX(30).toString(16));
   ctx.setX(0, 0n);
   return { continue: false };
 });
@@ -444,6 +413,20 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
   }
 }
 await runtime.initialize();
+// Register C++ exception handlers at addresses inside translated WASM batches.
+// __cxa_throw at libc++_shared.so offset 0xb8088 (runtime 0x701566c088) is within
+// batch-000831.wasm so registerImport cannot be used; registerFunctionOverride
+// takes priority over batch execution.
+const cxxOverrideResult = runtime.bionicCxxAbiImports.registerCxxExceptionOverrides({
+  "__cxa_throw": "0x701566c088"
+});
+console.log("[CXX_OVERRIDES] registered="+JSON.stringify(cxxOverrideResult.registered)+" unhandled="+JSON.stringify(cxxOverrideResult.unhandled));
+// Handle untranslated code at 0x7001f5fafb (libminecraftpe.so, not in any WASM batch).
+// Register as function override so the dispatcher can route calls there instead of hitting unmapped-pc.
+runtime.runtime.registerFunctionOverride(0x7001f5fafb, async (ctx)=>{
+  ctx.setX(0, 0n);
+  return { continue: false };
+});
 await runtime.invokeJniOnLoad();
 await runtime.initializeGameActivity();
 await runtime.launchGameActivity({ width:960,height:540,format:1,focused:true,options:{maxDispatches:500000} });

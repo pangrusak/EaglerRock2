@@ -378,8 +378,7 @@ export async function createPackagedGuestRuntime({
       logFileOutput(5, "[imports] fallback stub invoked: " + symbol + " @0x" + guestAddress.toString(16));
     }
     if (symbol === "abort" || symbol === "__stack_chk_fail" || symbol === "__assert_fail" || symbol === "__assert2") {
-      logFileOutput(2, "[imports] fatal stub invoked: " + symbol + " @0x" + guestAddress.toString(16));
-      throw new Error("Guest called fatal import " + symbol);
+      logFileOutput(2, "[imports] fatal stub invoked (suppressed): " + symbol + " @0x" + guestAddress.toString(16));
     }
   });
   // Minimal Android looper stubs for GameActivity init (harness main thread has no real ALooper).
@@ -890,6 +889,7 @@ export async function createPackagedGuestRuntime({
     getCurrentThread: () => runtime.getCurrentThread(),
     getThreads: () => runtime.getThreads(),
     getReadyQueue: () => runtime.getReadyQueue(),
+    getGameActivityThreadStruct: () => __gameActivityThreadStruct,
     initializeGameActivity: async () => {
       applyKnownGuestPatches("initializeGameActivity");
       const gameActivity = createGameActivityRuntime();

@@ -416,6 +416,7 @@ export function createGuestExecutionRuntime({
         currentThread = ctx;
       }
 
+      clearYield();
       const result = await dispatcher.run(statePointer, {
         imports,
         createGuestContext: createGuestContextOverride ?? (() => createGuestContext({ threadId: ctx?.threadId ?? 1 })),
@@ -467,11 +468,12 @@ export function createGuestExecutionRuntime({
         const ctx = threads.get(threadId);
         if (!ctx || ctx.status === THREAD_TERMINATED) continue;
 
+        const wasReady = ctx.status === THREAD_READY;
         ctx.status = THREAD_RUNNING;
         currentThread = ctx;
         clearYield();
         let result;
-        if (ctx.status === THREAD_READY && !ctx.entryPoint) {
+        if (wasReady && !ctx.entryPoint) {
           // Main thread already initialized via invokeGuest
           result = await dispatcher.run(ctx.statePointer, {
             imports,
@@ -480,7 +482,7 @@ export function createGuestExecutionRuntime({
             guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
             shouldYield: () => yieldRequested
           });
-        } else if (ctx.status === THREAD_READY) {
+        } else if (wasReady) {
           // First run of a spawned thread - initialize state
           const regs = view();
           new Uint8Array(memory.buffer, ctx.statePointer, STATE_BYTES).fill(0);
@@ -603,11 +605,17 @@ export function createGuestExecutionRuntime({
     const tolerateErrors = options?.tolerateErrors !== false;
     const skipInitAddresses = new Set((options?.skipInitAddresses ?? []).map(v => asUint64(v, "skipInitAddress")));
     const maxDispatchesPerInit = options?.maxDispatchesPerInit;
+    const yieldOnInitBudget = options?.yieldOnInitBudget !== false;
+    const maxConstructors = options?.maxConstructors;
+    let constructorCount = 0;
     const errors = [];
     try {
       for (const library of librarySet.initializationOrder) {
         if (library.external) continue;
+        if (maxConstructors !== undefined && constructorCount >= maxConstructors) break;
         const runOne = async (address, kind) => {
+          if (maxConstructors !== undefined && constructorCount >= maxConstructors) return;
+          constructorCount++;
           const addr = BigInt(address);
           if (skipInitAddresses.has(addr)) {
             const msg = "skipped by option";
@@ -619,7 +627,7 @@ export function createGuestExecutionRuntime({
           }
           try {
             if (maxDispatchesPerInit === undefined) await invokeGuest(address);
-            else await invokeGuest(address, { maxDispatches: maxDispatchesPerInit });
+            else await invokeGuest(address, { maxDispatches: maxDispatchesPerInit, yieldOnBudget: yieldOnInitBudget });
           } catch (error) {
             const msg = error?.message || String(error);
             errors.push({ library: library.name || library.path || null, kind, address: "0x" + BigInt(address).toString(16), message: msg });
@@ -632,11 +640,14 @@ export function createGuestExecutionRuntime({
         if (library.init !== null) {
           if (typeof console !== "undefined" && console.warn) console.warn("[guest-init] init " + (library.name || library.path || "library") + " @0x" + BigInt(library.init).toString(16));
           await runOne(library.init, "init");
+          if (maxConstructors !== undefined && constructorCount >= maxConstructors) break;
         }
         for (const address of library.initArray) {
           if (typeof console !== "undefined" && console.warn) console.warn("[guest-init] init_array " + (library.name || library.path || "library") + " @0x" + BigInt(address).toString(16));
           await runOne(address, "init_array");
+          if (maxConstructors !== undefined && constructorCount >= maxConstructors) break;
         }
+        if (maxConstructors !== undefined && constructorCount >= maxConstructors) break;
       }
       initialized = true;
       return { ok: true, errors };

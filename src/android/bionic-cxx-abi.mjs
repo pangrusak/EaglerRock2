@@ -13,6 +13,15 @@ const MAX_ATEXIT = 65536;
 const GUARD_INITIALIZED = 1;
 const GUARD_IN_PROGRESS = 0x100;
 
+// Itanium C++ ABI exception tracking. Exception objects are keyed by guest
+// pointer; handlerCount tracks active catches; rethrown marks rethrow state.
+// State is created per registerBionicCxxAbiImports call to avoid cross-test leakage.
+function createCxxExceptionState() {
+  const cxaExceptions = new Map();
+  const cxaCaughtExceptions = [];
+  return { cxaExceptions, cxaCaughtExceptions };
+}
+
 function threadId(guest) {
   const id = Number(guest.activeThreadContext?.threadId ?? 1);
   if (!Number.isSafeInteger(id) || id < 1) throw new RangeError("Invalid C++ ABI guest thread ID");
@@ -40,6 +49,7 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
   const threadDestructors = new Map();
   const guardOwners = new Map();
   const registered = [], unhandled = [], seen = new Set();
+  const { cxaExceptions, cxaCaughtExceptions } = createCxxExceptionState();
 
   const handlers = {
     __cxa_atexit(guest) {
@@ -129,6 +139,96 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
     },
     __cxa_deleted_virtual() {
       throw new Error("C++ deleted virtual function was invoked");
+    },
+
+    __cxa_throw(guest) {
+      const object = guest.getX(0), typeInfo = guest.getX(1), destructor = guest.getX(2);
+      if (object === 0n || typeInfo === 0n) {
+        throw new Error("__cxa_throw: invalid exception object or type_info");
+      }
+      cxaExceptions.set(object, { typeInfo, destructor, handlerCount: 0, rethrown: false });
+      const err = new Error("C++ exception thrown");
+      err.__eaglerockCxxException = true;
+      err.exceptionObject = object;
+      err.typeInfo = typeInfo;
+      err.destructor = destructor;
+      throw err;
+    },
+
+    __cxa_begin_catch(guest) {
+      const unwindHeader = guest.getX(0);
+      for (const [object, info] of cxaExceptions) {
+        if (!info.rethrown && info.handlerCount === 0) {
+          info.handlerCount++;
+          info.rethrown = false;
+          cxaCaughtExceptions.push({ object, unwindHeader });
+          guest.setX(0, object);
+          return;
+        }
+      }
+      throw new Error("__cxa_begin_catch: no matching exception");
+    },
+
+    __cxa_end_catch(guest) {
+      const caught = cxaCaughtExceptions.pop();
+      if (!caught) throw new Error("__cxa_end_catch: no exception caught");
+      const info = cxaExceptions.get(caught.object);
+      if (!info || info.handlerCount < 1) throw new Error("__cxa_end_catch: corrupt handler count");
+      info.handlerCount--;
+      if (info.handlerCount === 0) cxaExceptions.delete(caught.object);
+      guest.setX(0, 0n);
+    },
+
+    __cxa_rethrow(guest) {
+      const caught = cxaCaughtExceptions.pop();
+      if (!caught) throw new Error("__cxa_rethrow: no active catch");
+      const info = cxaExceptions.get(caught.object);
+      if (!info || info.handlerCount < 1) throw new Error("__cxa_rethrow: corrupt handler count");
+      info.rethrown = true;
+      const err = new Error("C++ exception rethrown");
+      err.__eaglerockCxxException = true;
+      err.exceptionObject = caught.object;
+      err.typeInfo = info.typeInfo;
+      err.destructor = info.destructor;
+      throw err;
+    },
+
+    __cxa_allocate_exception(guest) {
+      const size = Number(guest.getX(0));
+      if (!Number.isSafeInteger(size) || size <= 0 || size > 16 * 1024 * 1024) {
+        throw new Error("__cxa_allocate_exception: invalid size");
+      }
+      let ptr;
+      try { ptr = guest.allocateRuntime ? guest.allocateRuntime(size, 16, "cxa-exception") : null; }
+      catch { ptr = null; }
+      if (!ptr) throw new Error("__cxa_allocate_exception: allocation failed");
+      const key = BigInt(ptr);
+      cxaExceptions.set(key, { typeInfo: 0n, destructor: 0n, handlerCount: 0, rethrown: false });
+      guest.setX(0, key);
+    },
+
+    __cxa_free_exception(guest) {
+      const object = guest.getX(0);
+      cxaExceptions.delete(object);
+      guest.setX(0, 0n);
+    },
+
+    async _Unwind_RaiseException(guest) {
+      const object = guest.getX(0);
+      const info = cxaExceptions.get(object);
+      if (!info || info.typeInfo === 0n) {
+        throw new Error("_Unwind_RaiseException: unknown or uninitialized exception");
+      }
+      const err = new Error("C++ unwind exception");
+      err.__eaglerockCxxException = true;
+      err.exceptionObject = object;
+      err.typeInfo = info.typeInfo;
+      err.destructor = info.destructor;
+      throw err;
+    },
+
+    _ZSt9terminatev(guest) {
+      throw new Error("std::terminate called");
     }
   };
 
@@ -184,15 +284,41 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
     registered.push({ name: stub.name, address: "0x" + address.toString(16) });
   }
 
+  /**
+   * Register C++ exception handlers at addresses that lie inside translated
+   * WASM batches (where registerImport is rejected due to overlap checks).
+   * Uses registerFunctionOverride so the override takes priority over batch
+   * execution. __cxa_throw and related libc++_shared.so functions commonly
+   * fall into this category.
+   */
+  function registerCxxExceptionOverrides(overrideMap) {
+    if (!overrideMap || typeof overrideMap !== "object") throw new TypeError("overrideMap must be an object");
+    const ovRegistered = [], ovUnhandled = [];
+    for (const [name, address] of Object.entries(overrideMap)) {
+      const handler = handlers[name];
+      if (!handler) { ovUnhandled.push({ name, address }); continue; }
+      try {
+        runtime.registerFunctionOverride(BigInt(address), handler);
+        ovRegistered.push({ name, address });
+      } catch (e) {
+        ovUnhandled.push({ name, address, reason: String(e?.message ?? e) });
+      }
+    }
+    return { registered: Object.freeze(ovRegistered), unhandled: Object.freeze(ovUnhandled) };
+  }
+
   return Object.freeze({
     registered: Object.freeze(registered),
     unhandled: Object.freeze(unhandled),
     stats: () => Object.freeze({
       registeredDestructors: destructors.filter(entry => !entry.called).length,
       registeredThreadDestructors: [...threadDestructors.values()].reduce((sum, entries) => sum + entries.filter(entry => !entry.called).length, 0),
-      initializedGuards: guardOwners.size
+      initializedGuards: guardOwners.size,
+      trackedExceptions: cxaExceptions.size,
+      caughtExceptions: cxaCaughtExceptions.length
     }),
     cleanupThread,
-    finalizeAll
+    finalizeAll,
+    registerCxxExceptionOverrides
   });
 }

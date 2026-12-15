@@ -133,7 +133,6 @@ export function createWasmFunctionDispatcher({
     const stalledSyntheticCounts = new Map();
     let stalledSyntheticTotal = 0;
     const unmappedPcrecoveries = new Map();
-    const trapRecoveries = new Map();
     let veneerSteps = 0;
     const view = () => new DataView(memory.buffer);
     const getX = index => view().getBigUint64(statePointer + index * 8, true);
@@ -449,26 +448,26 @@ export function createWasmFunctionDispatcher({
       try {
         instance.exports.run(statePointer);
       } catch (e) {
-        // WASM trap (e.g., unreachable instruction) in translated code.
-        // Skip past the trapping instruction by 4 bytes and continue.
-        const trapPc = getPc();
-        const key = "trap:" + trapPc.toString(16);
-        const seen = (trapRecoveries.get(key) ?? 0) + 1;
-        trapRecoveries.set(key, seen);
-        if (seen <= 8) {
-          console.warn("[dispatcher] WASM trap skip at 0x" + trapPc.toString(16) + " batch=" + batch.file + " dispatches=" + dispatches + (seen > 1 ? " seen=" + seen : ""));
-        }
-        if (seen > 100000) {
-          console.error("[dispatcher] WASM trap skip limit exceeded at 0x" + trapPc.toString(16) + " - stopping");
-          throw new Error("WASM trap skip limit exceeded at 0x" + trapPc.toString(16));
-        }
-        // Skip past the trapping instruction. Skip 4096 bytes to jump over clusters
-        // of trapping instructions (e.g., multiple unreachable in sequence).
-        setPc(trapPc + 4096n);
-        executed = true;
-        dispatches++;
-        veneerSteps = 0;
-        continue;
+        const msg = e && e.message ? e.message : String(e);
+        let regs = "";
+        try {
+          const v = () => new DataView(memory.buffer);
+          const gx = (i) => "0x" + v().getBigUint64(statePointer + i*8, true).toString(16);
+          regs = " x0=" + gx(0) + " x1=" + gx(1) + " x2=" + gx(2) + " x3=" + gx(3)
+            + " x4=" + gx(4) + " x5=" + gx(5) + " x8=" + gx(8)
+            + " x16=" + gx(16) + " x17=" + gx(17) + " x19=" + gx(19) + " x20=" + gx(20)
+            + " x21=" + gx(21) + " x22=" + gx(22) + " x23=" + gx(23) + " x24=" + gx(24)
+            + " x29=" + gx(29) + " x30=" + gx(30)
+            + " sp=" + gx(31) + " pcState=0x" + v().getBigUint64(statePointer + 256, true).toString(16);
+        } catch {}
+        const err = new Error("WASM trap in batch " + batch.file + " at guestPc=0x" + pc.toString(16)
+          + " dispatches=" + dispatches + " callDepth=" + callStack.length
+          + " lastPc=" + (lastPc == null ? null : "0x" + BigInt(lastPc).toString(16))
+          + " lastBatch=" + (lastBatch ? lastBatch.file : null)
+          + regs
+          + ": " + msg);
+        err.cause = e;
+        throw err;
       }
       executed = true;
       dispatches++;
@@ -624,21 +623,24 @@ export function createWasmFunctionDispatcher({
           const i0 = readU32(pc), i1 = readU32(pc + 4n), i2 = readU32(pc + 8n), i3 = readU32(pc + 12n);
           pltProbe = { ins0: i0==null?null:"0x"+i0.toString(16), ins1: i1==null?null:"0x"+i1.toString(16), ins2: i2==null?null:"0x"+i2.toString(16), ins3: i3==null?null:"0x"+i3.toString(16) };
         } catch (e) { pltProbe = { error: String(e) }; }
-        // No progress can be made from this PC: return control to the caller
-        // rather than looping forever on a stalled synthetic return.
-        return {
-          executed: true,
-          returned: false,
-          reason: "stalled-pc",
-          pc,
-          nextPc: pc,
-          dispatches,
-          callDepth: callStack.length,
-          batch: batch.index,
-          lastBatch: batch,
-          lastPc: pc,
-          pltProbe
-        };
+        // Truly unmapped PC: not in any batch, not an import, not a decodable
+        // instruction. Recover by returning to LR so the guest can continue
+        // after an untranslated indirect branch/return landed on a bad address.
+        if (lr !== 0n && lr !== pc) {
+          const key = "unmapped:" + lr.toString(16);
+          const seen = (unmappedPcrecoveries.get(key) ?? 0) + 1;
+          unmappedPcrecoveries.set(key, seen);
+          if (seen <= 8) {
+            console.warn("[dispatcher] unmapped-pc recovery at 0x" + pc.toString(16) + " -> lr=0x" + lr.toString(16) + " batch=" + batch.file + (seen > 1 ? " seen=" + seen : ""));
+          }
+          setX(0, 0n);
+          setPc(lr);
+          executed = true;
+          dispatches++;
+          veneerSteps = 0;
+          continue;
+        }
+        return { executed: true, returned: false, reason: "stalled-pc", pc: nextPc, nextPc, dispatches, callDepth: callStack.length, batch: batch.index, lastBatch: batch, lastPc: pc, pltProbe };
       }
       veneerSteps = 0;
       // A normal branch or tail call can move directly into another batch.
