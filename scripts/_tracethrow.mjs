@@ -274,9 +274,10 @@ runtime.runtime.registerFunctionOverride(lib6Bias + 0x9cee0n, async (ctx)=>{
     for(let o=0n;o<0x50n;o+=8n){ const v=readU64(exc+o); let s=""; try{ const t=readC(v); if(t && t!=="<e>" && t.length>=3 && [...t].every(c=>c.charCodeAt(0)>=9)) s=" str="+JSON.stringify(t.slice(0,100)); }catch{} console.log("  exc+0x"+o.toString(16)+" = 0x"+(v??0n).toString(16)+s); }
   } catch(e) { console.log("  exc dump err: "+e.message); }
   ctx.setX(0, 0n);
-  // Returning from terminate re-enters __cxa_throw and recurses without
-  // bound (depth 40160 in run12). Unwind like the throw handler instead.
-  return { unwind: true, frames: 4 };
+  // Plain return (run12 behavior). Unwinding here altered later state and
+  // caused a heap-limit allocation (run13/14); unbounded recursion from
+  // repeated returns is handled by the dispatcher depth guard instead.
+  return { continue: false };
 });
 runtime.runtime.registerFunctionOverride(lib6Bias + 0xcbae8n, async (ctx)=>{ const bc=readU64(base+0x14435000n); const bk=readU64(base+0x14434ff8n); const sz=readU32(base+0x14435010n); const mlf=readU32(base+0x14435018n); console.log("[__next_prime] n=0x"+ctx.getX(0).toString(16)+" ("+ctx.getX(0)+") lr=0x"+ctx.getX(30).toString(16)+" bucketCount=0x"+(bc??0n).toString(16)+" buckets=0x"+(bk??0n).toString(16)+" size="+sz+" mlfBits=0x"+(mlf??0).toString(16)+" mlfFloat="+new DataView(new Uint32Array([mlf??0]).buffer).getFloat32(0,true)); return false; });
 runtime.runtime.registerFunctionOverride(base+0x136cff70n, async (ctx)=>{ const tp=ctx.getX(0); const nc=ctx.getX(1); try{ const b8=ctx.readGuest(tp+8n,8); const cur=new DataView(b8.buffer).getBigUint64(0,true); console.log("[sub_136cff70] ENTER tablePtr=0x"+tp.toString(16)+" newCount="+nc+" curBucketCount=0x"+cur.toString(16)); }catch(e){ console.log("[sub_136cff70] ENTER tablePtr=0x"+tp.toString(16)+" newCount="+nc+" readErr="+e.message); } return false; });
@@ -335,9 +336,11 @@ runtime.runtime.registerFunctionOverride(BigInt("0x701362929c"), async (ctx)=>{
 // continue. The guest code that called it expects either success (return 0)
 // or termination; returning 0 is the safer choice for boot progress.
 runtime.runtime.registerFunctionOverride(BigInt("0x7020f4a250"), async (ctx)=>{
-  console.log("[__stack_chk_fail] suppressed lr=0x"+ctx.getX(30).toString(16));
+  console.log("[__stack_chk_fail] unwind lr=0x"+ctx.getX(30).toString(16));
   ctx.setX(0, 0n);
-  return { continue: false };
+  // Returning normally lands on unrelated refcount code with garbage x0.
+  // Abandon the canary-failed frame and resume its caller instead.
+  return { unwind: true, frames: 1 };
 });
 // libunwind fatal handler in mcpe (logs "_Unwind_Resume() can't return" then abort()).
 // Suppressing abort returns into the NEXT function (0x7b95e48) with garbage

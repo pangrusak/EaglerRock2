@@ -294,6 +294,17 @@ export function createWasmFunctionDispatcher({
     }
 
     while (dispatches < maxDispatches) {
+      // Depth guard: a suppressed-return cycle (e.g. std::terminate ->
+      // __cxa_throw) can grow the shadow stack without bound. Deep-unwind
+      // to a shallow frame instead of exhausting host stack/memory.
+      if (callStack.length > 4000) {
+        let frame = null;
+        while (callStack.length > 100) frame = callStack.pop();
+        if (frame && resyncToFrame(frame)) {
+          console.warn("[dispatcher] depth-guard unwind to depth=100 returnSite=0x" + BigInt(frame.returnSite).toString(16) + " dispatches=" + dispatches);
+          continue;
+        }
+      }
       if (shouldYield()) {
         return { executed, returned: false, reason: "thread-yield", pc: getPc(), dispatches, callDepth: callStack.length, batch: lastBatch, lastPc };
       }
