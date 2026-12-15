@@ -274,10 +274,12 @@ runtime.runtime.registerFunctionOverride(lib6Bias + 0x9cee0n, async (ctx)=>{
     for(let o=0n;o<0x50n;o+=8n){ const v=readU64(exc+o); let s=""; try{ const t=readC(v); if(t && t!=="<e>" && t.length>=3 && [...t].every(c=>c.charCodeAt(0)>=9)) s=" str="+JSON.stringify(t.slice(0,100)); }catch{} console.log("  exc+0x"+o.toString(16)+" = 0x"+(v??0n).toString(16)+s); }
   } catch(e) { console.log("  exc dump err: "+e.message); }
   ctx.setX(0, 0n);
-  // Plain return (run12 behavior). Unwinding here altered later state and
-  // caused a heap-limit allocation (run13/14); unbounded recursion from
-  // repeated returns is handled by the dispatcher depth guard instead.
-  return { continue: false };
+  // Returning from terminate re-enters __cxa_throw, which calls terminate
+  // again — unbounded recursion (depth 40160 run12, 1993 terminates by
+  // 577k dispatches run15). Unwind out of the throw machinery instead;
+  // the run13/14 heap-limit crash traced to __stack_chk_fail returning
+  // into garbage, now unwound separately. Depth guard is the backstop.
+  return { unwind: true, frames: 4 };
 });
 runtime.runtime.registerFunctionOverride(lib6Bias + 0xcbae8n, async (ctx)=>{ const bc=readU64(base+0x14435000n); const bk=readU64(base+0x14434ff8n); const sz=readU32(base+0x14435010n); const mlf=readU32(base+0x14435018n); console.log("[__next_prime] n=0x"+ctx.getX(0).toString(16)+" ("+ctx.getX(0)+") lr=0x"+ctx.getX(30).toString(16)+" bucketCount=0x"+(bc??0n).toString(16)+" buckets=0x"+(bk??0n).toString(16)+" size="+sz+" mlfBits=0x"+(mlf??0).toString(16)+" mlfFloat="+new DataView(new Uint32Array([mlf??0]).buffer).getFloat32(0,true)); return false; });
 runtime.runtime.registerFunctionOverride(base+0x136cff70n, async (ctx)=>{ const tp=ctx.getX(0); const nc=ctx.getX(1); try{ const b8=ctx.readGuest(tp+8n,8); const cur=new DataView(b8.buffer).getBigUint64(0,true); console.log("[sub_136cff70] ENTER tablePtr=0x"+tp.toString(16)+" newCount="+nc+" curBucketCount=0x"+cur.toString(16)); }catch(e){ console.log("[sub_136cff70] ENTER tablePtr=0x"+tp.toString(16)+" newCount="+nc+" readErr="+e.message); } return false; });
