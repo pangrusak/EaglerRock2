@@ -342,7 +342,7 @@ runtime.runtime.registerFunctionOverride(BigInt("0x7020f4a250"), async (ctx)=>{
   ctx.setX(0, 0n);
   // Returning normally lands on unrelated refcount code with garbage x0.
   // Abandon the canary-failed frame and resume its caller instead.
-  return { unwind: true, frames: 1 };
+  return { unwind: true, frames: 2 };
 });
 // libunwind fatal handler in mcpe (logs "_Unwind_Resume() can't return" then abort()).
 // Suppressing abort returns into the NEXT function (0x7b95e48) with garbage
