@@ -531,7 +531,7 @@ catch(e){
     gm.writeGuest(attribsPtr, new Uint8Array(attribsData.buffer));
     const eglChooseResult = egl.chooseConfig(eglDisplay, attribsPtr, configPtr, 1, numConfigPtr);
     console.log("[EGL] eglChooseConfig -> " + eglChooseResult);
-    const config = readU64(gm, configPtr);
+    const config = readU64(configPtr);
     console.log("[EGL] configPtr=0x" + configPtr.toString(16) + " config=" + (config === null ? "NULL" : "0x" + config.toString(16)));
 
     // eglCreateContext(display, config, EGL_NO_CONTEXT, attribs)
@@ -566,7 +566,12 @@ catch(e){
     const eglSwapResult = egl.swapBuffers(eglDisplay, eglSurface);
     console.log("[EGL] eglSwapBuffers -> " + eglSwapResult);
 
-    console.log("FIRST_FRAME_PRESENTED");
+    if (eglContext !== 0n && eglSurface !== 0n && eglSwapResult) {
+      console.log("FIRST_FRAME_PRESENTED");
+    } else {
+      console.log("[EGL] probe frame NOT presented (context=0x" + eglContext.toString(16)
+        + " surface=0x" + eglSurface.toString(16) + " swap=" + eglSwapResult + ")");
+    }
     process.exit(0);
   } catch(eglErr) {
     console.log("[EGL] Error: " + eglErr.message);
