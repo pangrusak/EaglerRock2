@@ -299,9 +299,9 @@ export function createWasmFunctionDispatcher({
       // to a shallow frame instead of exhausting host stack/memory.
       if (callStack.length > 4000) {
         let frame = null;
-        while (callStack.length > 100) frame = callStack.pop();
+        while (callStack.length > 2) frame = callStack.pop();
         if (frame && resyncToFrame(frame)) {
-          console.warn("[dispatcher] depth-guard unwind to depth=100 returnSite=0x" + BigInt(frame.returnSite).toString(16) + " dispatches=" + dispatches);
+          console.warn("[dispatcher] depth-guard unwind to depth=2 returnSite=0x" + BigInt(frame.returnSite).toString(16) + " dispatches=" + dispatches);
           continue;
         }
       }
