@@ -157,9 +157,11 @@ runtime.runtime.registerFunctionOverride(lib6Bias + 0xb8088n, async (ctx)=>{
   // This skips the throw AND all the post-throw cleanup code that expects
   // valid exception state.
   if (name && name.includes("regex_error")) {
-    console.log("[CXA_THROW] caught regex_error -> jumping to success path 0x7007f49c2c");
-    ctx.setPc(BigInt("0x7007f49c2c"));
-    return { continue: false };
+    // Unwind thrower + regex parser frames; resume locale caller as if
+    // the parse had returned. (Old hardcoded jump to 0x7f49c2c used the
+    // thrower's stack frame and corrupted the caller.)
+    console.log("[CXA_THROW] caught regex_error -> unwinding 3 frames");
+    return { unwind: true, frames: 3 };
   }
   const exc=ctx.getX(0);
   for(let o=0n;o<0x60n;o+=8n){ const v=readU64(exc+o); let s=""; try{ const t=readC(v); if(t && t!=="<e>" && t.length>=3 && [...t].every(c=>c.charCodeAt(0)>=9)) s=" str="+JSON.stringify(t.slice(0,100)); }catch{} console.log("  exc+0x"+o.toString(16)+" = 0x"+(v??0n).toString(16)+s); }
@@ -424,9 +426,13 @@ console.log("[CXX_OVERRIDES] registered="+JSON.stringify(cxxOverrideResult.regis
 // Handle untranslated code at 0x7001f5fafb (libminecraftpe.so, not in any WASM batch).
 // Register as function override so the dispatcher can route calls there instead of hitting unmapped-pc.
 runtime.runtime.registerFunctionOverride(0x7001f5fafb, async (ctx)=>{
+  console.log("[BADPC_OVERRIDE] hit lr=0x"+ctx.getX(30).toString(16)+" x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" x8=0x"+ctx.getX(8).toString(16)+" x19=0x"+ctx.getX(19).toString(16)+" x29=0x"+ctx.getX(29).toString(16)+" sp=0x"+ctx.getX(31).toString(16));
+  walkStack(ctx, "[BADPC_STACK]");
+  console.log("[BADPC_RING]\n"+diagRing.join("\n"));
   ctx.setX(0, 0n);
   return { continue: false };
 });
+const diagRing=[];
 await runtime.invokeJniOnLoad();
 await runtime.initializeGameActivity();
 await runtime.launchGameActivity({ width:960,height:540,format:1,focused:true,options:{maxDispatches:500000} });
@@ -470,16 +476,17 @@ if (gameActivityThreadStruct) {
   }
 }
 let hb=0;
+const diagOnDispatch=(d)=>{ hb++; diagRing.push("d="+d.dispatches+" pc=0x"+d.pc.toString(16)+" lr=0x"+(d.lr??0n).toString(16)+" depth="+d.callDepth); if(diagRing.length>300) diagRing.shift(); if((d.pc & 3n)!==0n){ console.log("[UNALIGNED_PC] pc=0x"+d.pc.toString(16)+" lr=0x"+(d.lr??0n).toString(16)+" dispatches="+d.dispatches+"\n"+diagRing.join("\n")); diagRing.length=0; } if((hb%500000)===0) console.log("[HB] dispatches="+d.dispatches+" pc=0x"+d.pc.toString(16)+" depth="+d.callDepth); };
 let androidMainYields = 0;
 let androidMainCrashes = 0;
 try{
-  let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], threadId: 1n, maxDispatches: 1000000, yieldOnBudget: true, onDispatch: (d)=>{ hb++; if((hb%500000)===0) console.log("[HB] dispatches="+d.dispatches+" pc=0x"+d.pc.toString(16)+" depth="+d.callDepth); } });
+  let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], threadId: 1n, maxDispatches: 1000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   while (result.yielded) {
     androidMainYields++;
     console.log("[PROBE] android_main yielded (yield#"+androidMainYields+", reason="+result.reason+"), running scheduler...");
     const sched = await runtime.runScheduler({ maxTotalDispatches: 5000000 });
     console.log("[PROBE] scheduler done: totalDispatches="+sched.totalDispatches+" threadsRemaining="+sched.threadsRemaining);
-    result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], threadId: 1n, maxDispatches: 1000000, yieldOnBudget: true, onDispatch: (d)=>{ hb++; if((hb%500000)===0) console.log("[HB] dispatches="+d.dispatches+" pc=0x"+d.pc.toString(16)+" depth="+d.callDepth); } });
+    result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], threadId: 1n, maxDispatches: 1000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   }
   console.log("ANDROID_MAIN_RETURNED");
 }

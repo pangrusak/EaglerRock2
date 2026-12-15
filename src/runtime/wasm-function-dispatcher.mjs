@@ -118,6 +118,10 @@ export function createWasmFunctionDispatcher({
       throw new RangeError("Guest register-state block is outside shared WebAssembly memory");
     }
     if (!(imports instanceof Map)) throw new TypeError("imports must be a Map keyed by guest address");
+    const isValidDispatchTarget = pc =>
+      typeof pc === "bigint" && pc !== 0n && (pc & 3n) === 0n &&
+      (findBatch(pc) !== null || imports.has(pc) || functionOverrides.has(pc) ||
+        resolvePltImport(pc) !== null);
     if (createGuestContext !== null && typeof createGuestContext !== "function") {
       throw new TypeError("createGuestContext must be a function");
     }
@@ -140,6 +144,23 @@ export function createWasmFunctionDispatcher({
     const getPc = () => view().getBigUint64(statePointer + PC_OFFSET, true);
     const setPc = value => view().setBigUint64(statePointer + PC_OFFSET, BigInt.asUintN(64, BigInt(value)), true);
     const setStatus = value => view().setBigUint64(statePointer + CALL_STATUS_OFFSET, BigInt(value), true);
+    const getSp = () => view().getBigUint64(statePointer + SP_OFFSET, true);
+    const setSp = value => view().setBigUint64(statePointer + SP_OFFSET, BigInt.asUintN(64, BigInt(value)), true);
+    let trapRecoveries = 0;
+    // Abandon the top shadow frame as if the callee had just returned:
+    // restore caller's SP/callee-saved regs/LR, resume at its return site.
+    const resyncToFrame = frame => {
+      if (!frame || typeof frame !== "object") return false;
+      if (frame.savedRegs) {
+        for (let i = 0; i < frame.savedRegs.length; i++) setX(19 + i, frame.savedRegs[i]);
+      }
+      if (frame.sp !== undefined) setSp(frame.sp);
+      if (frame.savedLr !== null && frame.savedLr !== undefined) setX(30, frame.savedLr);
+      setX(0, 0n);
+      setPc(frame.returnSite);
+      setStatus(0);
+      return true;
+    };
 
     function readU64(addr) {
       let a;
@@ -301,6 +322,20 @@ export function createWasmFunctionDispatcher({
             });
           })();
         const overrideResult = await override(context);
+        if (overrideResult?.unwind) {
+          // Exception-style unwind: abandon `frames` shadow frames and
+          // resume the deepest caller as if the callee had returned.
+          const n = Math.max(1, overrideResult.frames || 1);
+          let frame = null;
+          for (let i = 0; i < n && callStack.length > 0; i++) frame = callStack.pop();
+          if (frame && typeof frame === "object") {
+            console.warn("[dispatcher] override unwind frames=" + n
+              + " to returnSite=0x" + BigInt(frame.returnSite).toString(16)
+              + " dispatches=" + dispatches);
+            resyncToFrame(frame);
+            continue;
+          }
+        }
         if (overrideResult !== false && overrideResult?.continue !== true) {
           if (topLevel && !rootReturn) {
             return { executed, returned: false, reason: "override-entry", pc, dispatches, callDepth: 0 };
@@ -370,6 +405,17 @@ export function createWasmFunctionDispatcher({
               dispatches++;
               if (typeof onDispatch === "function") onDispatch({ type: "null-pc-root-return", pc, nextPc: lr, dispatches, callDepth: 0 });
               return { executed: true, returned: true, reason: "null-pc-root-return", pc: lr, nextPc: lr, dispatches, callDepth: 0, lastBatch, lastPc };
+            }
+          }
+          if (!isValidDispatchTarget(pc) && callStack.length > 0 && trapRecoveries < 100000) {
+            const frame = callStack.pop();
+            if (frame && typeof frame === "object") {
+              trapRecoveries++;
+              console.warn("[dispatcher] bad-pc resync pc=0x" + pc.toString(16)
+                + " returnSite=0x" + BigInt(frame.returnSite).toString(16)
+                + " dispatches=" + dispatches + " recoveries=" + trapRecoveries);
+              resyncToFrame(frame);
+              continue;
             }
           }
           let pltProbe = null;
@@ -460,6 +506,16 @@ export function createWasmFunctionDispatcher({
             + " x29=" + gx(29) + " x30=" + gx(30)
             + " sp=" + gx(31) + " pcState=0x" + v().getBigUint64(statePointer + 256, true).toString(16);
         } catch {}
+        if (msg.includes("memory access out of bounds") && callStack.length > 0 && trapRecoveries < 100000) {
+          // Abandon the trapping frame; resume its caller as if it returned 0.
+          const frame = callStack.pop();
+          trapRecoveries++;
+          console.warn("[dispatcher] trap resync batch=" + batch.file + " guestPc=0x" + pc.toString(16)
+            + " returnSite=0x" + BigInt(frame.returnSite).toString(16)
+            + " dispatches=" + dispatches + " recoveries=" + trapRecoveries);
+          resyncToFrame(frame);
+          continue;
+        }
         const err = new Error("WASM trap in batch " + batch.file + " at guestPc=0x" + pc.toString(16)
           + " dispatches=" + dispatches + " callDepth=" + callStack.length
           + " lastPc=" + (lastPc == null ? null : "0x" + BigInt(lastPc).toString(16))
@@ -478,7 +534,10 @@ export function createWasmFunctionDispatcher({
 
       if (handoff === 1n) {
         // Save caller's LR; the batch already set x30=returnSite and pc=callee.
-        callStack.push({ savedLr: previousLr, returnSite: getX(30) });
+        callStack.push({
+          savedLr: previousLr, returnSite: getX(30), sp: getSp(),
+          savedRegs: [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29].map(i => getX(i))
+        });
         continue;
       }
       if (handoff === 2n) {
@@ -512,6 +571,14 @@ export function createWasmFunctionDispatcher({
           callStack.length = found;
           const saved = (frame && typeof frame === "object") ? frame.savedLr : frame;
           setX(30, saved);
+        } else if (!isValidDispatchTarget(retTarget) && callStack.length > 0) {
+          // Guest stack corrupted (restored LR points into data/unmapped).
+          // Resync to the shadow-stack caller's return site instead of
+          // dispatching into garbage; the corrupt frame is abandoned.
+          const frame = callStack.pop();
+          console.warn("[dispatcher] invalid unwind target 0x" + retTarget.toString(16)
+            + " resync to returnSite=0x" + BigInt(frame.returnSite).toString(16) + " dispatches=" + dispatches);
+          resyncToFrame(frame);
         } else {
           // Unknown unwind/abnormal target: do not clobber guest LR/PC.
           // Drop stale shadow frames so future normal calls can resync cleanly.
