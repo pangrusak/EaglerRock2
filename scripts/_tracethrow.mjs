@@ -410,6 +410,18 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
         : (name==="fopen"||name==="fopen64"||name==="open"||name==="open64"||name==="__open_2") ? " path="+JSON.stringify(readC(ctx.getX(0)).slice(0,80)) : "";
       if (!isMutex && !isCondWait) console.log("[IMP "+name+"] args "+a+extra+" lr=0x"+ctx.getX(30).toString(16));
       if (name === "pthread_create" && ctx.getX(2) === 0x70074b5a48n) gameActivityThreadStruct = ctx.getX(3);
+      if (name === "read" && typeof cmdQueue !== "undefined" && cmdQueue.length && mainApp) {
+        try {
+          const rfd = readU32(mainApp + 0x120n);
+          if (rfd !== null && ctx.getX(0) === BigInt(rfd)) {
+            const cmd = cmdQueue.shift();
+            runtime.guestMemory.writeGuest(ctx.getX(1), new Uint8Array([cmd & 0xff]));
+            ctx.setX(0, 1n);
+            console.log("[LOOPER] read-intercept fd="+rfd+" cmd="+cmd+" lr=0x"+ctx.getX(30).toString(16));
+            return;
+          }
+        } catch (e) { console.log("[LOOPER] read-intercept err "+e.message); }
+      }
       const r = await orig(ctx);
       const result = ctx.getX(0);
       if (isMutex || isCondWait) {
@@ -461,26 +473,11 @@ for (const [addr, nm] of runtime.runtime.importNames.entries()) {
       const outIdent = ctx.getX(2), outData = ctx.getX(3);
       if (pendingIdents > 0 && looperSource !== 0n) {
         pendingIdents--;
-        const dc = cmdQueue.length ? cmdQueue.shift() : -1;
+        const dc = cmdQueue.length ? cmdQueue[0] : -1;
         if (dc >= 0) deliveredCmds.push(dc);
         try { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, looperSource, true); runtime.guestMemory.writeGuest(outData, b); } catch (e) { console.log("[LOOPER] outData write err "+e.message); }
         try { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, Number(looperIdent & 0xffffffffn), true); runtime.guestMemory.writeGuest(outIdent, b); } catch (e) { console.log("[LOOPER] outIdent write err "+e.message); }
-        if (dc >= 0 && mainApp) {
-          let nestedOk = false;
-          try {
-            const wr = await runtime.runtime.callGuestFunction(base + 0x74b4754n, [mainApp, BigInt(dc)]);
-            nestedOk = true;
-            console.log("[LOOPER] nested write_cmd cmd="+dc+" dispatches="+wr.dispatches+" x0=0x"+BigInt(wr.x0).toString(16));
-          } catch (e) { console.log("[LOOPER] nested write_cmd failed cmd="+dc+" err="+e.message); }
-          if (!nestedOk) try {
-            const gm2 = runtime.guestMemory;
-            const b4 = new Uint8Array(4); new DataView(b4.buffer).setUint32(0, dc, true);
-            gm2.writeGuest(mainApp + 0x58n, b4);
-            if (dc === 1) { const w = gm2.readGuest(mainApp + 0x158n, 8); if (w) gm2.writeGuest(mainApp + 0x38n, w); }
-            if (dc === 13) gm2.writeGuest(mainApp + 0x14cn, b4);
-            console.log("[LOOPER] host pre_exec cmd="+dc+" app+0x58="+dc);
-          } catch (e) { console.log("[LOOPER] host pre_exec err "+e.message); }
-        }
+        if (dc >= 0 && mainApp) { console.log("[LOOPER] delivering cmd="+dc+" via real process_cmd"); }
         console.log("[LOOPER] pollOnce returning ident=0x"+looperIdent.toString(16)+" source=0x"+looperSource.toString(16)+" pendingLeft="+pendingIdents);
         ctx.setX(0, BigInt.asUintN(64, BigInt.asIntN(32, looperIdent)));
       } else {
