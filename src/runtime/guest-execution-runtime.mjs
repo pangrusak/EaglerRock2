@@ -457,6 +457,10 @@ export function createGuestExecutionRuntime({
     }
   }
 
+  function readRegisterForThread(ctx, offset) {
+    try { return new DataView(memory.buffer).getBigUint64(ctx.statePointer + offset, true); } catch { return 0n; }
+  }
+
   async function runScheduler(options = {}) {
     const maxTimeSlice = options.timeSlice ?? timeSlice;
     const maxTotalDispatches = options.maxTotalDispatches;
@@ -477,7 +481,7 @@ export function createGuestExecutionRuntime({
           // Main thread already initialized via invokeGuest
           result = await dispatcher.run(ctx.statePointer, {
             imports,
-            createGuestContext: () => createGuestContext({ threadId: ctx.threadId }),
+            createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
             maxDispatches: maxTimeSlice,
             guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
             shouldYield: () => yieldRequested
@@ -488,6 +492,8 @@ export function createGuestExecutionRuntime({
           new Uint8Array(memory.buffer, ctx.statePointer, STATE_BYTES).fill(0);
           regs.setBigUint64(ctx.statePointer + SP_OFFSET, ctx.stackPointer, true);
           regs.setBigUint64(ctx.statePointer + PC_OFFSET, ctx.entryPoint, true);
+          // A thread entry function receives its start routine argument in x0.
+          regs.setBigUint64(ctx.statePointer, BigInt.asUintN(64, ctx.arg ?? 0n), true);
           regs.setBigUint64(ctx.statePointer + 30 * 8, 0xfffffffffffffff0n, true);
           regs.setBigUint64(ctx.statePointer + NZCV_OFFSET, 0n, true);
           regs.setBigUint64(ctx.statePointer + GUEST_MEMORY_BASE_OFFSET, linearBase, true);
@@ -496,19 +502,32 @@ export function createGuestExecutionRuntime({
           regs.setBigUint64(ctx.statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
           regs.setBigUint64(ctx.statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
           statePointer = ctx.statePointer;
-          result = await dispatcher.run(ctx.statePointer, {
-            imports,
-            createGuestContext: () => createGuestContext({ threadId: ctx.threadId }),
-            maxDispatches: maxTimeSlice,
-            guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
-            shouldYield: () => yieldRequested
-          });
+          try {
+            result = await dispatcher.run(ctx.statePointer, {
+              imports,
+              createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
+              maxDispatches: maxTimeSlice,
+              guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
+              shouldYield: () => yieldRequested
+            });
+          } catch (error) {
+            // A faulting guest thread must not abort the whole scheduler.
+            console.warn("[scheduler] thread " + ctx.threadId + " faulted at pc=0x"
+              + BigInt(readRegisterForThread(ctx, PC_OFFSET)).toString(16)
+              + " lr=0x" + BigInt(readRegisterForThread(ctx, 30 * 8)).toString(16)
+              + " x0=0x" + BigInt(readRegisterForThread(ctx, 0)).toString(16)
+              + " sp=0x" + BigInt(readRegisterForThread(ctx, SP_OFFSET)).toString(16)
+              + " entry=0x" + BigInt(ctx.entryPoint ?? 0n).toString(16) + ": " + (error?.message ?? error));
+            terminateThread(ctx.threadId, 0n);
+            currentThread = null;
+            continue;
+          }
         } else {
           // Resuming a blocked/yielded thread - state is already in memory
           statePointer = ctx.statePointer;
           result = await dispatcher.run(ctx.statePointer, {
             imports,
-            createGuestContext: () => createGuestContext({ threadId: ctx.threadId }),
+            createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
             maxDispatches: maxTimeSlice,
             guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
             shouldYield: () => yieldRequested

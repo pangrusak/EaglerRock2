@@ -188,7 +188,16 @@ export async function createPackagedGuestRuntime({
       guest.setX(0, cached);
       return;
     }
-    if (control < 0x1000n) throw new RangeError("__emutls_get_address invalid control 0x" + control.toString(16));
+    if (control < 0x1000n) {
+      console.warn("[emutls] null control x0=0x" + control.toString(16)
+        + " lr=0x" + BigInt.asUintN(64, BigInt(guest.getX(30))).toString(16)
+        + " sp=0x" + BigInt.asUintN(64, BigInt(guest.getX(31))).toString(16)
+        + " x1=0x" + BigInt.asUintN(64, BigInt(guest.getX(1))).toString(16)
+        + " pc=" + (guest.getPc ? "0x" + BigInt(guest.getPc()).toString(16) : "?")
+        + " tid=" + (guest.activeThreadContext ? guest.activeThreadContext.threadId : "?")
+        + " tpidr=0x" + (guest.getTpidrEl0 ? BigInt(guest.getTpidrEl0()).toString(16) : "?"));
+      throw new RangeError("__emutls_get_address invalid control 0x" + control.toString(16));
+    }
     const ctrl = guestMemory.readGuest(control, 32);
     const view = new DataView(ctrl.buffer, ctrl.byteOffset, ctrl.byteLength);
     const size = Number(view.getBigUint64(0, true));
