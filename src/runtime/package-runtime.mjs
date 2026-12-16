@@ -249,6 +249,30 @@ export async function createPackagedGuestRuntime({
   if (mcBase !== 0n) {
     runtime.registerFunctionOverride(mcBase + 0x137b4120n, emutlsGetAddress);
 
+    // OpenSSL 3's statically linked provider cannot instantiate its DRBG on this
+    // platform, so RAND_bytes_ex fails with error:0308010C ("unsupported") and the
+    // engine aborts platform init through OpenSSLRandomInterface::tryGetBytes.
+    // Serving the host CSPRNG keeps RAND_bytes_ex's contract intact: fill the
+    // caller's buffer and return 1. RAND_bytes is a tail-call wrapper around it.
+    const serveRandom = name => guest => {
+      const buffer = BigInt.asUintN(64, BigInt(guest.getX(name === "RAND_bytes" ? 0 : 1)));
+      const length = Number(BigInt.asUintN(64, BigInt(guest.getX(name === "RAND_bytes" ? 1 : 2))) & 0xffffffffn);
+      if (buffer < 0x1000n || length <= 0 || length > 0x100000
+        || typeof globalThis.crypto?.getRandomValues !== "function") {
+        console.warn("[" + name + "] refusing buffer=0x" + buffer.toString(16) + " length=" + length);
+        guest.setX(0, 0n);
+        return;
+      }
+      const bytes = new Uint8Array(length);
+      globalThis.crypto.getRandomValues(bytes);
+      guest.writeGuest(buffer, bytes);
+      guest.setX(0, 1n);
+    };
+    const randBytesEx = serveRandom("RAND_bytes_ex");
+    const randBytes = serveRandom("RAND_bytes");
+    runtime.registerFunctionOverride(mcBase + 0x79b5b64n, randBytesEx);
+    runtime.registerFunctionOverride(mcBase + 0x79b5d54n, randBytes);
+
     // android_main bootstrap stores android_app* into this global; later code expects
     // app+0x10 -> activity-like struct with +0x20 = internalDataPath.
     runtime.registerFunctionOverride(mcBase + 0x133c5e98n, async (guest) => {
