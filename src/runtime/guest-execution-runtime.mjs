@@ -532,39 +532,39 @@ export function createGuestExecutionRuntime({
           const own = BigInt(readRegisterForThread(ctx, TPIDR_EL0_OFFSET));
           mapper.setTpidrEl0(own !== 0n ? own : BigInt(ctx.tp ?? 0n));
         }
-        if (wasReady && (ctx.initialized || !ctx.entryPoint)) {
-          // Main thread already initialized via invokeGuest, or a spawned thread
-          // that already ran and was requeued after its time slice: its state
-          // area holds the live PC, so re-priming it from entryPoint would
-          // restart the thread from the top on every slice.
-          result = await dispatcher.run(ctx.statePointer, {
-            imports,
-            createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
-            maxDispatches: maxTimeSlice,
-            guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
-            onDispatch,
-            shouldYield: () => yieldRequested,
-            initialCallStack: ctx.callStack
-          });
-        } else if (wasReady) {
-          // First run of a spawned thread - initialize state
-          const regs = view();
-          new Uint8Array(memory.buffer, ctx.statePointer, STATE_BYTES).fill(0);
-          regs.setBigUint64(ctx.statePointer + SP_OFFSET, ctx.stackPointer, true);
-          regs.setBigUint64(ctx.statePointer + PC_OFFSET, ctx.entryPoint, true);
-          // A thread entry function receives its start routine argument in x0.
-          regs.setBigUint64(ctx.statePointer, BigInt.asUintN(64, ctx.arg ?? 0n), true);
-          regs.setBigUint64(ctx.statePointer + 30 * 8, 0xfffffffffffffff0n, true);
-          regs.setBigUint64(ctx.statePointer + NZCV_OFFSET, 0n, true);
-          regs.setBigUint64(ctx.statePointer + GUEST_MEMORY_BASE_OFFSET, linearBase, true);
-          regs.setBigUint64(ctx.statePointer + CALL_STATUS_OFFSET, 0n, true);
-          regs.setBigUint64(ctx.statePointer + TPIDR_EL0_OFFSET, BigInt(ctx.tp ?? 0n), true);
-          if (typeof mapper.setTpidrEl0 === "function") mapper.setTpidrEl0(BigInt(ctx.tp ?? 0n));
-          regs.setBigUint64(ctx.statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
-          regs.setBigUint64(ctx.statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
-          ctx.initialized = true;
-          statePointer = ctx.statePointer;
-          try {
+        try {
+          if (wasReady && (ctx.initialized || !ctx.entryPoint)) {
+            // Main thread already initialized via invokeGuest, or a spawned thread
+            // that already ran and was requeued after its time slice: its state
+            // area holds the live PC, so re-priming it from entryPoint would
+            // restart the thread from the top on every slice.
+            result = await dispatcher.run(ctx.statePointer, {
+              imports,
+              createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
+              maxDispatches: maxTimeSlice,
+              guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
+              onDispatch,
+              shouldYield: () => yieldRequested,
+              initialCallStack: ctx.callStack
+            });
+          } else if (wasReady) {
+            // First run of a spawned thread - initialize state
+            const regs = view();
+            new Uint8Array(memory.buffer, ctx.statePointer, STATE_BYTES).fill(0);
+            regs.setBigUint64(ctx.statePointer + SP_OFFSET, ctx.stackPointer, true);
+            regs.setBigUint64(ctx.statePointer + PC_OFFSET, ctx.entryPoint, true);
+            // A thread entry function receives its start routine argument in x0.
+            regs.setBigUint64(ctx.statePointer, BigInt.asUintN(64, ctx.arg ?? 0n), true);
+            regs.setBigUint64(ctx.statePointer + 30 * 8, 0xfffffffffffffff0n, true);
+            regs.setBigUint64(ctx.statePointer + NZCV_OFFSET, 0n, true);
+            regs.setBigUint64(ctx.statePointer + GUEST_MEMORY_BASE_OFFSET, linearBase, true);
+            regs.setBigUint64(ctx.statePointer + CALL_STATUS_OFFSET, 0n, true);
+            regs.setBigUint64(ctx.statePointer + TPIDR_EL0_OFFSET, BigInt(ctx.tp ?? 0n), true);
+            if (typeof mapper.setTpidrEl0 === "function") mapper.setTpidrEl0(BigInt(ctx.tp ?? 0n));
+            regs.setBigUint64(ctx.statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
+            regs.setBigUint64(ctx.statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
+            ctx.initialized = true;
+            statePointer = ctx.statePointer;
             result = await dispatcher.run(ctx.statePointer, {
               imports,
               createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
@@ -573,31 +573,31 @@ export function createGuestExecutionRuntime({
               onDispatch,
               shouldYield: () => yieldRequested
             });
-          } catch (error) {
-            // A faulting guest thread must not abort the whole scheduler.
-            console.warn("[scheduler] thread " + ctx.threadId + " faulted at pc=0x"
-              + BigInt(readRegisterForThread(ctx, PC_OFFSET)).toString(16)
-              + " lr=0x" + BigInt(readRegisterForThread(ctx, 30 * 8)).toString(16)
-              + " x0=0x" + BigInt(readRegisterForThread(ctx, 0)).toString(16)
-              + " sp=0x" + BigInt(readRegisterForThread(ctx, SP_OFFSET)).toString(16)
-              + " entry=0x" + BigInt(ctx.entryPoint ?? 0n).toString(16) + ": " + (error?.message ?? error)
-              + (process.env.LC_FAULT_STACK ? "\n" + (error?.stack ?? "") : ""));
-            terminateThread(ctx.threadId, 0n);
-            currentThread = null;
-            continue;
+          } else {
+            // Resuming a blocked/yielded thread - state is already in memory
+            statePointer = ctx.statePointer;
+            result = await dispatcher.run(ctx.statePointer, {
+              imports,
+              createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
+              maxDispatches: maxTimeSlice,
+              guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
+              onDispatch,
+              shouldYield: () => yieldRequested,
+              initialCallStack: ctx.callStack
+            });
           }
-        } else {
-          // Resuming a blocked/yielded thread - state is already in memory
-          statePointer = ctx.statePointer;
-          result = await dispatcher.run(ctx.statePointer, {
-            imports,
-            createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
-            maxDispatches: maxTimeSlice,
-            guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
-            onDispatch,
-            shouldYield: () => yieldRequested,
-            initialCallStack: ctx.callStack
-          });
+        } catch (error) {
+          // A faulting guest thread must not abort the whole scheduler.
+          console.warn("[scheduler] thread " + ctx.threadId + " faulted at pc=0x"
+            + BigInt(readRegisterForThread(ctx, PC_OFFSET)).toString(16)
+            + " lr=0x" + BigInt(readRegisterForThread(ctx, 30 * 8)).toString(16)
+            + " x0=0x" + BigInt(readRegisterForThread(ctx, 0)).toString(16)
+            + " sp=0x" + BigInt(readRegisterForThread(ctx, SP_OFFSET)).toString(16)
+            + " entry=0x" + BigInt(ctx.entryPoint ?? 0n).toString(16) + ": " + (error?.message ?? error)
+            + (process.env.LC_FAULT_STACK ? "\n" + (error?.stack ?? "") : ""));
+          terminateThread(ctx.threadId, 0n);
+          currentThread = null;
+          continue;
         }
 
         // The dispatcher owns the shadow call stack; a thread that stops mid-loop
@@ -846,6 +846,13 @@ export function createGuestExecutionRuntime({
       if (!t) return null;
       const base = index === "pc" ? PC_OFFSET : index === "sp" ? SP_OFFSET : index * 8;
       return readRegisterForThread(t, base);
+    },
+    // Write a live register into a (blocked) thread's state area, used to set an
+    // import's return value when the wake happens after the import already yielded.
+    writeThreadRegister: (threadId, index, value) => {
+      const t = threads.get(threadId);
+      if (!t) return false;
+      try { new DataView(memory.buffer).setBigUint64(t.statePointer + index * 8, BigInt.asUintN(64, BigInt(value)), true); return true; } catch { return false; }
     },
     getReadyQueue: () => [...readyQueue],
     close() {

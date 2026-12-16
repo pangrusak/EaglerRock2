@@ -596,6 +596,7 @@ export async function createPackagedGuestRuntime({
       __grantMutex(m);
     }
     condWaitMutex.delete(threadId);
+    __clearCondTimer(threadId);
   }
   const __appPreExec  = 0x7000000000n + 0x74b45c8n;
   const __appPostExec = 0x7000000000n + 0x74b46b4n;
@@ -651,18 +652,52 @@ const __condWaitStubAsync = async (ctx) => {
     runtime.requestYield();
     ctx.setX(0, 0n);
   };
+  // A timed waiter must actually block until its deadline or a signal: libc++'s
+  // condition_variable treats 0 and ETIMEDOUT alike and retries, so returning
+  // ETIMEDOUT immediately turns wait_for(100ms) into a busy loop that burns the
+  // whole dispatch budget. One timer per waiting thread; cleared on wake.
+  const condTimers = new Map(); // threadId -> { timer, deadlineMs }
+  function __clearCondTimer(tid) {
+    const entry = condTimers.get(tid);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    condTimers.delete(tid);
+  }
   const __condTimedWaitStubAsync = async (ctx) => {
     const tid = ctx.threadId;
     const condPtr = ctx.getX(0);
     const mutexPtr = ctx.getX(1);
-    const m = mutexes.get(mutexPtr);
-    if (m && m.owner === tid) {
-      __grantMutex(m);
+    const tsPtr = ctx.getX(2);
+    let deadlineMs = Date.now();
+    if (tsPtr !== 0n) {
+      try {
+        const b = guestMemory.readGuest(tsPtr, 16);
+        const v = new DataView(b.buffer, b.byteOffset, 16);
+        const sec = v.getBigInt64(0, true), nsec = v.getBigInt64(8, true);
+        if (sec >= 0n && nsec >= 0n && nsec < 1000000000n) {
+          deadlineMs = Number(sec) * 1000 + Number(nsec) / 1e6;
+        }
+      } catch {}
     }
-    // Timed wait: return ETIMEDOUT so the game's timeout loop exits. POSIX
-    // returns still holding the mutex, so take it back before returning.
-    if (m) { m.owner = tid; m.recursion = 0; }
-    ctx.setX(0, 110n);
+    const m = mutexes.get(mutexPtr);
+    if (m && m.owner === tid) __grantMutex(m);
+    if (runtime.getThreads().get(tid)?.status !== "running") { ctx.setX(0, 0n); return; }
+    condWaitMutex.set(tid, mutexPtr);
+    runtime.blockThread(tid, "cond-wait", condPtr);
+    __clearCondTimer(tid);
+    const timer = setTimeout(() => {
+      condTimers.delete(tid);
+      const tc = runtime.getThreads().get(tid);
+      if (!tc || tc.status !== "blocked" || tc.blockReason !== "cond-wait" || tc.blockOn !== condPtr) return;
+      if (Date.now() < deadlineMs) return;
+      // POSIX: ETIMEDOUT returns with the mutex held.
+      __reacquireCondMutex(tid);
+      runtime.writeThreadRegister?.(tid, 0, 110n);
+      runtime.unblockThread(tid);
+    }, Math.max(0, deadlineMs - Date.now()));
+    condTimers.set(tid, { timer, deadlineMs });
+    runtime.requestYield();
+    ctx.setX(0, 0n);
   };
   function __markGameActivityReady() {
     if (!__gameActivityThreadStruct) return;
@@ -805,6 +840,7 @@ const __condWaitStubAsync = async (ctx) => {
         const condPtr = ctx.getX(0);
         for (const [tid, tc] of runtime.getThreads()) {
           if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
+            __clearCondTimer(tid);
             __reacquireCondMutex(tid);
             runtime.unblockThread(tid);
             break;
@@ -818,6 +854,7 @@ const __condWaitStubAsync = async (ctx) => {
         const condPtr = ctx.getX(0);
         for (const [tid, tc] of runtime.getThreads()) {
           if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
+            __clearCondTimer(tid);
             __reacquireCondMutex(tid);
             runtime.unblockThread(tid);
           }
