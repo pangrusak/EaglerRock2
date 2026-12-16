@@ -673,14 +673,30 @@ try{
   // Single long invokeGuest on thread 1 (scheduler-spawned thread crashes on
   // TLS mismatch, run27). Cmd delivery happens host-side inside the pollOnce
   // import override (pre_exec effects on app+0x58/+0x38).
-  const result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 4000000, yieldOnBudget: false, onDispatch: diagOnDispatch });
+  const result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 2000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   console.log("[probe] android_main finished yielded="+(result?.yielded)+" dispatches="+(result?.dispatches ?? "?"));
   console.log("ANDROID_MAIN_RETURNED");
   try {
     console.log("[probe] launched keys="+Object.keys(launched??{}).join(","));
-    let rr;
-    if (typeof launched?.onSurfaceRedrawNeededAsync === "function") rr = await launched.onSurfaceRedrawNeededAsync({ options:{ maxDispatches: 2000000 } });
-    else if (runtime.jniHost?.callRegisteredNativeAsync) rr = await runtime.jniHost.callRegisteredNativeAsync("com/google/androidgamesdk/GameActivity", "onSurfaceRedrawNeededNative", "(JLandroid/view/Surface;)V", launched?.activity ?? runtime.javaActivity ?? 0n, [launched.nativeCodeHandle ?? 0n, launched.surface ?? 0n]);
+    const ga = runtime.androidGameActivityRuntime;
+    console.log("[probe] ga state="+ga?.state+" surface=0x"+(ga?.surface?.toString?.(16))+" nativeCodeHandle=0x"+(ga?.nativeCodeHandle?.toString?.(16)));
+    try {
+      const m = runtime.jniRuntime?.registeredNatives?.get("com/google/androidgamesdk/GameActivity");
+      console.log("[probe] GA natives: "+(Array.isArray(m)? m.map(x=>x.name+"@"+"0x"+BigInt(x.address).toString(16)).join(" ") : String(m)));
+    } catch(e){ console.log("[probe] natives dump err "+e.message); }
+    const th = ga.nativeCodeHandle;
+    const dumpTh = (tag) => { const o=[]; for (const f of [0x10n,0x38n,0x88n,0x98n,0xa0n,0xb8n,0xc0n,0x140n]) { let v; try { v = runtime.guestMemory.readGuest(th+f,8); } catch(e) { v=null; } o.push("0x"+f.toString(16)+"=0x"+(v?new DataView(v.buffer,v.byteOffset,8).getBigUint64(0,true):"??").toString(16)); } console.log("[probe] thdump["+tag+"] "+o.join(" ")); };
+    dumpTh("post-main");
+    try { const r = await runtime.jniHost.callRegisteredNativeAsync("com/google/androidgamesdk/GameActivity","onSurfaceCreatedNative","(JLandroid/view/Surface;)V", ga.activity, [th, ga.surface]); console.log("[probe] surfaceCreated re-call d="+r.dispatches+" x0="+r.value); } catch(e){ console.log("[probe] surfaceCreated err "+e.message); }
+    dumpTh("post-create");
+    // x2 for onSurfaceRedrawNeededNative is the nativeCodeHandle (thread struct),
+    // not the Java Surface: the native reads [x2+0x140] and [x2+0x98].
+    const rr = await runtime.jniHost.callRegisteredNativeAsync("com/google/androidgamesdk/GameActivity","onSurfaceRedrawNeededNative","(JLandroid/view/Surface;)V", ga.activity, [th]);
+    console.log("[probe] REDRAW d="+rr.dispatches+" x0="+rr.value);
+    // The render entry only enqueues WINDOW_REDRAW_NEEDED (cmd 4) on the msgpipe;
+    // hand control back to android_main's loop so it drains the cmd and runs the frame.
+    const r2 = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 3000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+    console.log("[probe] android_main #2 finished yielded="+(r2?.yielded)+" dispatches="+(r2?.dispatches));
     console.log("[probe] REDRAW result="+JSON.stringify(rr, (k,v)=>typeof v==="bigint"?v.toString():v));
   } catch (e) { console.log("[probe] REDRAW failed: "+(e?.message||e)); }
 }
