@@ -425,21 +425,21 @@ runtime.runtime.registerFunctionOverride(BigInt("0x700119808b0"), async (ctx)=>{
   return { continue: false };
 });
 
-// Observe trap block in find (0x11982ba0): log vector entries to see why null.
+// Find trap block (0x11982ba0): vector object is garbage (begin=0x38), find can
+// only miss. Return 0 like trap-resync but restore callee-saved regs from
+// find's prologue frame (x29/x30 at [sp], x23 +0x10, x22 +0x20, x21 +0x28,
+// x20 +0x30, x19 +0x38; frame size 0x40).
 let findTrapLog = 0;
 runtime.runtime.registerFunctionOverride(BigInt("0x7011982ba0"), async (ctx)=>{
-  if (findTrapLog < 40) {
-    try {
-      const x21=ctx.getX(21), x22=ctx.getX(22), x0=ctx.getX(0);
-      const rd=(a,n)=>runtime.guestMemory.readGuest(a,n);
-      const u64=(a)=>{const b=rd(a,8); return b?new DataView(b.buffer,b.byteOffset,8).getBigUint64(0,true):0n;};
-      let ents=[];
-      for(let k=0n;k<6n && x21+k*8n<x22;k++) ents.push("0x"+u64(x21+k*8n).toString(16));
-      console.log("[FINDTRAP] x0=0x"+x0.toString(16)+" x21=0x"+x21.toString(16)+" x22=0x"+x22.toString(16)+" n="+((x22-x21)/8n)+" ents="+ents.join(","));
-    } catch(e) { console.log("[FINDTRAP] err "+e.message); }
-    findTrapLog++;
-  }
-  return { continue: true };
+  try {
+    const sp = ctx.getX(31);
+    const rd64 = (a) => { const b = ctx.readGuest(a,8); return new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0,true); };
+    const s29=rd64(sp), s30=rd64(sp+8n), s23=rd64(sp+0x10n), s22=rd64(sp+0x20n), s21=rd64(sp+0x28n), s20=rd64(sp+0x30n), s19=rd64(sp+0x38n);
+    if (findTrapLog < 10) { console.log("[FINDRET] x19=0x"+s19.toString(16)+" x20=0x"+s20.toString(16)+" x21=0x"+s21.toString(16)+" x22=0x"+s22.toString(16)+" x29=0x"+s29.toString(16)+" x30=0x"+s30.toString(16)+" sp=0x"+sp.toString(16)); findTrapLog++; }
+    ctx.setX(19,s19); ctx.setX(20,s20); ctx.setX(21,s21); ctx.setX(22,s22); ctx.setX(23,s23);
+    ctx.setX(29,s29); ctx.setX(30,s30); ctx.setX(31, sp+0x40n); ctx.setX(0, 0n);
+  } catch (e) { if (findTrapLog < 10) { console.log("[FINDRET] err "+e.message); findTrapLog++; } ctx.setX(0, 0n); }
+  return { continue: false };
 });
 let globalAssetManager = 0n;
 let gameActivityThreadStruct = 0n;
