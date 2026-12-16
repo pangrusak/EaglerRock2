@@ -145,7 +145,21 @@ export async function createPackagedGuestRuntime({
     maximumMemoryPages,
     maximumCachedBatches,
     maxGuestDispatches,
-    stackBytes
+    stackBytes,
+    // Each guest thread gets a private static-TLS block with the same layout as
+    // the main thread's, so `mrs tpidr_el0` resolves to that thread's canary,
+    // errno and static TLS variables instead of the main thread's.
+    allocateThreadTls: () => {
+      const pointer = guestMemory.allocateRuntime(tls.size, tls.alignment, "thread-tls");
+      guestMemory.writeGuest(pointer, new Uint8Array(tls.size));
+      for (const module of tls.modules.values()) {
+        if (!module.fileSize) continue;
+        const templateBase = tls.threadPointer + BigInt(module.staticOffset);
+        guestMemory.writeGuest(pointer + BigInt(module.staticOffset),
+          guestMemory.readGuest(templateBase, module.fileSize));
+      }
+      return pointer;
+    }
   });
 
   if (importStubMemoryRange) {
@@ -429,22 +443,69 @@ export async function createPackagedGuestRuntime({
   // Minimal Android looper stubs for GameActivity init (harness main thread has no real ALooper).
   // No exception/unwind stubs: deterministic handle + invoke callback to unblock waiter.
   const __looperMain = 0x77000101n;
+  const __looperFds = [];
+  // ALooper_poll* must actually report ready descriptors: the app's main loop
+  // blocks in pollOnce waiting for its command pipe, and a constant -1 leaves
+  // APP_CMD_INIT_WINDOW / redraw commands unprocessed forever.
+  async function __looperPoll(ctx, timeout) {
+    const deliver = async (entry, events) => {
+      const call = jniHost.callGuestFunctionAsync;
+      const outEvents = ctx.getX(1);
+      const outData = ctx.getX(2);
+      if (outEvents !== 0n) { const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, events, true); guestMemory.writeGuest(outEvents, b); }
+      if (outData !== 0n) { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, entry.data, true); guestMemory.writeGuest(outData, b); }
+      try {
+        if (typeof call === "function" && entry.callback !== 0n) {
+          await call(entry.callback, [entry.fd, BigInt(events), entry.data], { maxDispatches: 200000 });
+        }
+      } catch (e) { logFileOutput(4, "[looper] cb err " + (e?.message || e)); }
+      return BigInt(entry.ident);
+    };
+    for (const entry of __looperFds) {
+      const wantWrite = (Number(entry.events) & 2) !== 0;
+      const ready = wantWrite ? 0 : (bionicFileSystem?.readableBytes?.(entry.fd) ?? 0) > 0;
+      if (ready) return { ident: await deliver(entry, 1) };
+    }
+    // Nothing ready: let other guest threads and injected commands run, then
+    // report a timeout the way ALooper does (ALOOPER_POLL_TIMEOUT == -3).
+    if (typeof jniHost.callGuestFunctionAsync === "function" && __pendingAppCmds.length) {
+      await __drainAppCmds(jniHost);
+      for (const entry of __looperFds) {
+        const ready = (bionicFileSystem?.readableBytes?.(entry.fd) ?? 0) > 0;
+        if (ready) return { ident: await deliver(entry, 1) };
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, Math.min(Number(timeout) || 0, 5)));
+    return { timeout: true };
+  }
   const __looperImpls = {
     ALooper_forThread: () => __looperMain,
     ALooper_prepare: () => __looperMain,
     ALooper_acquire: () => 0n,
     ALooper_release: () => 0n,
-    ALooper_removeFd: () => 0n,
-    ALooper_pollOnce: () => -1n,
-    ALooper_pollAll: () => -1n,
+    ALooper_removeFd: (ctx) => {
+      const fd = ctx.getX(1);
+      const index = __looperFds.findIndex(entry => entry.fd === fd);
+      if (index >= 0) __looperFds.splice(index, 1);
+      return 0n;
+    },
     ALooper_wake: () => 0n,
   };
   for (const [addr, name] of runtime.importNames.entries()) {
+    if (name === "ALooper_pollOnce" || name === "ALooper_pollAll") {
+      runtime.imports.set(addr, async (ctx) => {
+        globalThis.__pollCount = (globalThis.__pollCount||0)+1;
+        if (globalThis.__pollCount <= 8) logFileOutput(4, "[looper] poll#"+globalThis.__pollCount+" timeout="+ctx.getX(0).toString()+" fds="+__looperFds.length);
+        const timeout = name === "ALooper_pollOnce" ? ctx.getX(0) : ctx.getX(3);
+        const outcome = await __looperPoll(ctx, timeout);
+        ctx.setX(0, outcome.timeout ? 0xfffffffffffffffdn : outcome.ident);
+      });
+      continue;
+    }
     const impl = __looperImpls[name];
     if (!impl) continue;
     runtime.imports.set(addr, async (ctx) => { ctx.setX(0, BigInt(impl(ctx))); });
   }
-  const __looperFds = [];
   async function __pumpLooper(_reason = "pump", ctx = null) {
     const call = ctx?.callGuestFunctionAsync ?? jniHost.callGuestFunctionAsync;
     if (!call) return;

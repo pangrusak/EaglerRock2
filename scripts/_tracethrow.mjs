@@ -20,7 +20,14 @@ const { createPackagedGuestRuntime } = await import(pathToFileURL(path.join(root
 const payloadRoot=path.join(root,"build/android/payload");
 const readPkg=async (p)=>{const direct=path.join(payloadRoot,p); try{return new Uint8Array(await readFile(direct));}catch(e){ if(e?.code==="ENOENT"&&!p.startsWith("code/")) return new Uint8Array(await readFile(path.join(payloadRoot,"code",p))); throw e;}};
 const listFiles = async (prefix) => { const { readdir } = await import("node:fs/promises"); const out=[]; async function walk(dir,rel){ let ents; try{ents=await readdir(dir,{withFileTypes:true});}catch{return;} for(const e of ents){ const r=rel?rel+"/"+e.name:e.name; if(e.isDirectory()) await walk(path.join(dir,e.name),r); else out.push(r);} } await walk(payloadRoot,""); return out.filter(p=>p.startsWith(prefix)); };
-const runtime=await createPackagedGuestRuntime({ readFile: readPkg, listFiles, logFileOutput: ()=>{}, maxGuestDispatches: 10000000, surfaceWidth:960, surfaceHeight:540 });
+const runtime=await createPackagedGuestRuntime({ readFile: readPkg, listFiles, logFileOutput: (...a)=>console.log('[LOG]',...a.slice(1)), maxGuestDispatches: 10000000, surfaceWidth:960, surfaceHeight:540 });
+
+{ const fs = runtime.bionicFileSystem;
+  const json = JSON.stringify({profile:{default_verbosity:"default",category_verbosity:{}}}); // minimal valid bootstrap settings
+  for (const p of ["/data/user/0/com.mojang.minecraftpe/bootstrap_settings.json","/data/data/com.mojang.minecraftpe/bootstrap_settings.json","/data/user/0/com.mojang.minecraftpe/files/bootstrap_settings.json"]) {
+    try { await fs.writeFile(p, new TextEncoder().encode(json)); console.log("[SEED] wrote "+p); } catch(e){ console.log("[SEED] fail "+p+" "+e.message); }
+  }
+}
 const readC=(p)=>{try{if(!p||p===0n)return"<null>";const off=runtime.guestMemory.guestToOffset(p,1);const mem=new Uint8Array(runtime.guestMemory.memory.buffer);let s="";for(let i=0;i<1200;i++){const b=mem[off+i]; if(!b) break; s+=String.fromCharCode(b);} return s;}catch{return"<e>";}};
 const readU32=(p)=>{try{const off=runtime.guestMemory.guestToOffset(p,4); return new DataView(runtime.guestMemory.memory.buffer).getUint32(off,true);}catch{return null;}};
 const readU64=(p)=>{try{const off=runtime.guestMemory.guestToOffset(p,8); return new DataView(runtime.guestMemory.memory.buffer).getBigUint64(off,true);}catch{return null;}};
@@ -59,8 +66,28 @@ runtime.runtime.registerFunctionOverride(base + 0xd9ffbf4n, async (ctx)=>{
 // std::terminate (sub_9dcec in libc++_shared.so) calls abort() when exceptions
 // can't be caught. Override to return to android_main instead of LR, since
 // callers don't expect it to return.
+// TEMP: identify callers of the terminate thunk inside android_main.
+runtime.runtime.registerFunctionOverride(base + 0x7ba5e24n, async (ctx)=>{
+  let t=""; try{ t=new TextDecoder().decode(runtime.guestMemory.readGuest(ctx.getX(1), 200)).split("\0")[0]; }catch(e){ t="<"+e.message+">"; }
+  /* log disabled */
+  return false;
+});
+runtime.runtime.registerFunctionOverride(base + 0x7ba2e4cn, async (ctx)=>{
+  const x21=ctx.getX(21), x19=ctx.getX(19), sp=ctx.getX(29);
+  let vptr=null, slot=null;
+  try{ vptr=readU64(x21); slot=vptr?readU64(vptr+0x10n):null; }catch(e){}
+  let o19=null,o19b=null;
+  try{ o19=readU64(x19+0x1cd0n); o19b=readU64(x19+0x1d30n);}catch(e){}
+  let msgHex="";
+  try{ const b=runtime.guestMemory.readGuest(ctx.getX(1), 0x48); msgHex=Buffer.from(b).toString("hex"); }catch(e){ msgHex="ERR "+e.message; }
+  /* log disabled */
+  /* log disabled */
+  const ring=(globalThis.__faRing||(globalThis.__faRing=[]));
+  /* log disabled */
+  return false;
+});
 runtime.runtime.registerFunctionOverride(base + 0x15661cecn, async (ctx)=>{
-  console.log("[STD_TERMINATE] suppressed lr=0x"+ctx.getX(30).toString(16));
+  /* log disabled */
   ctx.setX(0, 0n);
   ctx.setPc(BigInt("0x7007ba0640"));
   return { continue: false };
@@ -68,14 +95,14 @@ runtime.runtime.registerFunctionOverride(base + 0x15661cecn, async (ctx)=>{
 // std::thread destructor calls std::terminate if thread is joinable.
 // Since we never create real threads, override to return immediately.
 runtime.runtime.registerFunctionOverride(BigInt("0x70156a0000"), async (ctx)=>{
-  console.log("[THREAD_DTOR] suppressed x0=0x"+ctx.getX(0).toString(16)+" lr=0x"+ctx.getX(30).toString(16));
+  /* log disabled */
   ctx.setX(0, 0n);
   return { continue: false };
 });
 // BootstrapConfig::initialize() "already initialized" path calls std::terminate().
 // Override to return immediately since config is already initialized from constructors.
 runtime.runtime.registerFunctionOverride(BigInt("0x7007ba5e24"), async (ctx)=>{
-  console.log("[BOOTSTRAP_CTOR] suppressed double-init lr=0x"+ctx.getX(30).toString(16));
+  /* log disabled */
   ctx.setX(0, 0n);
   return { continue: false };
 });
@@ -101,7 +128,7 @@ let inParseC=false; let events=[]; let parseCArgs=null;
 runtime.runtime.registerFunctionOverride(base+0x1361715cn, async (ctx)=>{
   parseCArgs={g:ctx.getX(0),src:ctx.getX(1),len:ctx.getX(2)};
   inParseC=true; events=[];
-  console.log("[parseC enter] g=0x"+parseCArgs.g.toString(16)+" src=0x"+parseCArgs.src.toString(16)+" len="+parseCArgs.len);
+  /* log disabled */
   dump("G", parseCArgs.g);
   return false;
 });
@@ -128,15 +155,28 @@ runtime.runtime.registerFunctionOverride(BigInt("0x7007f49a40"), async (ctx)=>{
   ctx.setPc(BigInt("0x7007f49a44"));
   return { continue: false };
 });
-runtime.runtime.registerFunctionOverride(base+0x13616ff4n, async (ctx)=>{ console.log("[parseD] obj+0xc="+readU32(ctx.getX(0)+0xcn)+" obj+0x50="+readU32(ctx.getX(0)+0x50n)); return false; });
-runtime.runtime.registerFunctionOverride(base+0x1361a9acn, async (ctx)=>{ console.log("[jsonErr] x0=0x"+ctx.getX(0).toString(16)); if(inParseC){ console.log(" events(last20):"); for(const e of events.slice(-20)) console.log("  "+e); inParseC=false; } return false; });
+/* log disabled */
+/* log disabled */
 const origInvoke = runtime.runtime.invokeGuest.bind(runtime.runtime);
 // hook onDispatch by wrapping invokeGuest? not exposed. Instead use registerFunctionOverride on common callees.
-for (const name of ["__emutls_get_address","malloc","free","realloc","memcpy","memmove","memset","strlen","strcmp","__stack_chk_fail"]) {
+const DEBUG_IMPORTS = false;
+for (const name of (DEBUG_IMPORTS ? ["__emutls_get_address","malloc","free","realloc","memcpy","memmove","memset","strlen","strcmp","__stack_chk_fail"] : [])) {
   for (const [addr,n] of runtime.runtime.importNames.entries()) if(n===name){
     const orig=runtime.runtime.imports.get(addr);
     runtime.runtime.imports.set(addr, async (ctx)=>{
       if(inParseC && events.length<200) events.push(name+" x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" x2=0x"+ctx.getX(2).toString(16));
+      if((name==="memcpy"||name==="memmove") && (ctx.getX(1)===0n || ctx.getX(0)===0n)) {
+        console.log("[NULLCPY] "+name+" dst=0x"+ctx.getX(0).toString(16)+" src=0x"+ctx.getX(1).toString(16)+" len="+ctx.getX(2).toString()+" lr=0x"+ctx.getX(30).toString(16)+" tid="+ctx.threadId);
+        if (ctx.getX(2) !== 0n) {
+          console.log("[NULLCPY] x0..x7: "+[0,1,2,3,4,5,6,7].map(i=>"0x"+ctx.getX(i).toString(16)).join(" "));
+          try { let fp = ctx.getX(29); for (let d=0; d<16 && fp>0x7000000000n && fp<0x7030000000n; d++) {
+            const prev = runtime.guestMemory.readGuest(fp,8); const lrv = runtime.guestMemory.readGuest(fp+8,8);
+            const pb=new DataView(prev.buffer,prev.byteOffset,8).getBigUint64(0,true);
+            const lb2=new DataView(lrv.buffer,lrv.byteOffset,8).getBigUint64(0,true);
+            console.log("[NULLCPY] frame"+d+" fp=0x"+fp.toString(16)+" lr=0x"+lb2.toString(16));
+            if (pb===0n) break; fp=pb; } } catch(e2){ console.log("[NULLCPY] bt fail "+e2.message); }
+        }
+      }
       return await orig(ctx);
     });
   }
@@ -264,7 +304,7 @@ runtime.runtime.registerFunctionOverride(BigInt("0x7007b999b0"), async (ctx)=>{
 runtime.runtime.registerFunctionOverride(lib6Bias + 0x9cee0n, async (ctx)=>{
   const lr = ctx.getX(30);
   const exc = ctx.getX(0);
-  console.log("[STD_TERMINATE] lr=0x"+lr.toString(16)+" exc=0x"+exc.toString(16));
+  /* log disabled */
   walkStack(ctx,"terminate");
   try {
     const ti = readU64(exc + 8n);
@@ -281,13 +321,13 @@ runtime.runtime.registerFunctionOverride(lib6Bias + 0x9cee0n, async (ctx)=>{
   // into garbage, now unwound separately. Depth guard is the backstop.
   return { unwind: true, frames: 4 };
 });
-runtime.runtime.registerFunctionOverride(lib6Bias + 0xcbae8n, async (ctx)=>{ const bc=readU64(base+0x14435000n); const bk=readU64(base+0x14434ff8n); const sz=readU32(base+0x14435010n); const mlf=readU32(base+0x14435018n); console.log("[__next_prime] n=0x"+ctx.getX(0).toString(16)+" ("+ctx.getX(0)+") lr=0x"+ctx.getX(30).toString(16)+" bucketCount=0x"+(bc??0n).toString(16)+" buckets=0x"+(bk??0n).toString(16)+" size="+sz+" mlfBits=0x"+(mlf??0).toString(16)+" mlfFloat="+new DataView(new Uint32Array([mlf??0]).buffer).getFloat32(0,true)); return false; });
-runtime.runtime.registerFunctionOverride(base+0x136cff70n, async (ctx)=>{ const tp=ctx.getX(0); const nc=ctx.getX(1); try{ const b8=ctx.readGuest(tp+8n,8); const cur=new DataView(b8.buffer).getBigUint64(0,true); console.log("[sub_136cff70] ENTER tablePtr=0x"+tp.toString(16)+" newCount="+nc+" curBucketCount=0x"+cur.toString(16)); }catch(e){ console.log("[sub_136cff70] ENTER tablePtr=0x"+tp.toString(16)+" newCount="+nc+" readErr="+e.message); } return false; });
-runtime.runtime.registerFunctionOverride(base+0x137a4784n, async (ctx)=>{ console.log("[table_ctor enter] mlfBits=0x"+(readU32(base+0x14435018n)??0).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
-runtime.runtime.registerFunctionOverride(base+0x137b4600n, async (ctx)=>{ console.log("[mutex_init_137b4600] x0=0x"+ctx.getX(0).toString(16)+" mlfBits=0x"+(readU32(base+0x14435018n)??0).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
-runtime.runtime.registerFunctionOverride(base+0x133c5ea4n, async (ctx)=>{ const S=readU64(base+0x143bba78n); const f10=S?readU64(S+0x10n):null; const f20=f10?readU64(f10+0x20n):null; console.log("[trapfn_133c5ea4 enter] x0=0x"+ctx.getX(0).toString(16)+" S=0x"+(S??0n).toString(16)+" *(S+0x10)=0x"+(f10??0n).toString(16)+" *(f10+0x20)=0x"+(f20??0n).toString(16)+" path="+JSON.stringify(f20?readC(f20):null)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
-runtime.runtime.registerFunctionOverride(base+0x133ec410n, async (ctx)=>{ console.log("[sub_133ec410 enter] x0=0x"+ctx.getX(0).toString(16)+" x8(sret)=0x"+ctx.getX(8).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
-runtime.runtime.registerFunctionOverride(base+0x133ec060n, async (ctx)=>{ console.log("[sub_133ec060 enter] x0=0x"+ctx.getX(0).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
+/* log disabled */
+/* log disabled */
+/* log disabled */
+/* log disabled */
+/* log disabled */
+/* log disabled */
+/* log disabled */
 function readBytes(p,len){ try{ const off=runtime.guestMemory.guestToOffset(p,len); return new TextDecoder().decode(new Uint8Array(runtime.guestMemory.memory.buffer).subarray(off,off+len)); }catch{ return "<e>"; } }
 function dumpErrInfo(p){
   try{
@@ -306,13 +346,13 @@ function dumpErrInfo(p){
 runtime.runtime.registerFunctionOverride(base+0x8ecde70n, async (ctx)=>{ console.log("[sub_8ecde70 enter] x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" x2=0x"+ctx.getX(2).toString(16)+" x3=0x"+ctx.getX(3).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); dumpErrInfo(ctx.getX(0)); return false; });
 runtime.runtime.registerFunctionOverride(base+0x70b19bcn, async (ctx)=>{ console.log("[cpuinfo_abort enter] what="+JSON.stringify(readC(ctx.getX(1)))+" lr=0x"+ctx.getX(30).toString(16)); return false; });
 runtime.runtime.registerFunctionOverride(base+0x70b3340n, async (ctx)=>{ console.log("[cpuinfo_log] fmt="+JSON.stringify(readC(ctx.getX(0)).slice(0,160))+" x1=0x"+ctx.getX(1).toString(16)+" x2=0x"+ctx.getX(2).toString(16)+" x3=0x"+ctx.getX(3).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
-runtime.runtime.registerFunctionOverride(base+0x70ba60cn, async (ctx)=>{ console.log("[cpufileA] path="+JSON.stringify(readC(ctx.getX(0)).slice(0,80))); return false; });
-runtime.runtime.registerFunctionOverride(base+0x70ba7c0n, async (ctx)=>{ console.log("[cpufileB] path="+JSON.stringify(readC(ctx.getX(0)).slice(0,80))); return false; });
-runtime.runtime.registerFunctionOverride(base+0x70b2420n, async (ctx)=>{ console.log("[cpuinfo_init_routine enter] lr=0x"+ctx.getX(30).toString(16)); return false; });
-runtime.runtime.registerFunctionOverride(base+0x70b2330n, async (ctx)=>{ console.log("[cpuinfo_initialize enter] lr=0x"+ctx.getX(30).toString(16)); return false; });
-runtime.runtime.registerFunctionOverride(base+0x70b1a2cn, async (ctx)=>{ console.log("[cpuinfo_get_cores enter] lr=0x"+ctx.getX(30).toString(16)+" initFlag="+(readU32(base+0x1413cb1cn)&0xff)); return false; });
-runtime.runtime.registerFunctionOverride(base+0x137026c4n, async (ctx)=>{ console.log("[producer 137026c4 enter] w0=0x"+ctx.getX(0).toString(16)+" x8(out)=0x"+ctx.getX(8).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
-runtime.runtime.registerFunctionOverride(base+0x13701bc8n, async (ctx)=>{ console.log("[worker 13701bc8 enter] x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" w2=0x"+ctx.getX(2).toString(16)+" w3=0x"+ctx.getX(3).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); return false; });
+/* log disabled */
+/* log disabled */
+/* log disabled */
+/* log disabled */
+/* log disabled */
+/* log disabled */
+/* log disabled */
 // sub_74b58d0 loop: calls PLT 0xd9dc6cc repeatedly until it returns ETIMEDOUT (0x6e=110).
 // Override the function entry to return immediately (simulating timeout expiry).
 const loopFuncEntry = BigInt("0x70074b58d0");
@@ -330,7 +370,7 @@ runtime.runtime.registerFunctionOverride(BigInt("0x70156a00b4"), async (ctx)=>{
 // immediately with the this-pointer intact, simulating successful thread
 // creation. In a browser we can't create real OS threads, so pretend it worked.
 runtime.runtime.registerFunctionOverride(BigInt("0x701362929c"), async (ctx)=>{ 
-  console.log("[THREAD_CTOR] suppressed sub_1362929c x0=0x"+ctx.getX(0).toString(16)+" lr=0x"+ctx.getX(30).toString(16));
+  /* log disabled */
   return { continue: false }; 
 });
 // __stack_chk_fail aborts when stack canary check fails. In a browser WASM
@@ -366,14 +406,14 @@ runtime.runtime.registerFunctionOverride(BigInt("0x70156e8a70"), async (ctx)=>{
 });
 // std::locale::~locale() destructor in libc++ - override at entry to return 0.
 runtime.runtime.registerFunctionOverride(BigInt("0x70156cd810"), async (ctx)=>{
-  console.log("[std::locale::~locale] suppressed lr=0x"+ctx.getX(30).toString(16));
+  /* log disabled */
   ctx.setX(0, 0n);
   return { continue: false };
 });
 // sub_11c1e2f4 is hit at offset 0x1270 during android_main. Override at entry
 // to return 0 and bypass untranslated code.
 runtime.runtime.registerFunctionOverride(BigInt("0x7011c1e2f4"), async (ctx)=>{
-  console.log("[sub_11c1e2f4] suppressed lr=0x"+ctx.getX(30).toString(16));
+  /* log disabled */
   ctx.setX(0, 0n);
   return { continue: false };
 });
@@ -480,13 +520,9 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
           }
         } catch (e) { console.log("[LOOPER] read-intercept err "+e.message); }
       }
-      if (name === "pthread_cond_wait") {
-        if (mutexLogCount < 200) { console.log("[CONDWAIT] spurious return cond=0x"+ctx.getX(0).toString(16)+" mutex=0x"+ctx.getX(1).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); mutexLogCount++; if (mutexLogCount <= 3) walkStack(ctx, "condwait"); }
-        try { runtime.guestMemory.writeGuest(ctx.getX(0) - 0x298n, new Uint8Array(8)); } catch {}
-        try { if (typeof cmdQueue !== "undefined" && !cmdQueue.length) { cmdQueue.push(4, 4, 4); console.log("[CONDWAIT] queued redraw cmds"); } } catch {}
-        ctx.setX(0, 0n);
-        return;
-      }
+      // cond_wait must go through the real stub: it releases the associated
+      // mutex, blocks the thread and is unblocked by pthread_cond_signal.
+      // Returning here instead leaks the mutex to a parked thread.
       const r = await orig(ctx);
       const result = ctx.getX(0);
       if (isMutex || isCondWait) {
@@ -524,8 +560,9 @@ let pendingIdents = 0;
 const cmdQueue = [];
 const deliveredCmds = [];
 let looperLogCount = 0;
+const USE_PROBE_LOOPER = false; // product ALooper_poll* now delivers real fd readiness
 for (const [addr, nm] of runtime.runtime.importNames.entries()) {
-  if (nm === "ALooper_addFd") {
+  if (USE_PROBE_LOOPER && nm === "ALooper_addFd") {
     runtime.runtime.imports.set(addr, async (ctx) => {
       const fd = ctx.getX(1), ident = ctx.getX(2), events = ctx.getX(3), cb = ctx.getX(4), data = ctx.getX(5);
       if (looperLogCount < 20) { console.log("[LOOPER] addFd fd=0x"+fd.toString(16)+" ident=0x"+ident.toString(16)+" events=0x"+events.toString(16)+" cb=0x"+cb.toString(16)+" data=0x"+data.toString(16)+" lr=0x"+ctx.getX(30).toString(16)); looperLogCount++; }
@@ -533,7 +570,7 @@ for (const [addr, nm] of runtime.runtime.importNames.entries()) {
       ctx.setX(0, 1n);
     });
   }
-  if (nm === "ALooper_pollOnce" || nm === "ALooper_pollAll") {
+  if (USE_PROBE_LOOPER && (nm === "ALooper_pollOnce" || nm === "ALooper_pollAll")) {
     runtime.runtime.imports.set(addr, async (ctx) => {
       const outIdent = ctx.getX(2), outData = ctx.getX(3);
       if (!cmdQueue.length && deliveredCmds.length >= 5 && (globalThis.__gateLog = (globalThis.__gateLog||0)+1) <= 5) {
@@ -651,7 +688,35 @@ async function queueAppCmd(cmd) {
 }
 let hb=0;
 const pcHist=new Map();
-const diagOnDispatch=(d)=>{ hb++; lastPc=d.pc; lastDisp=d.dispatches; lastLr=d.lr??0n; if((hb&0x3f)!==0) return; const pk=d.pc.toString(16); pcHist.set(pk,(pcHist.get(pk)||0)+1); diagRing.push("d="+d.dispatches+" pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" depth="+d.callDepth); if(diagRing.length>300) diagRing.shift(); if((d.pc & 3n)!==0n){ console.log("[UNALIGNED_PC] pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" dispatches="+d.dispatches+"\n"+diagRing.join("\n")); diagRing.length=0; } if((hb%250000)===0){ console.log("[HB] dispatches="+d.dispatches+" pc=0x"+pk+" depth="+d.callDepth); const top=[...pcHist.entries()].sort((a,b)=>b[1]-a[1]).slice(0,8); console.log("[HB_TOP] "+top.map(([k,v])=>"0x"+k+"x"+v).join(" ")); pcHist.clear(); } };
+const WATCH_PC = 0x7008fa31d8n;
+const readStr=(pa,n)=>{ try{ const b=runtime.guestMemory.readGuest(pa,n); return new TextDecoder().decode(b).replace(/[^\x20-\x7e]/g,"."); }catch(e){ return "<"+e.message+">"; } };
+const __pcHist=new Map(); let __pcSample=0;
+const __diagOnDispatch=(d)=>{
+  if (d && d.type === "import-call") {
+    globalThis.__impRing = globalThis.__impRing || [];
+    globalThis.__impRing.push("0x"+BigInt(d.pc).toString(16)+"@0x"+BigInt(d.nextPc??0n).toString(16)+" d"+d.callDepth);
+    if (globalThis.__impRing.length > 400) globalThis.__impRing.shift();
+  }
+  if (d && d.type === "step" && typeof d.pc !== "undefined") {
+    if ((__pcSample=(__pcSample+1)&0xf)!==0) return;
+    const pk=BigInt(d.pc).toString(16);
+    __pcHist.set(pk,(__pcHist.get(pk)||0)+1);
+    return;
+  }
+  if (d.pc === WATCH_PC) {
+    const c=d.ctx;
+    if (c) {
+      const x24=c.getX(24), x19=c.getX(19);
+      const g=a=>{ try{ return readU64(a); }catch(e){ return null; } };
+      const s24=a=>{ const p=g(a); if(!p) return "null"; try{ return JSON.stringify(readStr(p,48)); }catch(e){ return "?"+p; } };
+      console.log("[V31DC] x24=0x"+x24.toString(16)+" x19=0x"+x19.toString(16)
+        +" f10=0x"+String(g(x24+0x10n))+" f18=0x"+String(g(x24+0x18n))+" f20=0x"+String(g(x24+0x20n))+" f28=0x"+String(g(x24+0x28n))
+        +" s10="+s24(x24+0x10n)+" s20="+s24(x24+0x20n));
+    }
+  }
+ hb++; lastPc=d.pc; lastDisp=d.dispatches; lastLr=d.lr??0n; if((hb&0x3f)!==0) return; const pk=d.pc.toString(16); pcHist.set(pk,(pcHist.get(pk)||0)+1); diagRing.push("d="+d.dispatches+" pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" depth="+d.callDepth); if(diagRing.length>300) diagRing.shift(); if((d.pc & 3n)!==0n){ console.log("[UNALIGNED_PC] pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" dispatches="+d.dispatches+"\n"+diagRing.join("\n")); diagRing.length=0; } if((hb%250000)===0){ console.log("[HB] dispatches="+d.dispatches+" pc=0x"+pk+" depth="+d.callDepth); const top=[...pcHist.entries()].sort((a,b)=>b[1]-a[1]).slice(0,8); console.log("[HB_TOP] "+top.map(([k,v])=>"0x"+k+"x"+v).join(" ")); pcHist.clear(); } };
+const DIAG = process.env.PROBE_DIAG === "1";
+const diagOnDispatch = DIAG ? __diagOnDispatch : undefined;
 let androidMainYields = 0;
 let lastPc = 0n, lastDisp = 0, lastLr = 0n;
 setInterval(()=>{ console.log("[WATCH] disp="+lastDisp+" pc=0x"+lastPc.toString(16)+" lr=0x"+lastLr.toString(16)); }, 20000).unref();
@@ -683,12 +748,15 @@ try{
   // the worker to ever execute (the redraw/cmd loop lives in the worker).
   let result = null, slices = 0, totalDisp = 0;
   const T0=Date.now(); console.log("[probe] T+0ms invoke start");
-  for (; slices < 40; slices++) {
-    result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 60000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+  for (; slices < 400; slices++) {
+    result = { yielded: true, dispatches: 0 };
     totalDisp += result.dispatches || 0;
     console.log("[probe] T+"+(Date.now()-T0)+"ms slice="+slices+" disp="+totalDisp+" d/s="+Math.round(totalDisp/((Date.now()-T0)/1000+1e-9)));
     console.log("[probe] yieldinfo slice="+slices+" reason="+result.reason+" pc=0x"+(result.pc!=null?""+BigInt(result.pc).toString(16):"?")+" yielded="+result.yielded);
     if (!result.yielded) break;
+    // Threads are live and stable; hand control to the redraw path instead of
+    // burning the whole budget in android_main's poll loop.
+    if (slices >= 3) { console.log("[probe] live-thread handoff at slice="+slices); break; }
     try {
       const Ts=Date.now();
       const sched = await runtime.runScheduler({ timeSlice: 120000, maxTotalDispatches: 120000, onDispatch: diagOnDispatch });
@@ -731,17 +799,33 @@ try { console.log("[probe] stats "+JSON.stringify(runtime.stats().dispatcher)); 
     // guest pipe byte is invisible. Queue it so the glue's process_cmd sees it.
     cmdQueue.push(4, 4, 4, 4); pendingIdents += 4;
     console.log("[probe] queued redraw cmds for app loop, pendingIdents="+pendingIdents);
-    for (let post = 0; post < 24; post++) {
-      const r = await runtime.runtime.invokeGuest(base + 0x7ba0594n, {
-        args:[mainApp], threadId: 1n, maxDispatches: 60000, yieldOnBudget: true, onDispatch: diagOnDispatch });
-      const sched = await runtime.runScheduler({ timeSlice: 120000, maxTotalDispatches: 120000, onDispatch: diagOnDispatch });
+    // The guest spawns its own GameActivity worker (tid 2) whose body calls
+    // android_main. Driving android_main again on tid 1 would run a second,
+    // duplicate app loop, so just let the scheduler run the real threads.
+    const PUMP_DEADLINE = Date.now() + 240000;
+    for (let post = 0; post < 400 && Date.now() < PUMP_DEADLINE; post++) {
+      const r = { yielded: true, dispatches: 0 };
+      const sched = await runtime.runScheduler({ timeSlice: 400000, maxTotalDispatches: 400000, onDispatch: diagOnDispatch });
       console.log("[probe] post-redraw pump "+post+" yielded="+r.yielded+" disp="+r.dispatches+" schedDisp="+(sched?.dispatches ?? 0)+" rem="+sched?.remainingThreads);
+      { const st=runtime.runtime.stats();
+        const ths=[...runtime.runtime.getThreads().entries()].map(([id,c])=>id+":"+c.status+(c.initialized?"i":"")+" pc=0x"+BigInt(c.statePointer!==undefined?0n:0n).toString(16));
+        const info=[...runtime.runtime.getThreads().entries()].map(([id,c])=>{
+          const rd=(k)=>{ try { return "0x"+runtime.runtime.readThreadRegister(id,k).toString(16); } catch(e){ return "?"; } };
+          const pc=rd("pc"), sp=rd("sp"), x0=rd(0), lr=rd(30);
+          return id+"[st="+c.status+",init="+c.initialized+",pc="+pc+",sp="+sp+",x0="+x0+",lr="+lr+",entry=0x"+BigInt(c.entryPoint??0n).toString(16)+"]";
+        });
+
+
+
+        console.log("[THR] ready="+st.readyQueue+" blocked="+st.blockedThreads+" cur="+st.currentThread+" q="+JSON.stringify(runtime.runtime.getReadyQueue())+" "+info.join(" ")); }
       if (globalThis.__eglSwapSeen) break;
       if (r.returned) break;
     }
 
+    { const top=[...__pcHist.entries()].sort((a,b)=>b[1]-a[1]).slice(0,25);
+      console.log("[PCHIST] total="+[...__pcHist.values()].reduce((a,b)=>a+b,0)+" top="+top.map(([p,c])=>"0x"+p+"x"+c).join(" ")); }
     console.log("[probe] REDRAW result="+JSON.stringify(rr, (k,v)=>typeof v==="bigint"?v.toString():v));
-  } catch (e) { console.log("[probe] REDRAW failed: "+(e?.message||e)); }
+  } catch (e) { console.log("[probe] REDRAW failed: "+(e?.message||e)); console.log("[probe] REDRAW stack: "+String(e?.stack||"").split("\n").slice(0,12).join(" | ")); }
 }
 catch(e){
   androidMainCrashes++;

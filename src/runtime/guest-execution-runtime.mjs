@@ -45,7 +45,8 @@ export function createGuestExecutionRuntime({
   sharedImports = null,
   sharedImportNames = null,
   threadContext = null,
-  threadPointer = null
+  threadPointer = null,
+  allocateThreadTls = null
 } = {}) {
   if (memory === null) {
     if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 1
@@ -159,6 +160,7 @@ export function createGuestExecutionRuntime({
       this.started = false;   // set once the thread's state area holds live registers
       this.initialized = false; // spawned thread's state area has been primed from entryPoint
       this.callStack = [];    // shadow frames carried across a yield/resume
+      this.tp = threadPointer ?? 0n; // this thread's TLS block base (TPIDR_EL0)
       this.exitCode = 0n;
       this.joinResolvers = [];
       this.blockReason = null;
@@ -183,6 +185,15 @@ export function createGuestExecutionRuntime({
     const statePointer = allocateThreadState();
     const sp = stackPointer ?? allocateThreadStack();
     const ctx = new ThreadContext(threadId, statePointer, sp, entryPoint, arg);
+    // Every thread needs its own TLS block: guest code reads its stack canary,
+    // errno and static TLS through `mrs tpidr_el0`, so sharing one block makes
+    // one thread's canary checks fail against another thread's saved slot.
+    if (typeof allocateThreadTls === "function") {
+      try { ctx.tp = BigInt(allocateThreadTls(threadId)) & 0xffffffffffffffffn; }
+      catch (error) {
+        console.warn("[scheduler] thread " + threadId + " TLS allocation failed: " + (error?.message ?? error));
+      }
+    }
     threads.set(threadId, ctx);
     readyQueue.push(threadId);
     return threadId;
@@ -504,6 +515,12 @@ export function createGuestExecutionRuntime({
         currentThread = ctx;
         clearYield();
         let result;
+        // Guest imports read TPIDR_EL0 through the mapper, so point it at the
+        // thread that is about to run before dispatching its code.
+        if (typeof mapper.setTpidrEl0 === "function" && ctx.tp !== undefined) {
+          const own = BigInt(readRegisterForThread(ctx, TPIDR_EL0_OFFSET));
+          mapper.setTpidrEl0(own !== 0n ? own : BigInt(ctx.tp ?? 0n));
+        }
         if (wasReady && (ctx.initialized || !ctx.entryPoint)) {
           // Main thread already initialized via invokeGuest, or a spawned thread
           // that already ran and was requeued after its time slice: its state
@@ -530,7 +547,8 @@ export function createGuestExecutionRuntime({
           regs.setBigUint64(ctx.statePointer + NZCV_OFFSET, 0n, true);
           regs.setBigUint64(ctx.statePointer + GUEST_MEMORY_BASE_OFFSET, linearBase, true);
           regs.setBigUint64(ctx.statePointer + CALL_STATUS_OFFSET, 0n, true);
-          regs.setBigUint64(ctx.statePointer + TPIDR_EL0_OFFSET, mapper.getTpidrEl0?.() ?? 0n, true);
+          regs.setBigUint64(ctx.statePointer + TPIDR_EL0_OFFSET, BigInt(ctx.tp ?? 0n), true);
+          if (typeof mapper.setTpidrEl0 === "function") mapper.setTpidrEl0(BigInt(ctx.tp ?? 0n));
           regs.setBigUint64(ctx.statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
           regs.setBigUint64(ctx.statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
           ctx.initialized = true;
@@ -798,6 +816,14 @@ export function createGuestExecutionRuntime({
     unblockThread,
     getCurrentThread: () => currentThread?.threadId ?? null,
     getThreads: () => new Map(threads),
+    // Read a thread's live register straight out of its state area (a linear-memory
+    // offset, not a guest address), so diagnostics can report pc/sp without the guest.
+    readThreadRegister: (threadId, index) => {
+      const t = threads.get(threadId);
+      if (!t) return null;
+      const base = index === "pc" ? PC_OFFSET : index === "sp" ? SP_OFFSET : index * 8;
+      return readRegisterForThread(t, base);
+    },
     getReadyQueue: () => [...readyQueue],
     close() {
       if (invocationActive) throw new Error("Cannot close the runtime during guest execution");

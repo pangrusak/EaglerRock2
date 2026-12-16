@@ -623,6 +623,19 @@ export function createBionicFileSystem({
     return 0;
   }
 
+  /** Bytes a read on this descriptor would return now, or 0 (for ALooper_poll*). */
+  function readableBytes(fd) {
+    const number = Number(BigInt.asIntN(32, BigInt(fd)));
+    const file = descriptors.get(number);
+    if (!file) return 0;
+    if (file.kind === "pipe-r") {
+      return file.pipe.chunks.reduce((total, chunk) => total + (chunk ? chunk.length : 0), 0);
+    }
+    if (file.kind === "zero" || file.kind === "null") return 0;
+    if (!file.readable) return 0;
+    return Math.max(0, file.bytes.length - Number(file.offset));
+  }
+
   function closeAll() {
     if (descriptors.size) throw new Error("Cannot close Bionic filesystem with open descriptors");
     return true;
@@ -632,7 +645,7 @@ export function createBionicFileSystem({
 
   return Object.freeze({
     open, openAt, read, write, seek, close, stat, statAt, statFd, access, accessAt, getcwd, chdir, unlink, unlinkAt, rename, renameAt, mkdir, mkdirAt, rmdir, fsync, truncate,
-    writeFile, createFile, statInfo, statInfoAsync, primePackageAssets, primeStorage, pipe,
+    writeFile, createFile, statInfo, statInfoAsync, primePackageAssets, primeStorage, pipe, readableBytes,
     stats: () => Object.freeze({ openFiles: descriptors.size, overlayFiles: overlay.size, deletedFiles: deleted.size }),
     closeAll
   });
