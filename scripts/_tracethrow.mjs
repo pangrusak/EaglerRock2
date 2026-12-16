@@ -584,6 +584,11 @@ try{
   for (const c of [10, 11, 1, 3, 6]) await queueAppCmd(c);
   console.log("[probe] queued cmds, pendingIdents="+pendingIdents+" looperSource=0x"+looperSource.toString(16));
   const invokeAppFn = async (addr, cmd, label) => {
+    try {
+      const r = await runtime.runtime.callGuestFunction(addr, [mainApp, BigInt(cmd)]);
+      console.log("[probe] "+label+" "+cmd+" ok dispatches="+(r?.dispatches ?? "?")+" via=callGuestFunction x0=0x"+(r?.x0 ?? 0n).toString(16));
+      return;
+    } catch (e) { console.log("[probe] "+label+" "+cmd+" err via=callGuestFunction: "+(e?.message || e)); }
     for (const tid of [1n, 9n]) {
       try {
         const r = await runtime.runtime.invokeGuest(addr, { args:[mainApp, BigInt(cmd)], threadId: tid, maxDispatches: 200000 });
@@ -605,14 +610,14 @@ try{
       console.log("[probe] drained cmd "+cmd+" app+0x38=0x"+(readU64(mainApp + 0x38n) ?? 0n).toString(16)+" +0x58="+(readU32(mainApp + 0x58n) ?? "?")+" +0x158=0x"+(readU64(mainApp + 0x158n) ?? 0n).toString(16));
     }
   };
-  let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 2600000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+  let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 1500000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   while (result.yielded) {
     androidMainYields++;
     console.log("[PROBE] android_main yielded (yield#"+androidMainYields+", reason="+result.reason+"), running scheduler...");
     await drainDeliveredCmds();
     const sched = await runtime.runScheduler({ maxTotalDispatches: 1000000 });
     console.log("[PROBE] scheduler done: totalDispatches="+sched.totalDispatches+" threadsRemaining="+sched.threadsRemaining);
-    result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 2600000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+    result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 1500000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   }
   console.log("ANDROID_MAIN_RETURNED");
 }
