@@ -700,11 +700,15 @@ export async function createPackagedGuestRuntime({
   }
   const javaAssetManager = jniRuntime.createJavaObject("android/content/res/AssetManager");
   const javaActivity = jniRuntime.createJavaObject("com/mojang/minecraftpe/MainActivity");
+  const frameworkSurface = jniHost.androidNativeWindowRuntime?.surface
+    ?? jniHost.androidNativeWindowRuntime ?? null;
   const androidJavaFrameworkRuntime = registerAndroidJavaFramework(jniHost, {
     apiLevel: configuredApiLevel ?? 35,
     activity: javaActivity,
     assetManager: javaAssetManager,
     filesystem: javaFileSystem,
+    screenWidth: Number(frameworkSurface?.width) > 0 ? Number(frameworkSurface.width) : 960,
+    screenHeight: Number(frameworkSurface?.height) > 0 ? Number(frameworkSurface.height) : 540,
     onLog: (level, message) => logFileOutput(2, "[" + level + "] " + message)
   });
   const gameActivityClass = "com/google/androidgamesdk/GameActivity";

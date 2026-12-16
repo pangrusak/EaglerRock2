@@ -88,7 +88,9 @@ export function registerAndroidJavaFramework(host, {
   externalDataPath = "/storage/emulated/0/Android/data/com.mojang.minecraftpe/files",
   obbPath = "/storage/emulated/0/Android/obb/com.mojang.minecraftpe",
   filesystem = host?.androidAppFilesystem ?? null,
-  buildInfo = {}
+  buildInfo = {},
+  screenWidth = 960,
+  screenHeight = 540
 } = {}) {
   if (!host || typeof host.registerJavaMethod !== "function") {
     throw new TypeError("An initialized JNI runtime with registerJavaMethod is required");
@@ -321,6 +323,9 @@ export function registerAndroidJavaFramework(host, {
       () => fileObject(joinPath(paths.files, "no_backup")), false);
   }
 
+  const deviceId = buildInfo.deviceId ?? "0000000000000000-0000000000000000";
+  const cores = Number(host.hardwareConcurrency) > 0
+    ? Math.min(Number(host.hardwareConcurrency), 16) : 4;
   const javaEnvironmentDirectory = handle => {
     const value = host.jniRuntime.getJavaString?.(handle);
     if (value == null || value.includes("\0")) return "";
@@ -506,6 +511,115 @@ export function registerAndroidJavaFramework(host, {
     } catch { return false; }
   }, false);
 
+
+  // androidx LocaleList / Locale. Minecraft PE reads the device language
+  // through Configuration.getLocales(), so the list must be a real object
+  // with a working size()/get() rather than a thrown exception.
+  const localesList = "android/os/LocaleList";
+  const locale = "java/util/Locale";
+  const languageTag = buildInfo.locale ?? "en-US";
+  let localeHandle = 0n;
+  const localeObject = () => {
+    if (localeHandle === 0n) {
+      localeHandle = BigInt(host.jniRuntime.createJavaObject(locale));
+    }
+    return localeHandle;
+  };
+  register(host, locale, "getDefault", "()Ljava/util/Locale;", () => localeObject());
+  register(host, locale, "forLanguageTag", "(Ljava/lang/String;)Ljava/util/Locale;",
+    () => localeObject());
+  register(host, locale, "getLanguage", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(languageTag.split("-")[0]), false);
+  register(host, locale, "getCountry", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(languageTag.split("-")[1] ?? ""), false);
+  register(host, locale, "toString", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(languageTag.replace("-", "_")), false);
+  register(host, locale, "toLanguageTag", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(languageTag), false);
+  register(host, locale, "getScript", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(languageTag.split("-")[1] ?? ""), false);
+  register(host, locale, "getVariant", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(""), false);
+  register(host, locale, "getISO3Language", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString("eng"), false);
+  register(host, locale, "getISO3Country", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString("USA"), false);
+  register(host, locale, "getDisplayLanguage", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString("English"), false);
+  register(host, locale, "getDisplayCountry", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString("United States"), false);
+
+  let localeListHandle = 0n;
+  const localeListObject = () => {
+    if (localeListHandle === 0n) {
+      localeListHandle = BigInt(host.jniRuntime.createJavaObject(localesList));
+    }
+    return localeListHandle;
+  };
+  register(host, localesList, "get", "(I)Ljava/util/Locale;",
+    () => localeObject(), false);
+  register(host, localesList, "size", "()I", () => 1, false);
+  register(host, localesList, "isEmpty", "()Z", () => false, false);
+  register(host, localesList, "getFirstMatch", "([Ljava/lang/String;)Ljava/util/Locale;",
+    () => localeObject(), false);
+  register(host, localesList, "toLanguageTags", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(languageTag), false);
+  register(host, "android/content/res/Configuration", "getLocales",
+    "()Landroid/os/LocaleList;", () => localeListObject(), false);
+
+  // com.mojang.minecraftpe.MainActivity and HardwareInformation: the native
+  // library caches these on startup (device identity, storage paths, screen
+  // metrics, CPU topology). A missing bridge raises
+  // UnsupportedOperationException, which aborts the whole game init.
+  const mainActivity = "com/mojang/minecraftpe/MainActivity";
+  const hardwareInformation = "com/mojang/minecraftpe/HardwareInformation";
+  register(host, mainActivity, "getInternalStoragePath", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(paths.files), false);
+  register(host, mainActivity, "getExternalStoragePath", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(paths.external), false);
+  register(host, mainActivity, "getLegacyExternalStoragePath",
+    "(Ljava/lang/String;)Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(paths.external), false);
+  register(host, mainActivity, "hasWriteExternalStoragePermission", "()Z", () => true, false);
+  register(host, mainActivity, "setCachedDeviceId", "(Ljava/lang/String;)V", () => {}, false);
+  register(host, mainActivity, "getLegacyDeviceID", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(deviceId), false);
+  register(host, mainActivity, "createUUID", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(deviceId), false);
+  register(host, mainActivity, "isTablet", "()Z", () => false, false);
+  register(host, mainActivity, "isChromebook", "()Z", () => false, false);
+  register(host, mainActivity, "getLocale", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(languageTag.replace("-", "_")), false);
+  register(host, mainActivity, "getScreenWidth", "()I", () => screenWidth, false);
+  register(host, mainActivity, "getScreenHeight", "()I", () => screenHeight, false);
+  register(host, mainActivity, "getDisplayWidth", "()I", () => screenWidth, false);
+  register(host, mainActivity, "getDisplayHeight", "()I", () => screenHeight, false);
+  register(host, mainActivity, "getDeviceModel", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(device.MODEL), false);
+  register(host, mainActivity, "getAndroidVersion", "()I", () => apiLevel, false);
+  register(host, mainActivity, "getTotalMemory", "()J", () => 4n * 1024n * 1024n * 1024n, false);
+  register(host, mainActivity, "getMemoryLimit", "()J", () => 4n * 1024n * 1024n * 1024n, false);
+  register(host, mainActivity, "getHardwareInfo",
+    "()Lcom/mojang/minecraftpe/HardwareInformation;", () => 0n, false);
+  register(host, mainActivity, "initializeCrashManager",
+    "(Ljava/lang/String;Ljava/lang/String;)Lcom/mojang/minecraftpe/CrashManager;",
+    () => 0n, false);
+
+  register(host, hardwareInformation, "getCPUType", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString("arm64-v8a"));
+  register(host, hardwareInformation, "getCPUName", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(device.HARDWARE));
+  register(host, hardwareInformation, "getCPUFeatures", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString("fp asimd evtstrm aes pmull sha1 sha2 crc32"));
+  register(host, hardwareInformation, "getNumCores", "()I", () => cores);
+  register(host, hardwareInformation, "getNumClusters", "()I", () => 1);
+  register(host, hardwareInformation, "getPerformanceCoreCount", "()I", () => cores);
+  register(host, hardwareInformation, "getDeviceModelName", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(device.MODEL));
+  register(host, hardwareInformation, "getSerialNumber", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(""));
+  register(host, hardwareInformation, "getBoard", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(device.BOARD));
 
   const result = {
     properties: values,
