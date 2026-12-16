@@ -141,3 +141,36 @@ test("executes untranslated veneer load/store stubs at stalled PCs", async () =>
   assert.equal(r3.returned,true);
   assert.equal(view.getBigUint64(0,true),0n);
 });
+
+test("carries the shadow call stack across a thread yield and accepts it on resume", async () => {
+  const startA=0x7000001000n;
+  const combined=combineWasmFunctionModules([
+    {bytes:functionModule(11,startA),start:startA,end:startA+4n}
+  ]);
+  const memory=new WebAssembly.Memory({initial:16,maximum:65536,shared:true});
+  const dispatcher=createWasmFunctionDispatcher({
+    memory,
+    manifest:{format:"eaglerrock-wasm-dispatch-v1",sharedMemory:true,batches:[
+      {file:"batch-0.wasm",start:"0x7000001000",end:"0x7000001004",functions:1}
+    ]},
+    loadBytes:async()=>combined
+  });
+  const view=new DataView(memory.buffer);
+  view.setBigUint64(256,startA,true);
+  view.setBigUint64(240,startA,true);
+
+  // A yield on the very first step must hand the live stack back to the caller,
+  // otherwise the resumed thread restarts at depth 0 and its first `ret` exits.
+  const seeded=[{returnSite:0x7000009000n,lr:0x7000009000n}];
+  const yielded=await dispatcher.run(0,{shouldYield:()=>true,initialCallStack:seeded.slice()});
+  assert.equal(yielded.reason,"thread-yield");
+  assert.equal(yielded.returned,false);
+  assert.ok(Array.isArray(yielded.callStack),"thread-yield must return the shadow call stack");
+  assert.equal(yielded.callStack.length,1);
+  assert.equal(yielded.callDepth,1);
+
+  // The resumed run must start at the carried depth, not at 0.
+  const resumed=await dispatcher.run(0,{shouldYield:()=>true,initialCallStack:yielded.callStack});
+  assert.equal(resumed.callDepth,1);
+  assert.equal(resumed.callStack.length,1);
+});

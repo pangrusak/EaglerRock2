@@ -482,6 +482,9 @@ export async function createPackagedGuestRuntime({
   const __gameActivityWorkerStart = 0x7000000000n + 0x74b5a48n;
   const __condWaitCounts = new Map();
   const mutexes = new Map(); // guestAddress -> { owner, waiters: Set<threadId>, type, recursion }
+  // cond_wait releases its mutex before parking; POSIX requires it to own the
+  // mutex again when it resumes, so remember which mutex each waiter released.
+  const condWaitMutex = new Map(); // threadId -> guestAddress
   const __pendingAppCmds = [];
   const __appPreExec  = 0x7000000000n + 0x74b45c8n;
   const __appPostExec = 0x7000000000n + 0x74b46b4n;
@@ -505,6 +508,15 @@ export async function createPackagedGuestRuntime({
     }
     return did;
   }
+  function __reacquireCondMutex(tid) {
+    const mutexPtr = condWaitMutex.get(tid);
+    if (mutexPtr === undefined) return;
+    condWaitMutex.delete(tid);
+    const m = mutexes.get(mutexPtr);
+    if (!m) return;
+    if (m.owner === null || m.owner === tid) { m.owner = tid; m.recursion = 0; }
+    else m.waiters.add(tid);
+  }
   const __condWaitStubAsync = async (ctx) => {
     const tid = ctx.threadId;
     const condPtr = ctx.getX(0);
@@ -522,6 +534,7 @@ export async function createPackagedGuestRuntime({
       }
     }
     // Block on cond var until signaled
+    condWaitMutex.set(tid, mutexPtr);
     runtime.blockThread(tid, 'cond-wait', condPtr);
     runtime.requestYield();
     ctx.setX(0, 0n);
@@ -541,7 +554,9 @@ export async function createPackagedGuestRuntime({
         runtime.unblockThread(waiter);
       }
     }
-    // Timed wait: return ETIMEDOUT so the game's timeout loop exits
+    // Timed wait: return ETIMEDOUT so the game's timeout loop exits. POSIX
+    // returns still holding the mutex, so take it back before returning.
+    if (m) { m.owner = tid; m.recursion = 0; }
     ctx.setX(0, 110n);
   };
   function __markGameActivityReady() {
@@ -674,6 +689,7 @@ export async function createPackagedGuestRuntime({
         const condPtr = ctx.getX(0);
         for (const [tid, tc] of runtime.getThreads()) {
           if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
+            __reacquireCondMutex(tid);
             runtime.unblockThread(tid);
             break;
           }
@@ -686,6 +702,7 @@ export async function createPackagedGuestRuntime({
         const condPtr = ctx.getX(0);
         for (const [tid, tc] of runtime.getThreads()) {
           if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
+            __reacquireCondMutex(tid);
             runtime.unblockThread(tid);
           }
         }

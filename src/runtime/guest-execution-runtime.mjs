@@ -411,13 +411,6 @@ export function createGuestExecutionRuntime({
       currentThread = ctx;
     }
 
-    if (globalThis.process?.env?.LEMON_TRACE_INVOKE) {
-      const livePc = statePointer != null ? new DataView(memory.buffer).getBigUint64(statePointer + PC_OFFSET, true) : null;
-      console.log("[INVOKE] entry=0x" + asUint64(address, "Guest entrypoint").toString(16)
-        + " threadId=" + String(threadId) + " resuming=" + isResuming
-        + " statePc=" + (livePc == null ? "?" : "0x" + livePc.toString(16))
-        + " status=" + (ctx?.status ?? "?"));
-    }
     const pc = asUint64(address, "Guest entrypoint");
     const sp = stackPointer === null ? ensureStack().top : asUint64(stackPointer, "Guest stack pointer");
     invocationActive = true;
@@ -577,6 +570,10 @@ export function createGuestExecutionRuntime({
           });
         }
 
+        // The dispatcher owns the shadow call stack; a thread that stops mid-loop
+        // (time slice, stall, yield) must carry it back or the resume starts at
+        // depth 0 and the guest's first `ret` terminates the thread early.
+        if (Array.isArray(result.callStack)) ctx.callStack = result.callStack;
         totalDispatches += result.dispatches;
         if (maxTotalDispatches !== undefined && totalDispatches >= maxTotalDispatches) {
           // Put current thread back and stop

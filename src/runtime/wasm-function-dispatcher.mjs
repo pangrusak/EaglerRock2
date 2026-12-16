@@ -319,7 +319,7 @@ export function createWasmFunctionDispatcher({
         }
       }
       if (shouldYield()) {
-        return { executed, returned: false, reason: "thread-yield", pc: getPc(), dispatches, callDepth: callStack.length, batch: lastBatch, lastPc };
+        return { executed, returned: false, reason: "thread-yield", pc: getPc(), dispatches, callDepth: callStack.length, callStack, batch: lastBatch, lastPc };
       }
       const pc = getPc();
       if (typeof onDispatch === "function") onDispatch({ type: "step", pc, dispatches, callDepth: callStack.length, lr: getX(30) });
@@ -747,14 +747,14 @@ export function createWasmFunctionDispatcher({
           veneerSteps = 0;
           continue;
         }
-        return { executed: true, returned: false, reason: "stalled-pc", pc: nextPc, nextPc, dispatches, callDepth: callStack.length, batch: batch.index, lastBatch: batch, lastPc: pc, pltProbe };
+        return { executed: true, returned: false, reason: "stalled-pc", pc: nextPc, nextPc, dispatches, callDepth: callStack.length, callStack, batch: batch.index, lastBatch: batch, lastPc: pc, pltProbe };
       }
       veneerSteps = 0;
       // A normal branch or tail call can move directly into another batch.
       // The next loop iteration resolves that PC or reports a true unmapped edge.
     }
 
-    return { executed, returned: false, reason: "dispatch-budget", pc: getPc(), nextPc: getPc(), dispatches, callDepth: callStack.length };
+    return { executed, returned: false, reason: "dispatch-budget", pc: getPc(), nextPc: getPc(), dispatches, callDepth: callStack.length, callStack };
   }
 
   return Object.freeze({
