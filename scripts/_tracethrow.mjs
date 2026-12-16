@@ -486,7 +486,7 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
         ctx.setX(0, 0n);
         return;
       }
-      if (["read","poll","ppoll","epoll_wait","epoll_pwait","futex","syscall","pthread_cond_timedwait","usleep","nanosleep","readv","recv","recvmsg"].includes(name)) console.log("[IMP-ENTER] "+name+" x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" x2=0x"+ctx.getX(2).toString(16)+" lr=0x"+ctx.getX(30).toString(16));
+      console.log("[IMP-ENTER] "+name+" x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" x2=0x"+ctx.getX(2).toString(16)+" lr=0x"+ctx.getX(30).toString(16));
       const r = await orig(ctx);
       const result = ctx.getX(0);
       if (isMutex || isCondWait) {
