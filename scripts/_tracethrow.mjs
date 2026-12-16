@@ -435,6 +435,40 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
     });
   }
 }
+// --- Real looper behavior for the android_app msgpipe ---
+// Product stubs always return -1 from ALooper_pollOnce, so the glue loop in
+// android_main never runs source->process(app) and INIT_WINDOW is never
+// delivered. Capture the pollSource from ALooper_addFd (callback==NULL form)
+// and return its ident from pollOnce whenever the probe has queued a cmd
+// byte into the real pipe via the guest write_cmd function.
+let looperSource = 0n;
+let looperIdent = 0x4d41494en; // 'MAIN'-ish default; replaced by addFd capture
+let pendingIdents = 0;
+let looperLogCount = 0;
+for (const [addr, nm] of runtime.runtime.importNames.entries()) {
+  if (nm === "ALooper_addFd") {
+    runtime.runtime.imports.set(addr, async (ctx) => {
+      const fd = ctx.getX(1), ident = ctx.getX(2), events = ctx.getX(3), cb = ctx.getX(4), data = ctx.getX(5);
+      if (looperLogCount < 20) { console.log("[LOOPER] addFd fd=0x"+fd.toString(16)+" ident=0x"+ident.toString(16)+" events=0x"+events.toString(16)+" cb=0x"+cb.toString(16)+" data=0x"+data.toString(16)+" lr=0x"+ctx.getX(30).toString(16)); looperLogCount++; }
+      if (cb === 0n && data !== 0n) { looperSource = data; looperIdent = BigInt.asUintN(32, ident); }
+      ctx.setX(0, 1n);
+    });
+  }
+  if (nm === "ALooper_pollOnce" || nm === "ALooper_pollAll") {
+    runtime.runtime.imports.set(addr, async (ctx) => {
+      const outIdent = ctx.getX(2), outData = ctx.getX(3);
+      if (pendingIdents > 0 && looperSource !== 0n) {
+        pendingIdents--;
+        try { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, looperSource, true); runtime.guestMemory.writeGuest(outData, b); } catch (e) { console.log("[LOOPER] outData write err "+e.message); }
+        try { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, Number(looperIdent & 0xffffffffn), true); runtime.guestMemory.writeGuest(outIdent, b); } catch (e) { console.log("[LOOPER] outIdent write err "+e.message); }
+        console.log("[LOOPER] pollOnce returning ident=0x"+looperIdent.toString(16)+" source=0x"+looperSource.toString(16)+" pendingLeft="+pendingIdents);
+        ctx.setX(0, BigInt.asUintN(64, BigInt.asIntN(32, looperIdent)));
+      } else {
+        ctx.setX(0, BigInt.asUintN(64, -1n));
+      }
+    });
+  }
+}
 await runtime.initialize();
 // Register C++ exception handlers at addresses inside translated WASM batches.
 // __cxa_throw at libc++_shared.so offset 0xb8088 (runtime 0x701566c088) is within
@@ -456,7 +490,8 @@ runtime.runtime.registerFunctionOverride(0x7001f5fafb, async (ctx)=>{
 const diagRing=[];
 await runtime.invokeJniOnLoad();
 await runtime.initializeGameActivity();
-await runtime.launchGameActivity({ width:960,height:540,format:1,focused:true,options:{maxDispatches:500000} });
+const launched = await runtime.launchGameActivity({ width:960,height:540,format:1,focused:true,options:{maxDispatches:500000} });
+console.log("[probe] launched window=0x"+(launched?.window?.toString(16) ?? "?")+" surface=0x"+(launched?.surface?.toString(16) ?? "?"));
 // Build a plausible android_app/activity pair for the manual android_main invocation:
 // product setter patch expects app+0x10 -> activity-like struct with +0x20 = internalDataPath.
 const gm = runtime.guestMemory;
@@ -496,19 +531,48 @@ if (gameActivityThreadStruct) {
     if (vt) for (let o=0n;o<0xb0n;o+=8n) { const v=readU64(vt+o)??0n; console.log("[probe] vt+0x"+o.toString(16)+" = 0x"+v.toString(16)); }
   }
 }
+// Dump the real GameActivity threadStruct (the android_app android_main expects)
+// and make sure the pending window (+0x158) holds the launched ANativeWindow.
+if (gameActivityThreadStruct) {
+  for (const o of [0x0n,0x38n,0x58n,0xc4n,0x124n,0x128n,0x148n,0x14cn,0x150n,0x158n]) {
+    console.log("[probe] th2+0x"+o.toString(16)+" = 0x"+(readU64(gameActivityThreadStruct+o)??0n).toString(16));
+  }
+  const curWin = readU64(gameActivityThreadStruct + 0x158n) ?? 0n;
+  if (curWin === 0n && launched?.window) {
+    put64(gameActivityThreadStruct + 0x158n, launched.window);
+    console.log("[probe] set th+0x158 (pending window) = 0x"+launched.window.toString(16));
+  }
+}
+// android_main's app IS the GameActivity threadStruct in the real configuration
+// (cmd+0x58, msgpipe+0x124/0x128, window+0x38/+0x158, activity+0x10). Fall back
+// to the fabricated app only if the threadStruct was never captured.
+const mainApp = gameActivityThreadStruct || app;
+console.log("[probe] mainApp=0x"+mainApp.toString(16)+" (threadStruct="+(gameActivityThreadStruct!==0n)+") looperSource=0x"+looperSource.toString(16));
+async function queueAppCmd(cmd) {
+  try {
+    const r = await runtime.runtime.invokeGuest(base + 0x74b4754n, { args:[mainApp, BigInt(cmd)], threadId: 1n, maxDispatches: 200000 });
+    console.log("[probe] write_cmd "+cmd+" ok dispatches="+(r?.dispatches ?? "?"));
+  } catch (e) { console.log("[probe] write_cmd "+cmd+" err "+(e?.message || e)); }
+  pendingIdents++;
+}
 let hb=0;
 const pcHist=new Map();
 const diagOnDispatch=(d)=>{ hb++; const pk=d.pc.toString(16); pcHist.set(pk,(pcHist.get(pk)||0)+1); diagRing.push("d="+d.dispatches+" pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" depth="+d.callDepth); if(diagRing.length>300) diagRing.shift(); if((d.pc & 3n)!==0n){ console.log("[UNALIGNED_PC] pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" dispatches="+d.dispatches+"\n"+diagRing.join("\n")); diagRing.length=0; } if((hb%250000)===0){ console.log("[HB] dispatches="+d.dispatches+" pc=0x"+pk+" depth="+d.callDepth); const top=[...pcHist.entries()].sort((a,b)=>b[1]-a[1]).slice(0,8); console.log("[HB_TOP] "+top.map(([k,v])=>"0x"+k+"x"+v).join(" ")); pcHist.clear(); } };
 let androidMainYields = 0;
 let androidMainCrashes = 0;
 try{
-  let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], threadId: 1n, maxDispatches: 10000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+  // Queue lifecycle cmds into the real msgpipe; pollOnce override hands each
+  // to the glue's pollSource process fn: START=10 RESUME=11 INIT_WINDOW=1
+  // WINDOW_RESIZED=3 GAINED_FOCUS=6.
+  for (const c of [10, 11, 1, 3, 6]) await queueAppCmd(c);
+  console.log("[probe] queued cmds, pendingIdents="+pendingIdents+" looperSource=0x"+looperSource.toString(16));
+  let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 10000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   while (result.yielded) {
     androidMainYields++;
     console.log("[PROBE] android_main yielded (yield#"+androidMainYields+", reason="+result.reason+"), running scheduler...");
     const sched = await runtime.runScheduler({ maxTotalDispatches: 5000000 });
     console.log("[PROBE] scheduler done: totalDispatches="+sched.totalDispatches+" threadsRemaining="+sched.threadsRemaining);
-    result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[app], threadId: 1n, maxDispatches: 10000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+    result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 10000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   }
   console.log("ANDROID_MAIN_RETURNED");
 }
