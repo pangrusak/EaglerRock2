@@ -465,6 +465,16 @@ for (const [addr, nm] of runtime.runtime.importNames.entries()) {
         if (dc >= 0) deliveredCmds.push(dc);
         try { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, looperSource, true); runtime.guestMemory.writeGuest(outData, b); } catch (e) { console.log("[LOOPER] outData write err "+e.message); }
         try { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, Number(looperIdent & 0xffffffffn), true); runtime.guestMemory.writeGuest(outIdent, b); } catch (e) { console.log("[LOOPER] outIdent write err "+e.message); }
+        if (dc >= 0 && mainApp) {
+          try {
+            const gm2 = runtime.guestMemory;
+            const b4 = new Uint8Array(4); new DataView(b4.buffer).setUint32(0, dc, true);
+            gm2.writeGuest(mainApp + 0x58n, b4);
+            if (dc === 1) { const w = gm2.readGuest(mainApp + 0x158n, 8); if (w) gm2.writeGuest(mainApp + 0x38n, w); }
+            if (dc === 13) gm2.writeGuest(mainApp + 0x14cn, b4);
+            console.log("[LOOPER] host pre_exec cmd="+dc+" app+0x58="+dc);
+          } catch (e) { console.log("[LOOPER] host pre_exec err "+e.message); }
+        }
         console.log("[LOOPER] pollOnce returning ident=0x"+looperIdent.toString(16)+" source=0x"+looperSource.toString(16)+" pendingLeft="+pendingIdents);
         ctx.setX(0, BigInt.asUintN(64, BigInt.asIntN(32, looperIdent)));
       } else {
@@ -583,30 +593,11 @@ try{
   }
   for (const c of [10, 11, 1, 3, 6]) await queueAppCmd(c);
   console.log("[probe] queued cmds, pendingIdents="+pendingIdents+" looperSource=0x"+looperSource.toString(16));
-  // Scheduler-driven android_main: invokeGuest yield+reinvoke restarts the
-  // entry point and crashes (run26). spawnThread gives a proper ThreadContext
-  // the scheduler can suspend/resume; the GameActivity worker thread
-  // (start 0x74b5a48, spawned by android_main's pthread_create) then reads
-  // cmd bytes from the msgpipe and runs real pre_exec/post_exec.
-  const writeFd = readU32(mainApp + 0x124n);
-  console.log("[probe] msgpipe writeFd="+writeFd+" readFd="+readU32(mainApp + 0x120n));
-  runtime.runtime.spawnThread(base + 0x7ba0594n, mainApp);
-  console.log("[probe] spawned android_main scheduler thread");
-  let cmdsPushed = false;
-  for (let cycle = 0; cycle < 60; cycle++) {
-    if (!cmdsPushed) {
-      cmdsPushed = true;
-      for (const cmd of [10, 11, 1, 3, 6]) {
-        try {
-          const r = await runtime.runtime.callGuestFunction(base + 0x74b4754n, [mainApp, BigInt(cmd)]);
-          console.log("[probe] write_cmd "+cmd+" via=callGuestFunction dispatches="+(r?.dispatches ?? "?")+" x0=0x"+(r?.x0 ?? 0n).toString(16));
-        } catch (e) { console.log("[probe] write_cmd "+cmd+" err "+(e?.message || e)); }
-      }
-    }
-    const sched = await runtime.runScheduler({ maxTotalDispatches: 3000000 });
-    console.log("[PROBE] scheduler cycle "+cycle+": totalDispatches="+sched.totalDispatches+" threadsRemaining="+sched.threadsRemaining);
-    if (!sched.threadsRemaining) break;
-  }
+  // Single long invokeGuest on thread 1 (scheduler-spawned thread crashes on
+  // TLS mismatch, run27). Cmd delivery happens host-side inside the pollOnce
+  // import override (pre_exec effects on app+0x58/+0x38).
+  const result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 30000000, yieldOnBudget: false, onDispatch: diagOnDispatch });
+  console.log("[probe] android_main finished yielded="+(result?.yielded)+" dispatches="+(result?.dispatches ?? "?"));
   console.log("ANDROID_MAIN_RETURNED");
 }
 catch(e){
