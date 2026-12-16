@@ -511,6 +511,7 @@ export function createGuestExecutionRuntime({
     const maxTotalDispatches = options.maxTotalDispatches;
     const onDispatch = options.onDispatch ?? null;
     let totalDispatches = 0;
+    if (process.env.LC_SCHED_TRACE) console.warn("[sched] enter ready=" + readyQueue.length + " blocked=" + blockedThreads.size + " budget=" + maxTotalDispatches);
     schedulerRunning = true;
     try {
       while (readyQueue.length > 0) {
@@ -577,7 +578,8 @@ export function createGuestExecutionRuntime({
               + " lr=0x" + BigInt(readRegisterForThread(ctx, 30 * 8)).toString(16)
               + " x0=0x" + BigInt(readRegisterForThread(ctx, 0)).toString(16)
               + " sp=0x" + BigInt(readRegisterForThread(ctx, SP_OFFSET)).toString(16)
-              + " entry=0x" + BigInt(ctx.entryPoint ?? 0n).toString(16) + ": " + (error?.message ?? error));
+              + " entry=0x" + BigInt(ctx.entryPoint ?? 0n).toString(16) + ": " + (error?.message ?? error)
+              + (process.env.LC_FAULT_STACK ? "\n" + (error?.stack ?? "") : ""));
             terminateThread(ctx.threadId, 0n);
             currentThread = null;
             continue;
@@ -599,6 +601,7 @@ export function createGuestExecutionRuntime({
         // The dispatcher owns the shadow call stack; a thread that stops mid-loop
         // (time slice, stall, yield) must carry it back or the resume starts at
         // depth 0 and the guest's first `ret` terminates the thread early.
+        if (process.env.LC_SCHED_TRACE) console.warn("[sched] tid=" + ctx.threadId + " reason=" + result.reason + " returned=" + result.returned + " disp=" + result.dispatches + " pc=0x" + BigInt(result.pc ?? 0n).toString(16));
         if (Array.isArray(result.callStack)) ctx.callStack = result.callStack;
         totalDispatches += result.dispatches;
         if (maxTotalDispatches !== undefined && totalDispatches >= maxTotalDispatches) {
@@ -630,6 +633,7 @@ export function createGuestExecutionRuntime({
     } finally {
       schedulerRunning = false;
     }
+    if (process.env.LC_SCHED_TRACE) console.warn("[sched] exit total=" + totalDispatches + " ready=" + readyQueue.length);
     return { totalDispatches, threadsRemaining: readyQueue.length + blockedThreads.size };
   }
 

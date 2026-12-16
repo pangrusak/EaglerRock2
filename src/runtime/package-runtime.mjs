@@ -451,8 +451,11 @@ export async function createPackagedGuestRuntime({
   async function __looperPoll(ctx, timeout) {
     const deliver = async (entry, events) => {
       const call = jniHost.callGuestFunctionAsync;
-      const outEvents = ctx.getX(1);
-      const outData = ctx.getX(2);
+      // ALooper_pollOnce/pollAll(timeout, int* outFd, int* outEvents, void** outData)
+      const outFd = ctx.getX(1);
+      const outEvents = ctx.getX(2);
+      const outData = ctx.getX(3);
+      if (outFd !== 0n) { const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, entry.fd, true); guestMemory.writeGuest(outFd, b); }
       if (outEvents !== 0n) { const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, events, true); guestMemory.writeGuest(outEvents, b); }
       if (outData !== 0n) { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, entry.data, true); guestMemory.writeGuest(outData, b); }
       try {
@@ -465,7 +468,11 @@ export async function createPackagedGuestRuntime({
     for (const entry of __looperFds) {
       const wantWrite = (Number(entry.events) & 2) !== 0;
       const ready = wantWrite ? 0 : (bionicFileSystem?.readableBytes?.(entry.fd) ?? 0) > 0;
-      if (ready) return { ident: await deliver(entry, 1) };
+      if (ready) {
+        globalThis.__deliv = (globalThis.__deliv||0)+1;
+        if (globalThis.__deliv <= 6) logFileOutput(4, "[looper] deliver fd="+entry.fd+" ident=0x"+entry.ident.toString(16)+" data=0x"+entry.data.toString(16)+" cb=0x"+entry.callback.toString(16));
+        return { ident: await deliver(entry, 1) };
+      }
     }
     // Nothing ready: let other guest threads and injected commands run, then
     // report a timeout the way ALooper does (ALOOPER_POLL_TIMEOUT == -3).
@@ -499,6 +506,10 @@ export async function createPackagedGuestRuntime({
         if (globalThis.__pollCount <= 8) logFileOutput(4, "[looper] poll#"+globalThis.__pollCount+" timeout="+ctx.getX(0).toString()+" fds="+__looperFds.length);
         const timeout = name === "ALooper_pollOnce" ? ctx.getX(0) : ctx.getX(3);
         const outcome = await __looperPoll(ctx, timeout);
+        if (globalThis.__pollCount <= 12) {
+          const counts = __looperFds.map(e => e.fd + ":" + (bionicFileSystem?.readableBytes?.(e.fd) ?? -1)).join(",");
+          logFileOutput(4, "[looper] poll#" + globalThis.__pollCount + " -> " + (outcome.timeout ? "timeout" : "ident=0x" + outcome.ident.toString(16)) + " bytes[" + counts + "]");
+        }
         ctx.setX(0, outcome.timeout ? 0xfffffffffffffffdn : outcome.ident);
       });
       continue;
@@ -529,10 +540,11 @@ export async function createPackagedGuestRuntime({
       const callback = ctx.getX(4);
       const data = ctx.getX(5);
       logFileOutput(4, "[looper] addFd fd=" + fd + " ident=0x" + ident.toString(16) + " events=" + events + " cb=0x" + callback.toString(16) + " data=0x" + data.toString(16));
-      if (callback && callback !== 0n) {
-        __looperFds.push({ fd, ident, events, callback, data });
-        // Can't re-enter invokeGuest from inside an import; pumped on condwait.
-      }
+      // android_native_app_glue registers its command pipe with a null
+      // callback and then polls it by hand (read() on the returned ident), so a
+      // null callback must still make the descriptor pollable.
+      __looperFds.push({ fd, ident, events, callback, data });
+      // Can't re-enter invokeGuest from inside an import; pumped on condwait.
       ctx.setX(0, 1n);
     });
   }
@@ -684,20 +696,21 @@ const __condWaitStubAsync = async (ctx) => {
           }
           return;
         }
+        // Spawn on the scheduler instead of running synchronously; game threads
+        // are main loops and the scheduler time-slices them.
+        let tid;
         try {
-          const tid = __nextGuestTid++;
-          if (out !== 0n) { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,tid,true); guestMemory.writeGuest(out,b); }
-        } catch {}
-        // Spawn the thread on the scheduler instead of running synchronously.
-        // Game threads are main loops; the scheduler time-slices them.
-        try {
-          runtime.spawnThread(start, arg);
-          logFileOutput(4, "[pthread_create] spawned thread tid=0x" + tid.toString(16) + " start=0x" + start.toString(16));
+          tid = runtime.spawnThread(start, arg);
         } catch (e) {
           logFileOutput(4, "[pthread_create] spawn failed: " + (e?.message || e));
           ctx.setX(0, 22n); // EINVAL
           return;
         }
+        // pthread_t is opaque; the scheduler thread id is what joins expect.
+        try {
+          if (out !== 0n) { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,BigInt(tid),true); guestMemory.writeGuest(out,b); }
+        } catch {}
+        logFileOutput(4, "[pthread_create] spawned thread tid=" + tid + " start=0x" + start.toString(16));
         ctx.setX(0, 0n);
       });
     }
@@ -856,11 +869,26 @@ const __condWaitStubAsync = async (ctx) => {
     // calloc@0x1bc00->0x1b680, malloc_usable_size@0x1bc04->0x1b484,
     // memalign@0x1bc08->0x1b574 (exported stub swaps x0/x1 first, so the
     // internal entry sees (size, alignment)).
+    // A failed allocation is a normal, recoverable outcome: bionic returns NULL
+    // and sets errno=ENOMEM. Throwing here would abort the whole guest.
+    const __heapTry = (ctx, fn) => {
+      try { return fn(); }
+      catch (error) {
+        if (!(error instanceof RangeError) && !(error instanceof TypeError)) throw error;
+        const tp = ctx.getTpidrEl0?.() ?? 0n;
+        if (tp !== 0n) {
+          const bytes = new Uint8Array(4);
+          new DataView(bytes.buffer).setInt32(0, 12, true); // ENOMEM
+          ctx.writeGuest(tp + 0x100n, bytes);
+        }
+        return 0n;
+      }
+    };
     const routes = [
-      { name: "malloc", va: 0x1b1a0n, fn: (ctx) => BigInt(bionicHeap.malloc(Number(ctx.getX(0) & 0xffffffffn))) },
+      { name: "malloc", va: 0x1b1a0n, fn: (ctx) => __heapTry(ctx, () => BigInt(bionicHeap.malloc(Number(ctx.getX(0) & 0xffffffffn)))) },
       { name: "free", va: 0x1b290n, fn: (ctx) => { try { bionicHeap.free(ctx.getX(0)); } catch {} return 0n; } },
-      { name: "realloc", va: 0x1b378n, fn: (ctx) => BigInt(bionicHeap.realloc(ctx.getX(0), Number(ctx.getX(1) & 0xffffffffn))) },
-      { name: "calloc", va: 0x1b680n, fn: (ctx) => BigInt(bionicHeap.calloc(Number(ctx.getX(0) & 0xffffffffn), Number(ctx.getX(1) & 0xffffffffn))) },
+      { name: "realloc", va: 0x1b378n, fn: (ctx) => __heapTry(ctx, () => BigInt(bionicHeap.realloc(ctx.getX(0), Number(ctx.getX(1) & 0xffffffffn)))) },
+      { name: "calloc", va: 0x1b680n, fn: (ctx) => __heapTry(ctx, () => BigInt(bionicHeap.calloc(Number(ctx.getX(0) & 0xffffffffn), Number(ctx.getX(1) & 0xffffffffn)))) },
       { name: "memalign", va: 0x1b574n, fn: (ctx) => BigInt(bionicHeap.memalign(Number(ctx.getX(1) & 0xffffffffn), Number(ctx.getX(0) & 0xffffffffn))) },
       { name: "malloc_usable_size", va: 0x1b484n, fn: (ctx) => BigInt(bionicHeap.mallocUsableSize(ctx.getX(0))) },
       { name: "strdup", va: 0x1bc80n, fn: (ctx) => BigInt(bionicHeap.strdup(ctx.getX(0))) },

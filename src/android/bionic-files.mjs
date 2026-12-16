@@ -108,6 +108,22 @@ function virtualCpuInfo() {
   return blocks.join("\n\n") + "\n";
 }
 
+function virtualSelfStatus() {
+  return [
+    "Name:\tMinecraft",
+    "State:\tR (running)",
+    `Threads:\t${VIRTUAL_CPU_COUNT}`,
+    "VmPeak:\t 4194304 kB",
+    "VmSize:\t 2097152 kB",
+    "VmRSS:\t 1048576 kB",
+    "VmData:\t  524288 kB",
+    "VmStk:\t     132 kB",
+    "Cpus_allowed:\t" + Array.from({ length: VIRTUAL_CPU_COUNT }, (_, i) => i.toString(16)).join(""),
+    `Cpus_allowed_list:\t0-${VIRTUAL_CPU_COUNT - 1}`,
+    "Mems_allowed_list:\t0"
+  ].join("\n") + "\n";
+}
+
 const VIRTUAL_FILES = new Map();
 {
   const encoder = new TextEncoder();
@@ -117,7 +133,8 @@ const VIRTUAL_FILES = new Map();
     ["/sys/devices/system/cpu/present", cpuList],
     ["/sys/devices/system/cpu/online", cpuList],
     ["/sys/devices/system/cpu/kernel_max", `${VIRTUAL_CPU_COUNT - 1}\n`],
-    ["/proc/cpuinfo", virtualCpuInfo()]
+    ["/proc/cpuinfo", virtualCpuInfo()],
+    ["/proc/self/status", virtualSelfStatus()]
   ]) VIRTUAL_FILES.set(path, encoder.encode(contents));
 }
 

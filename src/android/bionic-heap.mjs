@@ -7,7 +7,7 @@ function asSize(value, label = "allocation size") {
   let number;
   try {
     const n = BigInt.asUintN(64, BigInt(value));
-    if (n > BigInt(MAX_ALLOCATION)) throw new RangeError(label + " exceeds the Bionic heap limit");
+    if (n > BigInt(MAX_ALLOCATION)) { globalThis.__bigAlloc=(globalThis.__bigAlloc||0)+1; if(globalThis.__bigAlloc<=5) console.log("[BIGALLOC]", label, n.toString()); throw new RangeError(label + " exceeds the Bionic heap limit"); }
     number = Number(n);
   } catch (error) {
     if (error instanceof RangeError) throw error;

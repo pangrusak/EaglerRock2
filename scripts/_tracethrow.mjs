@@ -94,7 +94,7 @@ runtime.runtime.registerFunctionOverride(base + 0x15661cecn, async (ctx)=>{
 });
 // std::thread destructor calls std::terminate if thread is joinable.
 // Since we never create real threads, override to return immediately.
-runtime.runtime.registerFunctionOverride(BigInt("0x70156a0000"), async (ctx)=>{
+if (!process.env.LC_REAL_THREADS) runtime.runtime.registerFunctionOverride(BigInt("0x70156a0000"), async (ctx)=>{
   /* log disabled */
   ctx.setX(0, 0n);
   return { continue: false };
@@ -369,7 +369,7 @@ runtime.runtime.registerFunctionOverride(BigInt("0x70156a00b4"), async (ctx)=>{
 // sub_1362929c = std::thread constructor. Override at entry to return
 // immediately with the this-pointer intact, simulating successful thread
 // creation. In a browser we can't create real OS threads, so pretend it worked.
-runtime.runtime.registerFunctionOverride(BigInt("0x701362929c"), async (ctx)=>{ 
+if (!process.env.LC_REAL_THREADS) runtime.runtime.registerFunctionOverride(BigInt("0x701362929c"), async (ctx)=>{ 
   /* log disabled */
   return { continue: false }; 
 });
@@ -505,18 +505,6 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
       // No read() intercept: the guest msgpipe read must hit the real bionic
       // pipe so ALooper readiness and process_cmd work as on device.
       // Returning EOF here previously made every pollOnce look like a timeout.
-      if (name === "read" && typeof cmdQueue !== "undefined" && cmdQueue.length && mainApp) {
-        try {
-          const rfd = readU32(mainApp + 0x120n);
-          if (rfd !== null && ctx.getX(0) === BigInt(rfd)) {
-            const cmd = cmdQueue.shift();
-            runtime.guestMemory.writeGuest(ctx.getX(1), new Uint8Array([cmd & 0xff]));
-            ctx.setX(0, 1n);
-            console.log("[LOOPER] read-intercept fd="+rfd+" cmd="+cmd+" lr=0x"+ctx.getX(30).toString(16));
-            return;
-          }
-        } catch (e) { console.log("[LOOPER] read-intercept err "+e.message); }
-      }
       // cond_wait must go through the real stub: it releases the associated
       // mutex, blocks the thread and is unblocked by pthread_cond_signal.
       // Returning here instead leaks the mutex to a parked thread.
@@ -615,6 +603,32 @@ runtime.runtime.registerFunctionOverride(0x7001f5fafb, async (ctx)=>{
 const diagRing=[];
 await runtime.invokeJniOnLoad();
 await runtime.initializeGameActivity();
+
+// Import stall watchdog: name the import a stalled pump is awaiting.
+{
+  const imp = runtime.runtime.imports;
+  const names = runtime.runtime.importNames;
+  let wrapped = 0;
+  for (const [addr, fn] of [...imp.entries()]) {
+    if (typeof fn !== "function") continue;
+    const nm = names.get(addr) ?? ("0x" + addr.toString(16));
+    imp.set(addr, async (ctx) => {
+      const prev = globalThis.__curImp;
+      globalThis.__curImp = { nm, lr: ctx && ctx.getX ? ctx.getX(30) : 0n, t: Date.now(), depth: (prev ? prev.depth + 1 : 0) };
+      globalThis.__impCount = (globalThis.__impCount || 0) + 1;
+      try { return await fn(ctx); } finally { globalThis.__curImp = prev; }
+    });
+    wrapped++;
+  }
+  console.log("[probe] WATCHDOG wrapped " + wrapped + " imports");
+  setInterval(() => {
+    const c = globalThis.__curImp;
+    if (!c) return;
+    const ms = Date.now() - c.t;
+    if (ms < 4000) return;
+    console.log("[STALL] import " + c.nm + " waiting " + ms + "ms lr=0x" + BigInt(c.lr).toString(16) + " depth=" + c.depth + " calls=" + globalThis.__impCount);
+  }, 2000);
+}
 const launched = await runtime.launchGameActivity({ width:960,height:540,format:1,focused:true,options:{maxDispatches:500000,emulateAppCommands:false} });
 console.log("[probe] launched window=0x"+(launched?.window?.toString(16) ?? "?")+" surface=0x"+(launched?.surface?.toString(16) ?? "?"));
 // Build a plausible android_app/activity pair for the manual android_main invocation:
@@ -686,6 +700,7 @@ async function queueAppCmd(cmd) {
 let hb=0;
 const pcHist=new Map();
 const WATCH_PC = 0x7008fa31d8n;
+if (process.env.LC_SCHED_TRACE) setInterval(()=>{ console.warn("[stage] " + (globalThis.__dispStage ?? "<none>")); }, 3000);
 const readStr=(pa,n)=>{ try{ const b=runtime.guestMemory.readGuest(pa,n); return new TextDecoder().decode(b).replace(/[^\x20-\x7e]/g,"."); }catch(e){ return "<"+e.message+">"; } };
 const __pcHist=new Map(); let __pcSample=0;
 const __diagOnDispatch=(d)=>{

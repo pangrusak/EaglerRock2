@@ -79,11 +79,16 @@ export function createWasmFunctionDispatcher({
     if (inflight.has(batch.index)) return inflight.get(batch.index);
 
     const pending = (async () => {
+      const t0 = Date.now();
+      if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "load " + batch.file;
       const source = await loadBytes(batch.file);
+      if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "compile " + batch.file;
+      if (process.env.LC_SCHED_TRACE) console.warn("[disp] loaded " + batch.file + " in " + (Date.now() - t0) + "ms");
       const bytes = source instanceof Uint8Array ? source
         : source instanceof ArrayBuffer ? new Uint8Array(source) : null;
       if (!bytes || bytes.length < 8) throw new TypeError("WASM loader returned invalid bytes for " + batch.file);
       const module = await WebAssembly.compile(bytes);
+      if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "instantiate " + batch.file;
       const instance = await WebAssembly.instantiate(module, { env: { memory } });
       if (instance.exports.memory !== memory || typeof instance.exports.run !== "function") {
         throw new TypeError("WASM batch has an incompatible EaglerRock runtime ABI: " + batch.file);
@@ -353,7 +358,10 @@ export function createWasmFunctionDispatcher({
               readGuest, writeGuest, readCString, guestOffset, guestToOffset: guestOffset,
             });
           })();
+        const to0 = Date.now();
+        if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "override 0x" + BigInt(pc).toString(16);
         const overrideResult = await override(context);
+        if (process.env.LC_SCHED_TRACE && Date.now() - to0 > 2000) console.warn("[disp] override 0x" + BigInt(pc).toString(16) + " took " + (Date.now() - to0) + "ms");
         if (overrideResult?.unwind) {
           // Exception-style unwind: abandon `frames` shadow frames and
           // resume the deepest caller as if the callee had returned.
@@ -495,6 +503,8 @@ export function createWasmFunctionDispatcher({
           })();
         let shouldReturn = false;
         if (typeof onDispatch === "function") onDispatch({ type: "import-call", pc, nextPc: returnAddress, dispatches, callDepth: callStack.length });
+        const ti0 = Date.now();
+        if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "import 0x" + BigInt(pc).toString(16);
         try {
           await importHandler(context);
         } catch (e) {
@@ -504,6 +514,7 @@ export function createWasmFunctionDispatcher({
             throw e;
           }
         }
+        if (process.env.LC_SCHED_TRACE && Date.now() - ti0 > 2000) console.warn("[disp] import 0x" + BigInt(pc).toString(16) + " took " + (Date.now() - ti0) + "ms");
         executed = true;
         dispatches++;
         if (shouldReturn) {
@@ -530,6 +541,7 @@ export function createWasmFunctionDispatcher({
 
       const previousLr = getX(30);
       setStatus(0);
+      if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "getInstance " + batch.index;
       const instance = await getInstance(batch);
       try {
         instance.exports.run(statePointer);
@@ -565,6 +577,7 @@ export function createWasmFunctionDispatcher({
         err.cause = e;
         throw err;
       }
+      if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "post-run " + batch.index;
       executed = true;
       dispatches++;
       lastBatch = batch;
