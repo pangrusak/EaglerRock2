@@ -596,7 +596,7 @@ try{
   // Single long invokeGuest on thread 1 (scheduler-spawned thread crashes on
   // TLS mismatch, run27). Cmd delivery happens host-side inside the pollOnce
   // import override (pre_exec effects on app+0x58/+0x38).
-  const result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 30000000, yieldOnBudget: false, onDispatch: diagOnDispatch });
+  const result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 10000000, yieldOnBudget: false, onDispatch: diagOnDispatch });
   console.log("[probe] android_main finished yielded="+(result?.yielded)+" dispatches="+(result?.dispatches ?? "?"));
   console.log("ANDROID_MAIN_RETURNED");
 }
