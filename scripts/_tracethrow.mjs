@@ -444,6 +444,8 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
 let looperSource = 0n;
 let looperIdent = 0x4d41494en; // 'MAIN'-ish default; replaced by addFd capture
 let pendingIdents = 0;
+const cmdQueue = [];
+const deliveredCmds = [];
 let looperLogCount = 0;
 for (const [addr, nm] of runtime.runtime.importNames.entries()) {
   if (nm === "ALooper_addFd") {
@@ -459,6 +461,8 @@ for (const [addr, nm] of runtime.runtime.importNames.entries()) {
       const outIdent = ctx.getX(2), outData = ctx.getX(3);
       if (pendingIdents > 0 && looperSource !== 0n) {
         pendingIdents--;
+        const dc = cmdQueue.length ? cmdQueue.shift() : -1;
+        if (dc >= 0) deliveredCmds.push(dc);
         try { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, looperSource, true); runtime.guestMemory.writeGuest(outData, b); } catch (e) { console.log("[LOOPER] outData write err "+e.message); }
         try { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, Number(looperIdent & 0xffffffffn), true); runtime.guestMemory.writeGuest(outIdent, b); } catch (e) { console.log("[LOOPER] outIdent write err "+e.message); }
         console.log("[LOOPER] pollOnce returning ident=0x"+looperIdent.toString(16)+" source=0x"+looperSource.toString(16)+" pendingLeft="+pendingIdents);
@@ -549,11 +553,14 @@ if (gameActivityThreadStruct) {
 const mainApp = gameActivityThreadStruct || app;
 console.log("[probe] mainApp=0x"+mainApp.toString(16)+" (threadStruct="+(gameActivityThreadStruct!==0n)+") looperSource=0x"+looperSource.toString(16));
 async function queueAppCmd(cmd) {
-  try {
-    const r = await runtime.runtime.invokeGuest(base + 0x74b4754n, { args:[mainApp, BigInt(cmd)], threadId: 1n, maxDispatches: 200000 });
-    console.log("[probe] write_cmd "+cmd+" ok dispatches="+(r?.dispatches ?? "?"));
-  } catch (e) { console.log("[probe] write_cmd "+cmd+" err "+(e?.message || e)); }
+  // Guest write_cmd invokeGuest returns dispatches=1 without executing (run23:
+  // pipe stayed empty, process_cmd read -1). Queue host-side instead; the
+  // pollOnce override records delivery and the yield loop runs the game's
+  // real pre_exec/post_exec between android_main slices (mirrors product
+  // __drainAppCmds in package-runtime.mjs).
+  cmdQueue.push(cmd);
   pendingIdents++;
+  console.log("[probe] queued cmd "+cmd+" pendingIdents="+pendingIdents);
 }
 let hb=0;
 const pcHist=new Map();
@@ -576,13 +583,36 @@ try{
   }
   for (const c of [10, 11, 1, 3, 6]) await queueAppCmd(c);
   console.log("[probe] queued cmds, pendingIdents="+pendingIdents+" looperSource=0x"+looperSource.toString(16));
-  let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 10000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+  const invokeAppFn = async (addr, cmd, label) => {
+    for (const tid of [1n, 9n]) {
+      try {
+        const r = await runtime.runtime.invokeGuest(addr, { args:[mainApp, BigInt(cmd)], threadId: tid, maxDispatches: 200000 });
+        console.log("[probe] "+label+" "+cmd+" ok dispatches="+(r?.dispatches ?? "?")+" tid="+tid);
+        return;
+      } catch (e) { console.log("[probe] "+label+" "+cmd+" err tid="+tid+": "+(e?.message || e)); }
+    }
+  };
+  const drainDeliveredCmds = async () => {
+    while (deliveredCmds.length) {
+      const cmd = deliveredCmds.shift();
+      const w32 = (off, v) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, true); gm.writeGuest(mainApp + off, b); };
+      try { w32(0x58n, cmd); } catch {}
+      await invokeAppFn(base + 0x74b45c8n, cmd, "pre_exec");
+      await invokeAppFn(base + 0x74b46b4n, cmd, "post_exec");
+      try { w32(0x58n, cmd); } catch {}
+      if (cmd === 13) { try { w32(0x14cn, 1); } catch {} }
+      try { const cur = gm.readGuest(mainApp + 0x158n, 8); gm.writeGuest(mainApp + 0x38n, cur); } catch {}
+      console.log("[probe] drained cmd "+cmd+" app+0x38=0x"+(readU64(mainApp + 0x38n) ?? 0n).toString(16)+" +0x58="+(readU32(mainApp + 0x58n) ?? "?")+" +0x158=0x"+(readU64(mainApp + 0x158n) ?? 0n).toString(16));
+    }
+  };
+  let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 4000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   while (result.yielded) {
     androidMainYields++;
     console.log("[PROBE] android_main yielded (yield#"+androidMainYields+", reason="+result.reason+"), running scheduler...");
+    await drainDeliveredCmds();
     const sched = await runtime.runScheduler({ maxTotalDispatches: 5000000 });
     console.log("[PROBE] scheduler done: totalDispatches="+sched.totalDispatches+" threadsRemaining="+sched.threadsRemaining);
-    result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 10000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+    result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 4000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   }
   console.log("ANDROID_MAIN_RETURNED");
 }
