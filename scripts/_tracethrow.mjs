@@ -605,14 +605,14 @@ try{
       console.log("[probe] drained cmd "+cmd+" app+0x38=0x"+(readU64(mainApp + 0x38n) ?? 0n).toString(16)+" +0x58="+(readU32(mainApp + 0x58n) ?? "?")+" +0x158=0x"+(readU64(mainApp + 0x158n) ?? 0n).toString(16));
     }
   };
-  let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 4000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+  let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 2600000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   while (result.yielded) {
     androidMainYields++;
     console.log("[PROBE] android_main yielded (yield#"+androidMainYields+", reason="+result.reason+"), running scheduler...");
     await drainDeliveredCmds();
-    const sched = await runtime.runScheduler({ maxTotalDispatches: 5000000 });
+    const sched = await runtime.runScheduler({ maxTotalDispatches: 1000000 });
     console.log("[PROBE] scheduler done: totalDispatches="+sched.totalDispatches+" threadsRemaining="+sched.threadsRemaining);
-    result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 4000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+    result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 2600000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   }
   console.log("ANDROID_MAIN_RETURNED");
 }
