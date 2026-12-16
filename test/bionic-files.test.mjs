@@ -85,3 +85,134 @@ test("indexes package assets for Java File metadata without eagerly loading asse
   assert.equal(stat.size,5);
   assert.equal(reads,1);
 });
+
+// stdio used to fall through to the fallback import stub, so fopen() returned 0
+// and no guest could ever read or write a file through stdio.
+import { registerBionicStdioImports } from "../src/android/bionic-stdio.mjs";
+
+function stdioHarness() {
+  const memory = new Uint8Array(1 << 20);
+  let nextFree = 0x100;
+  const allocate = () => { const address = 0x10000n + BigInt(nextFree); nextFree += 0x1000; return address; };
+  const guest = {
+    x: new Array(8).fill(0n),
+    getX(i) { return this.x[i] ?? 0n; },
+    setX(i, value) { this.x[i] = BigInt.asUintN(64, BigInt(value)); },
+    readGuest(address, count) { const start = Number(address) - 0x10000; return memory.slice(start, start + count); },
+    writeGuest(address, bytes) { memory.set(bytes, Number(address) - 0x10000); },
+    getTpidrEl0() { return 0n; }
+  };
+  const files = new Map();
+  const descriptors = new Map();
+  const output = [];
+  let nextFd = 3;
+  const fileSystem = {
+    async open(path, flags) {
+      const stored = files.get(path);
+      if (stored === undefined && (BigInt(flags) & 64n) === 0n) { const error = new Error("ENOENT"); error.errno = 2; throw error; }
+      const fd = nextFd++;
+      descriptors.set(fd, { path, offset: 0, readable: (BigInt(flags) & 3n) !== 1n, writable: (BigInt(flags) & 3n) !== 0n });
+      if (!files.has(path)) files.set(path, new Uint8Array(4096));
+      return fd;
+    },
+    async read(fd, target, buffer, count) {
+      const entry = descriptors.get(Number(fd));
+      const data = files.get(entry.path);
+      const slice = data.subarray(entry.offset, entry.offset + Number(count));
+      target.writeGuest(buffer, slice);
+      entry.offset += slice.length;
+      return slice.length;
+    },
+    async write(fd, source, buffer, count) {
+      const bytes = source.readGuest(buffer, Number(count));
+      // stdout/stderr have no backing file: real bionic logs them.
+      if (Number(fd) === 1 || Number(fd) === 2) { output.push(bytes); return bytes.length; }
+      const entry = descriptors.get(Number(fd));
+      const data = files.get(entry.path);
+      data.set(bytes, entry.offset);
+      entry.offset += bytes.length;
+      return bytes.length;
+    },
+    async close(fd) { descriptors.delete(Number(fd)); },
+    async fsync() {},
+    seek(fd, offset, whence) {
+      const entry = descriptors.get(Number(fd));
+      if (whence === 0n) entry.offset = Number(offset);
+      else if (whence === 1n) entry.offset += Number(offset);
+      return BigInt(entry.offset);
+    }
+  };
+  const registered = new Map();
+  const runtime = { registerImport(address, handler, name) { registered.set(name, { address, handler }); } };
+  const stubs = [{ name: "fopen", address: 0x2000n, symbol: "fopen" }, { name: "fread", address: 0x2010n }, { name: "fwrite", address: 0x2020n }, { name: "fclose", address: 0x2030n }, { name: "__sF", address: 0x30000n }, { name: "stdout", address: 0x40000n }, { name: "stderr", address: 0x40008n }];
+  const stdio = registerBionicStdioImports(runtime, fileSystem, stubs, { allocateRuntime: allocate });
+  return { guest, memory, files, output, registered, stubs, stdio, call: name => { const entry = registered.get(name); return entry.handler(guest); } };
+}
+
+function writeCString(guest, address, text) {
+  const bytes = new TextEncoder().encode(text + "\0");
+  guest.writeGuest(address, bytes);
+}
+
+test("fopen returns a usable FILE* so fread/fwrite/fclose operate on the guest filesystem", async () => {
+  const harness = stdioHarness();
+  harness.files.set("/data/test.txt", new TextEncoder().encode("bedrock"));
+  writeCString(harness.guest, 0x11000n, "/data/test.txt");
+  writeCString(harness.guest, 0x12000n, "r");
+  harness.guest.setX(0, 0x11000n);
+  harness.guest.setX(1, 0x12000n);
+  await harness.call("fopen");
+  const pointer = harness.guest.getX(0);
+  assert.notEqual(pointer, 0n, "fopen must return a real FILE pointer");
+  harness.guest.setX(0, 0x13000n);
+  harness.guest.setX(1, 1n);
+  harness.guest.setX(2, 3n);
+  harness.guest.setX(3, pointer);
+  await harness.call("fread");
+  assert.equal(harness.guest.getX(0), 3n);
+  assert.equal(new TextDecoder().decode(harness.guest.readGuest(0x13000n, 3)), "bed");
+  harness.guest.setX(0, pointer);
+  await harness.call("fclose");
+  assert.equal(harness.guest.getX(0), 0n);
+
+  writeCString(harness.guest, 0x11000n, "/data/out.txt");
+  writeCString(harness.guest, 0x12000n, "w");
+  harness.guest.setX(0, 0x11000n);
+  harness.guest.setX(1, 0x12000n);
+  await harness.call("fopen");
+  const writable = harness.guest.getX(0);
+  assert.notEqual(writable, 0n);
+  writeCString(harness.guest, 0x13000n, "abc");
+  harness.guest.setX(0, 0x13000n);
+  harness.guest.setX(1, 1n);
+  harness.guest.setX(2, 3n);
+  harness.guest.setX(3, writable);
+  await harness.call("fwrite");
+  assert.equal(harness.guest.getX(0), 3n);
+  assert.equal(new TextDecoder().decode(harness.files.get("/data/out.txt").slice(0, 3)), "abc");
+});
+
+test("missing files return a null FILE* instead of a bogus pointer", async () => {
+  const harness = stdioHarness();
+  writeCString(harness.guest, 0x11000n, "/data/absent.txt");
+  writeCString(harness.guest, 0x12000n, "r");
+  harness.guest.setX(0, 0x11000n);
+  harness.guest.setX(1, 0x12000n);
+  await harness.call("fopen");
+  assert.equal(harness.guest.getX(0), 0n);
+});
+
+test("initStandardStreams points stdout and stderr at real FILE structs inside __sF", () => {
+  const harness = stdioHarness();
+  harness.stubs.forEach(stub => { if (stub.symbol) stub.symbol = stub.name; });
+  const memoryGuest = { writeGuest: (address, bytes) => harness.guest.writeGuest(address, bytes) };
+  const info = harness.stdio.initStandardStreams(memoryGuest, harness.stubs);
+  assert.equal(info.initialized, true);
+  assert.equal(info.stdin, 0x30000n);
+  assert.equal(info.stdout, 0x30000n + 152n);
+  assert.equal(info.stderr, 0x30000n + 304n);
+  const slot = new DataView(harness.guest.readGuest(0x40000n, 8).buffer);
+  assert.equal(slot.getBigUint64(0, true), info.stdout);
+  const stderrSlot = new DataView(harness.guest.readGuest(0x40008n, 8).buffer);
+  assert.equal(stderrSlot.getBigUint64(0, true), info.stderr);
+});

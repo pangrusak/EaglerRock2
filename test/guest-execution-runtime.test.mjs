@@ -213,3 +213,62 @@ test("creates isolated guest execution state with shared imports and a per-threa
   assert.equal(runtime.importNames,importNames);
   runtime.close();
 });
+
+// A resumed slice must continue at the PC the guest yielded on, not re-run the
+// thread's entry point: re-priming a spawned thread each slice restarted
+// android_main from the top forever.
+const resumeManifest = {
+  format: "eaglerrock-wasm-dispatch-v1",
+  sharedMemory: true,
+  batches: [{ file: "batch-000000.wasm", start: "0x7000001000", end: "0x7000001008", functions: 2 }]
+};
+
+// Two-state module: run() yields (status 1) on the first dispatch and reports a
+// normal return on the next, so runScheduler requeues the thread once.
+function yieldingRunModule() {
+  const bytes = [0,97,115,109,1,0,0,0];
+  bytes.push(...section(1,[1,0x60,1,0x7f,0]));
+  bytes.push(...section(2,[1,...wasmName("env"),...wasmName("memory"),2,3,16,0x80,0x80,4]));
+  bytes.push(...section(3,[1,0]));
+  bytes.push(...section(7,[2,...wasmName("memory"),2,0,...wasmName("run"),0,0]));
+  const store = (offset, value) => [0x20,0,0x41,...sleb(offset),0x6a,0x42,...sleb(value),0x37,0x03,0x00];
+  const body = [
+    0,
+    0x20,0,0x41,...sleb(256),0x6a,0x29,0x03,0x00,
+    0x42,...sleb(0x7000001000n),0x51,
+    0x04,0x40,
+    ...store(240, 0x7000001004n),
+    ...store(256, 0x7000001004n),
+    ...store(280, 1n),
+    0x05,
+    ...store(280, 2n),
+    0x0b,
+    0x0b
+  ];
+  bytes.push(...section(10,[1,body.length,...body]));
+  return Uint8Array.from(bytes);
+}
+
+test("resumes a spawned thread from its yielded pc instead of re-running its entry point", async () => {
+  const runtime = createGuestExecutionRuntime({
+    initialMemoryPages: 16,
+    maximumMemoryPages: 16,
+    stackBytes: 4096,
+    guestMemoryBase: 0x7000000000n,
+    dispatchManifest: resumeManifest,
+    loadBytes: async () => yieldingRunModule()
+  });
+  const threadId = runtime.spawnThread(0x7000001000n, 0n);
+  const seen = [];
+  const summary = await runtime.runScheduler({
+    timeSlice: 1,
+    onDispatch: event => { if (event.type === "step") seen.push(event.pc); }
+  });
+  const ctx = runtime.getCurrentThread ? null : null;
+  assert.ok(seen.length >= 1, "expected the guest to dispatch");
+  // Entry point ran once; the second slice resumed at the return site instead.
+  assert.equal(seen.filter(pc => pc === 0x7000001000n).length, 1);
+  assert.ok(summary.totalDispatches >= 1);
+  runtime.close();
+  void threadId; void ctx;
+});
