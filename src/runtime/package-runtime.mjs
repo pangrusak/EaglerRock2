@@ -46,7 +46,7 @@ export async function createPackagedGuestRuntime({
   runtimeManifestPath = "eaglerrock-runtime-manifest.json",
   initialMemoryPages = 256,
   maximumMemoryPages = 32767,
-  maximumCachedBatches = 16,
+  maximumCachedBatches = 64,
   maxGuestDispatches = 1_000_000,
   stackBytes = 8 * 1024 * 1024,
   heapOptions = {},

@@ -40,7 +40,7 @@ export function createWasmFunctionDispatcher({
   memory,
   manifest,
   loadBytes,
-  maxCachedBatches = 16
+  maxCachedBatches = 64
 }) {
   if (!(memory instanceof WebAssembly.Memory) || !(memory.buffer instanceof SharedArrayBuffer)) {
     throw new TypeError("A shared WebAssembly.Memory is required");
@@ -138,7 +138,15 @@ export function createWasmFunctionDispatcher({
     let stalledSyntheticTotal = 0;
     const unmappedPcrecoveries = new Map();
     let veneerSteps = 0;
-    const view = () => new DataView(memory.buffer);
+    // Cache the views against the current buffer: memory.grow replaces the
+    // underlying ArrayBuffer, so re-create only when it actually changed.
+    let cachedBuffer = null;
+    let cachedView = null;
+    const view = () => {
+      const buf = memory.buffer;
+      if (buf !== cachedBuffer) { cachedBuffer = buf; cachedView = new DataView(buf); }
+      return cachedView;
+    };
     const getX = index => view().getBigUint64(statePointer + index * 8, true);
     const setX = (index, value) => view().setBigUint64(statePointer + index * 8, BigInt.asUintN(64, BigInt(value)), true);
     const getPc = () => view().getBigUint64(statePointer + PC_OFFSET, true);
@@ -318,7 +326,15 @@ export function createWasmFunctionDispatcher({
         const context = createGuestContext
           ? createGuestContext({ statePointer, callStack, pc, dispatches })
           : (() => {
-            const memU8 = () => new Uint8Array(memory.buffer);
+            const memU8 = () => {
+              // Reuses one Uint8Array per dispatch loop; re-created only after memory.grow.
+              let u8 = null, u8Buf = null;
+              return () => {
+                const buf = memory.buffer;
+                if (buf !== u8Buf) { u8Buf = buf; u8 = new Uint8Array(buf); }
+                return u8;
+              };
+            };
             const off = (addr, size=1) => Number(guestToOffset ? guestToOffset(BigInt(addr), size) : BigInt(addr));
             const readGuest = (address, size) => { const n = Number(size); const o = off(address, n); return memU8().slice(o, o + n); };
             const writeGuest = (address, bytes) => { const o = off(address, bytes.byteLength); memU8().set(bytes, o); };
@@ -450,7 +466,15 @@ export function createWasmFunctionDispatcher({
         const context = createGuestContext
           ? createGuestContext({ statePointer, callStack, pc, dispatches })
           : (() => {
-            const memU8 = () => new Uint8Array(memory.buffer);
+            const memU8 = () => {
+              // Reuses one Uint8Array per dispatch loop; re-created only after memory.grow.
+              let u8 = null, u8Buf = null;
+              return () => {
+                const buf = memory.buffer;
+                if (buf !== u8Buf) { u8Buf = buf; u8 = new Uint8Array(buf); }
+                return u8;
+              };
+            };
             const off = (addr, size=1) => Number(guestToOffset ? guestToOffset(BigInt(addr), size) : BigInt(addr));
             const readGuest = (address, size) => { const n = Number(size); const o = off(address, n); return memU8().slice(o, o + n); };
             const writeGuest = (address, bytes) => { const o = off(address, bytes.byteLength); memU8().set(bytes, o); };
