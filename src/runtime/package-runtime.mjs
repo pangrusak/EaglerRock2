@@ -8,6 +8,7 @@ import { registerBionicPthreadImports } from "../android/bionic-pthread.mjs";
 import { registerBionicSystemImports } from "../android/bionic-system.mjs";
 import { registerBionicCxxAbiImports } from "../android/bionic-cxx-abi.mjs";
 import { createBionicFileSystem, registerBionicFileImports } from "../android/bionic-files.mjs";
+import { registerBionicStdioImports } from "../android/bionic-stdio.mjs";
 import { createOpfsFileStore } from "../android/opfs-storage.mjs";
 import { registerBionicJniRuntime } from "../android/bionic-jni.mjs";
 import { registerAndroidJavaFramework } from "../android/android-java-framework.mjs";
@@ -317,6 +318,11 @@ export async function createPackagedGuestRuntime({
   const bionicFileImports = registerBionicFileImports(runtime, bionicFileSystem, importStubs);
   await bionicFileSystem.primeStorage();
   await bionicFileSystem.primePackageAssets(await listFiles("assets/"));
+  const bionicStdioImports = registerBionicStdioImports(runtime, bionicFileSystem, importStubs, {
+    allocateRuntime: guestMemory.allocateRuntime,
+    log: logFileOutput
+  });
+  bionicStdioImports.initStandardStreams(guestMemory, importStubs);
   const javaFileSystem = Object.freeze({
     stat: (path, options) => bionicFileSystem.statInfoAsync(path, options),
     createFile: path => bionicFileSystem.createFile(path),
@@ -902,6 +908,7 @@ export async function createPackagedGuestRuntime({
     bionicSystemImports,
     bionicFileSystem,
     bionicFileImports,
+    bionicStdioImports,
     jniRuntime,
     jniHost,
     assetManager,

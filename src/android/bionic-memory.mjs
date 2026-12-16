@@ -17,7 +17,7 @@ function byteArgument(value) {
   return Number(BigInt.asUintN(8, BigInt(value)));
 }
 
-function readCString(guest, address, limit = MAX_C_STRING) {
+export function readCString(guest, address, limit = MAX_C_STRING) {
   const start = BigInt(address);
   const bytes = [];
   for (let index = 0; index < limit; index++) {
@@ -37,7 +37,7 @@ function readGuestI32(guest, address) {
   return new DataView(b.buffer, b.byteOffset, 4).getInt32(0, true);
 }
 
-function createAarch64VaListReader(guest, vaListPtr) {
+export function createAarch64VaListReader(guest, vaListPtr) {
   const base = BigInt(vaListPtr);
   let stack = readGuestU64(guest, base);
   const grTop = readGuestU64(guest, base + 8n);
@@ -55,7 +55,7 @@ function createAarch64VaListReader(guest, vaListPtr) {
   return { nextGp };
 }
 
-function formatGuestPrintf(guest, fmtPtr, getArg) {
+export function formatGuestPrintf(guest, fmtPtr, getArg) {
   const fmt = readCString(guest, fmtPtr, 64 * 1024).bytes;
   let out = "";
   for (let i = 0; i < fmt.length; i++) {
@@ -115,7 +115,7 @@ function formatGuestPrintf(guest, fmtPtr, getArg) {
   return out;
 }
 
-function writeFormattedString(guest, dst, size, text) {
+export function writeFormattedString(guest, dst, size, text) {
   const bytes = Buffer.from(text, "utf8");
   if (size > 0 && dst !== 0n) {
     const n = Math.min(bytes.length, size - 1);

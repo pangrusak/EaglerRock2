@@ -157,6 +157,7 @@ export function createGuestExecutionRuntime({
       this.arg = arg;
       this.status = THREAD_READY;
       this.started = false;   // set once the thread's state area holds live registers
+      this.initialized = false; // spawned thread's state area has been primed from entryPoint
       this.callStack = [];    // shadow frames carried across a yield/resume
       this.exitCode = 0n;
       this.joinResolvers = [];
@@ -410,6 +411,13 @@ export function createGuestExecutionRuntime({
       currentThread = ctx;
     }
 
+    if (globalThis.process?.env?.LEMON_TRACE_INVOKE) {
+      const livePc = statePointer != null ? new DataView(memory.buffer).getBigUint64(statePointer + PC_OFFSET, true) : null;
+      console.log("[INVOKE] entry=0x" + asUint64(address, "Guest entrypoint").toString(16)
+        + " threadId=" + String(threadId) + " resuming=" + isResuming
+        + " statePc=" + (livePc == null ? "?" : "0x" + livePc.toString(16))
+        + " status=" + (ctx?.status ?? "?"));
+    }
     const pc = asUint64(address, "Guest entrypoint");
     const sp = stackPointer === null ? ensureStack().top : asUint64(stackPointer, "Guest stack pointer");
     invocationActive = true;
@@ -503,8 +511,11 @@ export function createGuestExecutionRuntime({
         currentThread = ctx;
         clearYield();
         let result;
-        if (wasReady && !ctx.entryPoint) {
-          // Main thread already initialized via invokeGuest
+        if (wasReady && (ctx.initialized || !ctx.entryPoint)) {
+          // Main thread already initialized via invokeGuest, or a spawned thread
+          // that already ran and was requeued after its time slice: its state
+          // area holds the live PC, so re-priming it from entryPoint would
+          // restart the thread from the top on every slice.
           result = await dispatcher.run(ctx.statePointer, {
             imports,
             createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
@@ -529,6 +540,7 @@ export function createGuestExecutionRuntime({
           regs.setBigUint64(ctx.statePointer + TPIDR_EL0_OFFSET, mapper.getTpidrEl0?.() ?? 0n, true);
           regs.setBigUint64(ctx.statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
           regs.setBigUint64(ctx.statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
+          ctx.initialized = true;
           statePointer = ctx.statePointer;
           try {
             result = await dispatcher.run(ctx.statePointer, {
