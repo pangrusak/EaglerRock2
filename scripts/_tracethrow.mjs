@@ -668,12 +668,12 @@ try{
     looperIdent = 102n;
     console.log("[probe] fabricated pollSource=0x"+looperSource.toString(16)+" process=0x"+(base+0x74b5bc8n).toString(16)+" msgpipeReadFd="+(readU32(mainApp+0x120n)??"?")+" writeFd="+(readU32(mainApp+0x124n)??"?"));
   }
-  for (const c of [10, 11, 1, 3, 6]) await queueAppCmd(c);
+  for (const c of [10, 11, 1, 3, 6, 4, 4]) await queueAppCmd(c);
   console.log("[probe] queued cmds, pendingIdents="+pendingIdents+" looperSource=0x"+looperSource.toString(16));
   // Single long invokeGuest on thread 1 (scheduler-spawned thread crashes on
   // TLS mismatch, run27). Cmd delivery happens host-side inside the pollOnce
   // import override (pre_exec effects on app+0x58/+0x38).
-  const result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 2000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+  const result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 8000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
   console.log("[probe] android_main finished yielded="+(result?.yielded)+" dispatches="+(result?.dispatches ?? "?"));
   console.log("ANDROID_MAIN_RETURNED");
   try {
@@ -695,8 +695,7 @@ try{
     console.log("[probe] REDRAW d="+rr.dispatches+" x0="+rr.value);
     // The render entry only enqueues WINDOW_REDRAW_NEEDED (cmd 4) on the msgpipe;
     // hand control back to android_main's loop so it drains the cmd and runs the frame.
-    const r2 = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 3000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
-    console.log("[probe] android_main #2 finished yielded="+(r2?.yielded)+" dispatches="+(r2?.dispatches));
+
     console.log("[probe] REDRAW result="+JSON.stringify(rr, (k,v)=>typeof v==="bigint"?v.toString():v));
   } catch (e) { console.log("[probe] REDRAW failed: "+(e?.message||e)); }
 }
