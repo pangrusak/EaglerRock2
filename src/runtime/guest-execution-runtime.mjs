@@ -464,6 +464,7 @@ export function createGuestExecutionRuntime({
   async function runScheduler(options = {}) {
     const maxTimeSlice = options.timeSlice ?? timeSlice;
     const maxTotalDispatches = options.maxTotalDispatches;
+    const onDispatch = options.onDispatch ?? null;
     let totalDispatches = 0;
     schedulerRunning = true;
     try {
@@ -484,6 +485,7 @@ export function createGuestExecutionRuntime({
             createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
             maxDispatches: maxTimeSlice,
             guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
+            onDispatch,
             shouldYield: () => yieldRequested
           });
         } else if (wasReady) {
@@ -508,6 +510,7 @@ export function createGuestExecutionRuntime({
               createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
               maxDispatches: maxTimeSlice,
               guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
+              onDispatch,
               shouldYield: () => yieldRequested
             });
           } catch (error) {
@@ -530,6 +533,7 @@ export function createGuestExecutionRuntime({
             createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
             maxDispatches: maxTimeSlice,
             guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
+            onDispatch,
             shouldYield: () => yieldRequested
           });
         }
