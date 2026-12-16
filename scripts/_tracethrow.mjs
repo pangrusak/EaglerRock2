@@ -460,7 +460,7 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
       const a=[0,1,2,3,4].map(i=>"0x"+ctx.getX(i).toString(16)).join(" ");
       const extra = (name==="openat"||name==="__openat"||name==="openat64"||name==="__openat_2"||name==="AAssetManager_open"||name==="AAsset_open") ? " path="+JSON.stringify(readC(ctx.getX(1)).slice(0,80))
         : (name==="fopen"||name==="fopen64"||name==="open"||name==="open64"||name==="__open_2") ? " path="+JSON.stringify(readC(ctx.getX(0)).slice(0,80)) : "";
-      if (!isMutex && !isCondWait) console.log("[IMP "+name+"] args "+a+extra+" lr=0x"+ctx.getX(30).toString(16));
+      if (!isMutex && !isCondWait && name !== "syscall") console.log("[IMP "+name+"] args "+a+extra+" lr=0x"+ctx.getX(30).toString(16));
       if (name === "pthread_create" && ctx.getX(2) === 0x70074b5a48n) gameActivityThreadStruct = ctx.getX(3);
       if (name === "read" && typeof cmdQueue !== "undefined" && cmdQueue.length && mainApp) {
         try {
@@ -499,7 +499,7 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
         }
       }
       if (name === "AAssetManager_fromJava") globalAssetManager = ctx.getX(0);
-      if (!isMutex && !isCondWait) console.log("[IMP "+name+"] -> x0=0x"+ctx.getX(0).toString(16));
+      if (!isMutex && !isCondWait && name !== "syscall") console.log("[IMP "+name+"] -> x0=0x"+ctx.getX(0).toString(16));
       return r;
     });
   }
