@@ -514,8 +514,10 @@ export function createGuestExecutionRuntime({
     if (process.env.LC_SCHED_TRACE) console.warn("[sched] enter ready=" + readyQueue.length + " blocked=" + blockedThreads.size + " budget=" + maxTotalDispatches);
     schedulerRunning = true;
     try {
+      let __schedIters = 0;
       while (readyQueue.length > 0) {
         const threadId = readyQueue.shift();
+        if (process.env.LC_SCHED_TRACE && (++__schedIters & 0x3f) === 0) console.warn("[sched-iter] " + __schedIters + " ready=" + readyQueue.length + " tid=" + threadId);
         const ctx = threads.get(threadId);
         if (!ctx || ctx.status === THREAD_TERMINATED) continue;
 
@@ -614,8 +616,16 @@ export function createGuestExecutionRuntime({
         }
 
         if (result.reason === "thread-yield") {
-          // Thread explicitly yielded (blocked on mutex/cond) - don't requeue
-          ctx.status = THREAD_BLOCKED;
+          // A guest yield is either a wait (the import handler already blocked
+          // the thread) or a voluntary reschedule (e.g. pthread_create, which
+          // must let the newly queued thread run before the caller spins on
+          // its state word). Only the former stays blocked.
+          if (ctx.status === THREAD_BLOCKED) {
+            // already in blockedThreads via blockThread()
+          } else {
+            ctx.status = THREAD_READY;
+            readyQueue.push(threadId);
+          }
         } else if (result.reason === "dispatch-budget") {
           // Time slice expired - requeue
           ctx.status = THREAD_READY;
@@ -823,6 +833,7 @@ export function createGuestExecutionRuntime({
     },
     spawnThread,
     runScheduler,
+    isSchedulerRunning: () => schedulerRunning,
     requestYield,
     blockThread,
     unblockThread,

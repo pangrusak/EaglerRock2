@@ -681,6 +681,13 @@ const __condWaitStubAsync = async (ctx) => {
         const arg = ctx.getX(3);
         const out = ctx.getX(0);
         logFileOutput(4, "[pthread_create] start=0x" + start.toString(16) + " arg=0x" + arg.toString(16));
+        // A thread spawned by a scheduler-run thread must get to run before the
+        // caller continues: the caller often busy-waits on the new thread's
+        // state word inside the same wasm call, and there is no preemption.
+        // Yield the caller (rescheduled, not blocked) once the spawn succeeds.
+        const yieldAfterSpawn = () => {
+          if (runtime.isSchedulerRunning?.()) runtime.requestYield();
+        };
         if (start === __gameActivityWorkerStart) {
           __gameActivityThreadStruct = arg;
           __markGameActivityReady();
@@ -691,6 +698,7 @@ const __condWaitStubAsync = async (ctx) => {
             const tid = __nextGuestTid++;
             runtime.spawnThread(start, arg);
             logFileOutput(4, "[pthread_create] spawned GameActivity worker tid=0x" + tid.toString(16) + " start=0x" + start.toString(16));
+            yieldAfterSpawn();
           } catch (e) {
             logFileOutput(4, "[pthread_create] GameActivity worker spawn failed: " + (e?.message || e));
           }
@@ -712,6 +720,7 @@ const __condWaitStubAsync = async (ctx) => {
         } catch {}
         logFileOutput(4, "[pthread_create] spawned thread tid=" + tid + " start=0x" + start.toString(16));
         ctx.setX(0, 0n);
+        yieldAfterSpawn();
       });
     }
     if (name === "pthread_cond_wait") {

@@ -293,3 +293,57 @@ test("a thread that returns from its entry runs exit cleanup exactly once", asyn
   assert.deepEqual(exited, [threadId]);
   runtime.close();
 });
+
+// A guest thread that calls pthread_create often busy-waits on the new
+// thread's state word inside a single non-returning wasm call. The spawner
+// must yield (and be requeued, not blocked) so the scheduler runs the newly
+// spawned thread before resuming the spawner.
+test("a spawned thread runs before the thread that spawned it resumes", async () => {
+  const start = 0x7000001000n;
+  const returnPc = 0x7000001004n;
+  const importAddress = 0x7000003000n;
+  const callManifest = {
+    format: "eaglerrock-wasm-dispatch-v1",
+    sharedMemory: true,
+    batches: [{ file: "call-import.wasm", start: "0x7000001000", end: "0x7000001008", functions: 2 }]
+  };
+  const runtime = createGuestExecutionRuntime({
+    initialMemoryPages: 16,
+    maximumMemoryPages: 16,
+    stackBytes: 4096,
+    guestMemoryBase: 0x7000000000n,
+    importStubs: [{ name: "spawn_import", address: "0x7000003000" }],
+    dispatchManifest: callManifest,
+    loadBytes: async () => callImportModule(start, returnPc, importAddress)
+  });
+  const order = [];
+  let sawSchedulerRunning = false;
+  let childTid = null;
+  runtime.registerImport(importAddress, guest => {
+    // Both threads start at the same entry and hit this import. First call:
+    // the parent spawns the child and yields. Second: the child runs to
+    // completion. Third: the parent resumes where it yielded.
+    if (order.length === 0) {
+      sawSchedulerRunning = runtime.isSchedulerRunning();
+      order.push("parent:spawn");
+      childTid = runtime.spawnThread(start, 0n);
+      runtime.requestYield();
+      return;
+    }
+    order.push("child:run:" + guest.threadId);
+    guest.setX(0, 77n);
+  }, "spawn_import");
+
+  const parentTid = runtime.spawnThread(start, 0n);
+  await runtime.runScheduler({ timeSlice: 100000 });
+  assert.equal(sawSchedulerRunning, true);
+  assert.ok(childTid !== null && childTid !== parentTid);
+  // The child ran its entry before the parent was allowed to continue (the
+  // parent's wasm call returns at returnPc and its entry then finishes).
+  assert.deepEqual(order, ["parent:spawn", "child:run:" + childTid]);
+  // The spawner was rescheduled, not blocked, and ran to completion.
+  assert.equal(runtime.getThreads().get(childTid).status, "terminated");
+  assert.equal(runtime.getThreads().get(parentTid).status, "terminated");
+  assert.equal(runtime.stats().blockedThreads, 0);
+  runtime.close();
+});
