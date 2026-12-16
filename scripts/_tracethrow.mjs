@@ -523,6 +523,16 @@ for (const [addr, nm] of runtime.runtime.importNames.entries()) {
   if (nm === "ALooper_pollOnce" || nm === "ALooper_pollAll") {
     runtime.runtime.imports.set(addr, async (ctx) => {
       const outIdent = ctx.getX(2), outData = ctx.getX(3);
+      if (!cmdQueue.length && looperLogCount < 40) {
+        try {
+          const c4 = runtime.guestMemory.readGuest(mainApp + 0xc4n, 4);
+          const c4v = new DataView(c4.buffer, c4.byteOffset, 4).getUint32(0, true);
+          let g = -1n;
+          try { const gb = runtime.guestMemory.readGuest(0x7014177b0n, 8); g = new DataView(gb.buffer, gb.byteOffset, 8).getBigUint64(0, true); } catch {}
+          console.log("[LOOPER] pollOnce empty app+0xc4="+c4v+" global14177b0=0x"+g.toString(16)+" mainApp=0x"+mainApp.toString(16));
+        } catch (e) { console.log("[LOOPER] gate read err "+e.message); }
+        looperLogCount++;
+      }
       if (pendingIdents > 0 && looperSource !== 0n) {
         pendingIdents--;
         const dc = cmdQueue.length ? cmdQueue[0] : -1;
