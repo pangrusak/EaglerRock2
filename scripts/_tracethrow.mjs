@@ -482,7 +482,7 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
       }
       if (name === "pthread_cond_wait") {
         if (mutexLogCount < 200) { console.log("[CONDWAIT] spurious return cond=0x"+ctx.getX(0).toString(16)+" mutex=0x"+ctx.getX(1).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); mutexLogCount++; if (mutexLogCount <= 3) walkStack(ctx, "condwait"); }
-        try { const cb = runtime.guestMemory.readGuest(ctx.getX(0) - 0x298n, 8); const cv0 = new DataView(cb.buffer, cb.byteOffset, 8).getBigUint64(0, true); const nb = new Uint8Array(8); new DataView(nb.buffer).setBigUint64(0, cv0 + 1n, true); runtime.guestMemory.writeGuest(ctx.getX(0) - 0x298n, nb); } catch {}
+        try { runtime.guestMemory.writeGuest(ctx.getX(0) - 0x298n, new Uint8Array(8)); } catch {}
         try { if (typeof cmdQueue !== "undefined" && !cmdQueue.length) { cmdQueue.push(4, 4, 4); console.log("[CONDWAIT] queued redraw cmds"); } } catch {}
         ctx.setX(0, 0n);
         return;
@@ -673,9 +673,16 @@ try{
   // Single long invokeGuest on thread 1 (scheduler-spawned thread crashes on
   // TLS mismatch, run27). Cmd delivery happens host-side inside the pollOnce
   // import override (pre_exec effects on app+0x58/+0x38).
-  const result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 10000000, yieldOnBudget: false, onDispatch: diagOnDispatch });
+  const result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 4000000, yieldOnBudget: false, onDispatch: diagOnDispatch });
   console.log("[probe] android_main finished yielded="+(result?.yielded)+" dispatches="+(result?.dispatches ?? "?"));
   console.log("ANDROID_MAIN_RETURNED");
+  try {
+    console.log("[probe] launched keys="+Object.keys(launched??{}).join(","));
+    let rr;
+    if (typeof launched?.onSurfaceRedrawNeededAsync === "function") rr = await launched.onSurfaceRedrawNeededAsync({ options:{ maxDispatches: 2000000 } });
+    else if (runtime.jniHost?.callRegisteredNativeAsync) rr = await runtime.jniHost.callRegisteredNativeAsync("com/google/androidgamesdk/GameActivity", "onSurfaceRedrawNeededNative", "(JLandroid/view/Surface;)V", launched?.activity ?? runtime.javaActivity ?? 0n, [launched.nativeCodeHandle ?? 0n, launched.surface ?? 0n]);
+    console.log("[probe] REDRAW result="+JSON.stringify(rr, (k,v)=>typeof v==="bigint"?v.toString():v));
+  } catch (e) { console.log("[probe] REDRAW failed: "+(e?.message||e)); }
 }
 catch(e){
   androidMainCrashes++;
