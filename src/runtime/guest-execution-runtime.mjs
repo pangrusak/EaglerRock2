@@ -392,6 +392,16 @@ export function createGuestExecutionRuntime({
         statePointer = ctx.statePointer;
         ctx.status = THREAD_RUNNING;
         currentThread = ctx;
+      } else if (!ctx) {
+        // An explicit thread id that has no context yet is a fresh call, not a
+        // resume: give it its own register state and stack so it cannot
+        // clobber the suspended main thread (its PC and LR would be lost).
+        ctx = new ThreadContext(key, allocateThreadState(), allocateThreadStack(), address, args[0] ?? 0n);
+        ctx.started = true;
+        ctx.status = THREAD_RUNNING;
+        threads.set(key, ctx);
+        statePointer = ctx.statePointer;
+        currentThread = ctx;
       }
     } else if (threads.has(1)) {
       statePointer = threads.get(1).statePointer;
@@ -454,7 +464,9 @@ export function createGuestExecutionRuntime({
           + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + (result.pltProbe ? ", pltProbe=" + JSON.stringify(result.pltProbe) : "") + ")");
       }
 
-      if (ctx) ctx.status = THREAD_TERMINATED;
+      if (ctx) {
+        ctx.status = THREAD_TERMINATED;
+      }
       invocationCount++;
       return Object.freeze({
         x0: readRegister(0),

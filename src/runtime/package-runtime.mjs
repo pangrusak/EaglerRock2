@@ -378,13 +378,19 @@ export async function createPackagedGuestRuntime({
     const result = await runtime.callGuestFunction(BigInt(address), args);
     return Object.freeze({ value: result.x0, dispatches: result.dispatches, result });
   };
-  jniHost.callRegisteredNativeAsync = async (className, methodName, signature, receiver, args = []) => {
+  jniHost.callRegisteredNativeAsync = async (className, methodName, signature, receiver, args = [], options = {}) => {
+    const threadId = typeof options === "bigint" || typeof options === "number"
+      ? options : (options?.threadId ?? null);
     const methods = jniRuntime.registeredNatives.get(className);
     const method = Array.isArray(methods)
       ? methods.find(item => item.name === methodName && item.signature === signature) : null;
     if (!method) throw new Error("APK has not registered native method " + className + "." + methodName + signature);
+    // A JNI entry can arrive while a guest thread is suspended mid-call; without
+    // an explicit id the call would run in that thread's register state and
+    // destroy its saved pc/lr, so callers give their own dedicated id.
     const result = await runtime.invokeGuest(method.address, {
-      args: [jniRuntime.jniEnvPointer, BigInt(receiver), ...args]
+      args: [jniRuntime.jniEnvPointer, BigInt(receiver), ...args],
+      ...(threadId == null ? {} : { threadId })
     });
     return Object.freeze({ value: result.x0, dispatches: result.dispatches, result });
   };
