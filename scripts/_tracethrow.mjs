@@ -462,6 +462,12 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
         : (name==="fopen"||name==="fopen64"||name==="open"||name==="open64"||name==="__open_2") ? " path="+JSON.stringify(readC(ctx.getX(0)).slice(0,80)) : "";
       if (!isMutex && !isCondWait && name !== "syscall") console.log("[IMP "+name+"] args "+a+extra+" lr=0x"+ctx.getX(30).toString(16));
       if (name === "pthread_create" && ctx.getX(2) === 0x70074b5a48n) gameActivityThreadStruct = ctx.getX(3);
+      if (name === "read" && typeof cmdQueue !== "undefined" && mainApp) {
+        try {
+          const rfd0 = readU32(mainApp + 0x120n);
+          if (!cmdQueue.length && rfd0 !== null && ctx.getX(0) === BigInt(rfd0)) { ctx.setX(0, 0n); return; }
+        } catch {}
+      }
       if (name === "read" && typeof cmdQueue !== "undefined" && cmdQueue.length && mainApp) {
         try {
           const rfd = readU32(mainApp + 0x120n);
@@ -538,7 +544,7 @@ for (const [addr, nm] of runtime.runtime.importNames.entries()) {
           console.log("[LOOPER] pollOnce empty app+0xc4="+c4v+" global14177b0=0x"+g.toString(16)+" mainApp=0x"+mainApp.toString(16));
         } catch (e) { console.log("[LOOPER] gate read err "+e.message); }
       }
-      if (pendingIdents > 0 && looperSource !== 0n) {
+      if (cmdQueue.length && looperSource !== 0n) {
         pendingIdents--;
         const dc = cmdQueue.length ? cmdQueue[0] : -1;
         if (dc >= 0) deliveredCmds.push(dc);
