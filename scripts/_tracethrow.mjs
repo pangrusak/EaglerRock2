@@ -424,6 +424,23 @@ runtime.runtime.registerFunctionOverride(BigInt("0x700119808b0"), async (ctx)=>{
   ctx.setX(0, 0n);
   return { continue: false };
 });
+
+// Observe trap block in find (0x11982ba0): log vector entries to see why null.
+let findTrapLog = 0;
+runtime.runtime.registerFunctionOverride(BigInt("0x7011982ba0"), async (ctx)=>{
+  if (findTrapLog < 40) {
+    try {
+      const x21=ctx.getX(21), x22=ctx.getX(22), x0=ctx.getX(0);
+      const rd=(a,n)=>runtime.guestMemory.readGuest(a,n);
+      const u64=(a)=>{const b=rd(a,8); return b?new DataView(b.buffer,b.byteOffset,8).getBigUint64(0,true):0n;};
+      let ents=[];
+      for(let k=0n;k<6n && x21+k*8n<x22;k++) ents.push("0x"+u64(x21+k*8n).toString(16));
+      console.log("[FINDTRAP] x0=0x"+x0.toString(16)+" x21=0x"+x21.toString(16)+" x22=0x"+x22.toString(16)+" n="+((x22-x21)/8n)+" ents="+ents.join(","));
+    } catch(e) { console.log("[FINDTRAP] err "+e.message); }
+    findTrapLog++;
+  }
+  return { continue: true };
+});
 let globalAssetManager = 0n;
 let gameActivityThreadStruct = 0n;
 let mutexLogCount = 0;
