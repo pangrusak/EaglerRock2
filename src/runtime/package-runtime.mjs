@@ -149,6 +149,7 @@ export async function createPackagedGuestRuntime({
     // Each guest thread gets a private static-TLS block with the same layout as
     // the main thread's, so `mrs tpidr_el0` resolves to that thread's canary,
     // errno and static TLS variables instead of the main thread's.
+    onThreadExit: threadId => __releaseThreadResources(threadId),
     allocateThreadTls: () => {
       const pointer = guestMemory.allocateRuntime(tls.size, tls.alignment, "thread-tls");
       guestMemory.writeGuest(pointer, new Uint8Array(tls.size));
@@ -547,6 +548,43 @@ export async function createPackagedGuestRuntime({
   // mutex again when it resumes, so remember which mutex each waiter released.
   const condWaitMutex = new Map(); // threadId -> guestAddress
   const __pendingAppCmds = [];
+  // A thread that dies still holds whatever it locked. Without this, peers wait
+  // forever on a mutex whose owner no longer exists (seen as tid 2 pinned in
+  // android_app_write_cmd's app+0xc8 lock after tid 1 terminated).
+  // Hand a freed mutex to the next live waiter; skip threads that died while
+  // queued so a lock can never end up owned by a thread that will not run.
+  function __grantMutex(m) {
+    while (m.waiters.size) {
+      const next = m.waiters.values().next().value;
+      m.waiters.delete(next);
+      if (__isDeadThread(next)) continue;
+      m.owner = next;
+      m.recursion = 0;
+      runtime.unblockThread(next);
+      return true;
+    }
+    m.owner = null;
+    m.recursion = 0;
+    return false;
+  }
+  function __isDeadThread(tid) {
+    const tc = runtime.getThreads().get(tid);
+    return !tc || tc.status === "terminated";
+  }
+  function __releaseThreadResources(threadId) {
+    if (process.env.LC_MUTEX_DEBUG) logFileOutput(4, "[THEXIT] tid=" + threadId + " condMutex=" + (condWaitMutex.has(threadId) ? "0x" + condWaitMutex.get(threadId).toString(16) : "none"));
+    for (const m of mutexes.values()) {
+      m.waiters.delete(threadId);
+      while (m.waiters.size) {
+        const next = m.waiters.values().next().value;
+        if (!__isDeadThread(next)) break;
+        m.waiters.delete(next);
+      }
+      if (m.owner !== threadId) continue;
+      __grantMutex(m);
+    }
+    condWaitMutex.delete(threadId);
+  }
   const __appPreExec  = 0x7000000000n + 0x74b45c8n;
   const __appPostExec = 0x7000000000n + 0x74b46b4n;
   async function __drainAppCmds(ctx) {
@@ -569,30 +607,31 @@ export async function createPackagedGuestRuntime({
     }
     return did;
   }
+  
   function __reacquireCondMutex(tid) {
     const mutexPtr = condWaitMutex.get(tid);
     if (mutexPtr === undefined) return;
     condWaitMutex.delete(tid);
     const m = mutexes.get(mutexPtr);
     if (!m) return;
+    if (process.env.LC_MUTEX_DEBUG) {
+      const tc = runtime.getThreads().get(tid);
+      logFileOutput(4, "[REACQ] tid=" + tid + " ptr=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " status=" + (tc?.status));
+    }
+    const tc = runtime.getThreads().get(tid);
+    if (!tc || tc.status === "terminated") return; // a dead thread must not take the mutex
     if (m.owner === null || m.owner === tid) { m.owner = tid; m.recursion = 0; }
     else m.waiters.add(tid);
   }
-  const __condWaitStubAsync = async (ctx) => {
+const __condWaitStubAsync = async (ctx) => {
     const tid = ctx.threadId;
     const condPtr = ctx.getX(0);
     const mutexPtr = ctx.getX(1);
     // Release the mutex while waiting
     const m = mutexes.get(mutexPtr);
+    if (process.env.LC_MUTEX_DEBUG) logFileOutput(4, "[COND-DBG] wait tid=" + tid + " cond=0x" + condPtr.toString(16) + " mutex=0x" + mutexPtr.toString(16) + " owner=" + (m ? m.owner : "none"));
     if (m && m.owner === tid) {
-      m.owner = null;
-      m.recursion = 0;
-      const waiter = m.waiters.values().next().value;
-      if (waiter !== undefined) {
-        m.waiters.delete(waiter);
-        m.owner = waiter;
-        runtime.unblockThread(waiter);
-      }
+      __grantMutex(m);
     }
     // Block on cond var until signaled
     condWaitMutex.set(tid, mutexPtr);
@@ -606,14 +645,7 @@ export async function createPackagedGuestRuntime({
     const mutexPtr = ctx.getX(1);
     const m = mutexes.get(mutexPtr);
     if (m && m.owner === tid) {
-      m.owner = null;
-      m.recursion = 0;
-      const waiter = m.waiters.values().next().value;
-      if (waiter !== undefined) {
-        m.waiters.delete(waiter);
-        m.owner = waiter;
-        runtime.unblockThread(waiter);
-      }
+      __grantMutex(m);
     }
     // Timed wait: return ETIMEDOUT so the game's timeout loop exits. POSIX
     // returns still holding the mutex, so take it back before returning.
@@ -696,6 +728,7 @@ export async function createPackagedGuestRuntime({
           return;
         }
         runtime.blockThread(tid, "mutex-contended", mutexPtr);
+        if (process.env.LC_MUTEX_DEBUG) logFileOutput(4, "[MUTEX-DBG] block tid=" + tid + " ptr=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " rec=" + m.recursion + " lr=0x" + ctx.getX(30).toString(16));
         m.waiters.add(tid);
         runtime.requestYield();
         ctx.setX(0, 0n);
@@ -1034,7 +1067,12 @@ export async function createPackagedGuestRuntime({
       const appPostExec = 0x7000000000n + 0x74b46b4n;
       const appSetState = 0x7000000000n + 0x74b4840n; // best-effort; may differ, guarded
       const origWrite = null;
-      try {
+      // The guest's own android_app_write_cmd only needs a working msgpipe
+      // (write rfd=9/wfd=10 into the bionic pipe). Emulating it hides the real
+      // pipeline, so allow callers to opt out and take the genuine path.
+      const emulateWriteCmd = options.emulateAppCommands !== false;
+      if (!emulateWriteCmd) { /* real guest write_cmd writes into the msgpipe */ }
+      else try {
         runtime.registerFunctionOverride(appWriteCmd, (ctx) => {
           const app = ctx.getX(0);
           const cmd = ctx.getX(1);
@@ -1055,7 +1093,7 @@ export async function createPackagedGuestRuntime({
       launched = await gameActivity.launchAsync({ width, height, format, focused, options: { ...options, maxDispatches: Math.min(Number(options.maxDispatches ?? 500000), 500000) } });
 
       // Single-thread harness: try to drive worker to process window/init commands for first frame.
-      if (__gameActivityThreadStruct) {
+      if (__gameActivityThreadStruct && emulateWriteCmd) {
         try {
           const cmds = [10,11,1,6,3]; // START,RESUME,INIT_WINDOW,GAINED_FOCUS,WINDOW_RESIZED (guess)
           for (const cmd of cmds) {

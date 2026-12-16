@@ -502,12 +502,9 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
         : (name==="fopen"||name==="fopen64"||name==="open"||name==="open64"||name==="__open_2") ? " path="+JSON.stringify(readC(ctx.getX(0)).slice(0,80)) : "";
       if (!isMutex && !isCondWait && name !== "syscall") console.log("[IMP "+name+"] args "+a+extra+" lr=0x"+ctx.getX(30).toString(16));
       if (name === "pthread_create" && ctx.getX(2) === 0x70074b5a48n) gameActivityThreadStruct = ctx.getX(3);
-      if (name === "read" && typeof cmdQueue !== "undefined" && mainApp) {
-        try {
-          const rfd0 = readU32(mainApp + 0x120n);
-          if (!cmdQueue.length && rfd0 !== null && ctx.getX(0) === BigInt(rfd0)) { ctx.setX(0, 0n); return; }
-        } catch {}
-      }
+      // No read() intercept: the guest msgpipe read must hit the real bionic
+      // pipe so ALooper readiness and process_cmd work as on device.
+      // Returning EOF here previously made every pollOnce look like a timeout.
       if (name === "read" && typeof cmdQueue !== "undefined" && cmdQueue.length && mainApp) {
         try {
           const rfd = readU32(mainApp + 0x120n);
@@ -618,7 +615,7 @@ runtime.runtime.registerFunctionOverride(0x7001f5fafb, async (ctx)=>{
 const diagRing=[];
 await runtime.invokeJniOnLoad();
 await runtime.initializeGameActivity();
-const launched = await runtime.launchGameActivity({ width:960,height:540,format:1,focused:true,options:{maxDispatches:500000} });
+const launched = await runtime.launchGameActivity({ width:960,height:540,format:1,focused:true,options:{maxDispatches:500000,emulateAppCommands:false} });
 console.log("[probe] launched window=0x"+(launched?.window?.toString(16) ?? "?")+" surface=0x"+(launched?.surface?.toString(16) ?? "?"));
 // Build a plausible android_app/activity pair for the manual android_main invocation:
 // product setter patch expects app+0x10 -> activity-like struct with +0x20 = internalDataPath.
@@ -806,7 +803,7 @@ try { console.log("[probe] stats "+JSON.stringify(runtime.stats().dispatcher)); 
     for (let post = 0; post < 400 && Date.now() < PUMP_DEADLINE; post++) {
       const r = { yielded: true, dispatches: 0 };
       const sched = await runtime.runScheduler({ timeSlice: 400000, maxTotalDispatches: 400000, onDispatch: diagOnDispatch });
-      console.log("[probe] post-redraw pump "+post+" yielded="+r.yielded+" disp="+r.dispatches+" schedDisp="+(sched?.dispatches ?? 0)+" rem="+sched?.remainingThreads);
+      console.log("[probe] post-redraw pump "+post+" schedDisp="+(sched?.totalDispatches ?? 0)+" rem="+sched?.threadsRemaining);
       { const st=runtime.runtime.stats();
         const ths=[...runtime.runtime.getThreads().entries()].map(([id,c])=>id+":"+c.status+(c.initialized?"i":"")+" pc=0x"+BigInt(c.statePointer!==undefined?0n:0n).toString(16));
         const info=[...runtime.runtime.getThreads().entries()].map(([id,c])=>{

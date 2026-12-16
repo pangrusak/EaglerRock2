@@ -46,7 +46,8 @@ export function createGuestExecutionRuntime({
   sharedImportNames = null,
   threadContext = null,
   threadPointer = null,
-  allocateThreadTls = null
+  allocateThreadTls = null,
+  onThreadExit = null
 } = {}) {
   if (memory === null) {
     if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 1
@@ -240,6 +241,9 @@ export function createGuestExecutionRuntime({
   function terminateThread(threadId, exitCode = 0n) {
     const ctx = threads.get(threadId);
     if (!ctx) return false;
+    // A dying thread must release what it owns, or peers block forever on a
+    // mutex whose owner is gone.
+    if (typeof onThreadExit === "function") { try { onThreadExit(threadId); } catch {} }
     ctx.status = THREAD_TERMINATED;
     ctx.exitCode = exitCode;
     blockedThreads.delete(threadId);
@@ -476,7 +480,11 @@ export function createGuestExecutionRuntime({
           + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + (result.pltProbe ? ", pltProbe=" + JSON.stringify(result.pltProbe) : "") + ")");
       }
 
-      if (ctx) {
+      // A clean return means this thread's entry function is done, so it is
+      // exiting. Run the same exit cleanup the scheduler does, otherwise the
+      // mutexes it held stay owned by a thread that will never run again.
+      if (ctx && ctx.status !== THREAD_TERMINATED) {
+        if (typeof onThreadExit === "function") { try { onThreadExit(ctx.threadId); } catch {} }
         ctx.status = THREAD_TERMINATED;
       }
       invocationCount++;

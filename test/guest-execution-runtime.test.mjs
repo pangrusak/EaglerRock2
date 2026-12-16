@@ -272,3 +272,24 @@ test("resumes a spawned thread from its yielded pc instead of re-running its ent
   runtime.close();
   void threadId; void ctx;
 });
+
+test("a thread that returns from its entry runs exit cleanup exactly once", async () => {
+  const exited = [];
+  const runtime = createGuestExecutionRuntime({
+    initialMemoryPages: 16,
+    maximumMemoryPages: 16,
+    stackBytes: 4096,
+    guestMemoryBase: 0x7000000000n,
+    dispatchManifest: resumeManifest,
+    loadBytes: async () => yieldingRunModule(),
+    onThreadExit: threadId => exited.push(threadId)
+  });
+  const threadId = runtime.spawnThread(0x7000001000n, 0n);
+  await runtime.runScheduler({ timeSlice: 1 });
+  assert.deepEqual(exited, [threadId]);
+  assert.equal(runtime.getThreads().get(threadId).status, "terminated");
+  // The scheduler must not terminate a thread twice.
+  await runtime.runScheduler({ timeSlice: 1 });
+  assert.deepEqual(exited, [threadId]);
+  runtime.close();
+});
