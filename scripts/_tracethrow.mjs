@@ -430,7 +430,7 @@ runtime.runtime.registerFunctionOverride(BigInt("0x700119808b0"), async (ctx)=>{
 // find's prologue frame (x29/x30 at [sp], x23 +0x10, x22 +0x20, x21 +0x28,
 // x20 +0x30, x19 +0x38; frame size 0x40).
 let findTrapLog = 0;
-runtime.runtime.registerFunctionOverride(BigInt("0x7011982ba0"), async (ctx)=>{
+for (const findPc of [BigInt("0x7011982ba0"), BigInt("0x7011982b44"), BigInt("0x7011982b98")]) runtime.runtime.registerFunctionOverride(findPc, async (ctx)=>{
   try {
     const sp = ctx.getX(31);
     const rd64 = (a) => { const b = ctx.readGuest(a,8); return new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0,true); };
