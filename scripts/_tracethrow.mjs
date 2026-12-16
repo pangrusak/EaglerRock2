@@ -564,6 +564,16 @@ try{
   // Queue lifecycle cmds into the real msgpipe; pollOnce override hands each
   // to the glue's pollSource process fn: START=10 RESUME=11 INIT_WINDOW=1
   // WINDOW_RESIZED=3 GAINED_FOCUS=6.
+  // The guest worker that registers the real msgpipe pollSource has not run,
+  // so fabricate one: glue calls [source+0x10](app) which is the game's own
+  // process_cmd fn (reads one cmd byte from fd at app+0x120, returns cmd).
+  if (looperSource === 0n) {
+    looperSource = gm.allocateRuntime(32, 8, "probe-cmd-pollsource");
+    put64(looperSource, 102n);
+    put64(looperSource + 0x10n, base + 0x74b4510n);
+    looperIdent = 102n;
+    console.log("[probe] fabricated pollSource=0x"+looperSource.toString(16)+" process=0x"+(base+0x74b4510n).toString(16)+" msgpipeReadFd="+(readU32(mainApp+0x120n)??"?")+" writeFd="+(readU32(mainApp+0x124n)??"?"));
+  }
   for (const c of [10, 11, 1, 3, 6]) await queueAppCmd(c);
   console.log("[probe] queued cmds, pendingIdents="+pendingIdents+" looperSource=0x"+looperSource.toString(16));
   let result = await runtime.runtime.invokeGuest(base+0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 10000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
