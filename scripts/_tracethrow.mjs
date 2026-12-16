@@ -466,7 +466,13 @@ for (const [addr, nm] of runtime.runtime.importNames.entries()) {
         try { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, looperSource, true); runtime.guestMemory.writeGuest(outData, b); } catch (e) { console.log("[LOOPER] outData write err "+e.message); }
         try { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, Number(looperIdent & 0xffffffffn), true); runtime.guestMemory.writeGuest(outIdent, b); } catch (e) { console.log("[LOOPER] outIdent write err "+e.message); }
         if (dc >= 0 && mainApp) {
+          let nestedOk = false;
           try {
+            const wr = await runtime.runtime.callGuestFunction(base + 0x74b4754n, [mainApp, BigInt(dc)]);
+            nestedOk = true;
+            console.log("[LOOPER] nested write_cmd cmd="+dc+" dispatches="+wr.dispatches+" x0=0x"+BigInt(wr.x0).toString(16));
+          } catch (e) { console.log("[LOOPER] nested write_cmd failed cmd="+dc+" err="+e.message); }
+          if (!nestedOk) try {
             const gm2 = runtime.guestMemory;
             const b4 = new Uint8Array(4); new DataView(b4.buffer).setUint32(0, dc, true);
             gm2.writeGuest(mainApp + 0x58n, b4);
@@ -587,9 +593,9 @@ try{
   if (looperSource === 0n) {
     looperSource = gm.allocateRuntime(32, 8, "probe-cmd-pollsource");
     put64(looperSource, 102n);
-    put64(looperSource + 0x10n, base + 0x74b4510n);
+    put64(looperSource + 0x10n, base + 0x74b5bc8n);
     looperIdent = 102n;
-    console.log("[probe] fabricated pollSource=0x"+looperSource.toString(16)+" process=0x"+(base+0x74b4510n).toString(16)+" msgpipeReadFd="+(readU32(mainApp+0x120n)??"?")+" writeFd="+(readU32(mainApp+0x124n)??"?"));
+    console.log("[probe] fabricated pollSource=0x"+looperSource.toString(16)+" process=0x"+(base+0x74b5bc8n).toString(16)+" msgpipeReadFd="+(readU32(mainApp+0x120n)??"?")+" writeFd="+(readU32(mainApp+0x124n)??"?"));
   }
   for (const c of [10, 11, 1, 3, 6]) await queueAppCmd(c);
   console.log("[probe] queued cmds, pendingIdents="+pendingIdents+" looperSource=0x"+looperSource.toString(16));
