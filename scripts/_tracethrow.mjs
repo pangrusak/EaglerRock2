@@ -393,7 +393,7 @@ runtime.runtime.registerFunctionOverride(BigInt("0x70135fd3f0"), async (ctx)=>{
 // String-vector find at 0x70011982a9c traps on null entries after INIT_WINDOW.
 // Emulate: skip nulls, compare SSO strings.
 let findLogCount = 0;
-runtime.runtime.registerFunctionOverride(BigInt("0x70011982a9c"), async (ctx)=>{
+runtime.runtime.registerFunctionOverride(BigInt("0x700119808b0"), async (ctx)=>{
   const rd = (a,n) => runtime.guestMemory.readGuest(a, n);
   const u64 = (a) => { const b = rd(a,8); return b ? new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0,true) : 0n; };
   const parseStr = (sp) => {
@@ -404,6 +404,7 @@ runtime.runtime.registerFunctionOverride(BigInt("0x70011982a9c"), async (ctx)=>{
   try {
     const vecObj = ctx.getX(0), tgt = ctx.getX(1);
     const begin = u64(vecObj+0x20n), end = u64(vecObj+0x28n);
+    const initFlag = rd(vecObj+0x68n,4) ? new DataView(rd(vecObj+0x68n,4).buffer, rd(vecObj+0x68n,4).byteOffset,4).getInt32(0,true) : -99;
     const t = parseStr(tgt);
     const tStr = Buffer.from(t.bytes||[]).toString("utf8",0,Math.min(t.len,40));
     let nulls = 0, total = 0;
@@ -414,11 +415,11 @@ runtime.runtime.registerFunctionOverride(BigInt("0x70011982a9c"), async (ctx)=>{
       const es = parseStr(entry+8n);
       if (es.len === t.len && Buffer.compare(Buffer.from(es.bytes||[]), Buffer.from(t.bytes||[])) === 0) {
         ctx.setX(0, entry);
-        if (findLogCount < 30) { console.log("[FIND] hit vec=0x"+vecObj.toString(16)+" n="+total+" nulls="+nulls+" target="+JSON.stringify(tStr)); findLogCount++; }
+        if (findLogCount < 30) { console.log("[FIND] hit initFlag="+initFlag+" vec=0x"+vecObj.toString(16)+" n="+total+" nulls="+nulls+" target="+JSON.stringify(tStr)); findLogCount++; }
         return { continue: false };
       }
     }
-    if (findLogCount < 30) { console.log("[FIND] miss vec=0x"+vecObj.toString(16)+" total="+total+" nulls="+nulls+" target="+JSON.stringify(tStr)); findLogCount++; }
+    if (findLogCount < 30) { console.log("[FIND] miss initFlag="+initFlag+" vec=0x"+vecObj.toString(16)+" begin=0x"+begin.toString(16)+" end=0x"+end.toString(16)+" total="+total+" nulls="+nulls+" target="+JSON.stringify(tStr)); findLogCount++; }
   } catch (e) { if (findLogCount < 30) { console.log("[FIND] err "+e.message); findLogCount++; } }
   ctx.setX(0, 0n);
   return { continue: false };
