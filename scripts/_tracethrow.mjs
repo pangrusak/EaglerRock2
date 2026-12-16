@@ -474,6 +474,11 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
           }
         } catch (e) { console.log("[LOOPER] read-intercept err "+e.message); }
       }
+      if (name === "pthread_cond_wait") {
+        if (mutexLogCount < 200) { console.log("[CONDWAIT] spurious return cond=0x"+ctx.getX(0).toString(16)+" mutex=0x"+ctx.getX(1).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); mutexLogCount++; }
+        ctx.setX(0, 0n);
+        return;
+      }
       const r = await orig(ctx);
       const result = ctx.getX(0);
       if (isMutex || isCondWait) {
@@ -523,7 +528,7 @@ for (const [addr, nm] of runtime.runtime.importNames.entries()) {
   if (nm === "ALooper_pollOnce" || nm === "ALooper_pollAll") {
     runtime.runtime.imports.set(addr, async (ctx) => {
       const outIdent = ctx.getX(2), outData = ctx.getX(3);
-      if (!cmdQueue.length && looperLogCount < 40) {
+      if (!cmdQueue.length && deliveredCmds.length >= 5 && (globalThis.__gateLog = (globalThis.__gateLog||0)+1) <= 5) {
         try {
           const c4 = runtime.guestMemory.readGuest(mainApp + 0xc4n, 4);
           const c4v = new DataView(c4.buffer, c4.byteOffset, 4).getUint32(0, true);
@@ -531,7 +536,6 @@ for (const [addr, nm] of runtime.runtime.importNames.entries()) {
           try { const gb = runtime.guestMemory.readGuest(0x7014177b0n, 8); g = new DataView(gb.buffer, gb.byteOffset, 8).getBigUint64(0, true); } catch {}
           console.log("[LOOPER] pollOnce empty app+0xc4="+c4v+" global14177b0=0x"+g.toString(16)+" mainApp=0x"+mainApp.toString(16));
         } catch (e) { console.log("[LOOPER] gate read err "+e.message); }
-        looperLogCount++;
       }
       if (pendingIdents > 0 && looperSource !== 0n) {
         pendingIdents--;
