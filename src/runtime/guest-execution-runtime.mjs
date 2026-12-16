@@ -156,6 +156,8 @@ export function createGuestExecutionRuntime({
       this.entryPoint = entryPoint;
       this.arg = arg;
       this.status = THREAD_READY;
+      this.started = false;   // set once the thread's state area holds live registers
+      this.callStack = [];    // shadow frames carried across a yield/resume
       this.exitCode = 0n;
       this.joinResolvers = [];
       this.blockReason = null;
@@ -376,8 +378,16 @@ export function createGuestExecutionRuntime({
     let isResuming = false;
 
     if (threadId !== null && threadId !== undefined) {
-      ctx = threads.get(threadId);
-      if (ctx) {
+      // Thread ids are numbers; a BigInt id (natural for a 64-bit guest) must
+      // still resolve, or the thread silently restarts from its entrypoint
+      // instead of resuming where it yielded.
+      const key = typeof threadId === "bigint" ? Number(threadId) : threadId;
+      ctx = threads.get(key);
+      // Resume only a thread whose state area holds a live PC. A thread that
+      // already returned sits on the return sentinel, and resuming it there
+      // faults as an unmapped pc instead of starting the entrypoint again.
+      if (ctx && ctx.started && ctx.status !== THREAD_TERMINATED
+        && new DataView(memory.buffer).getBigUint64(ctx.statePointer + PC_OFFSET, true) !== 0xfffffffffffffff0n) {
         isResuming = true;
         statePointer = ctx.statePointer;
         ctx.status = THREAD_RUNNING;
@@ -412,6 +422,7 @@ export function createGuestExecutionRuntime({
       }
 
       if (ctx) {
+        ctx.started = true;
         ctx.status = THREAD_RUNNING;
         currentThread = ctx;
       }
@@ -423,7 +434,8 @@ export function createGuestExecutionRuntime({
         onDispatch,
         maxDispatches,
         guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
-        shouldYield: () => yieldRequested
+        shouldYield: () => yieldRequested,
+        initialCallStack: ctx?.callStack ?? null
       });
 
       if (result.reason === "thread-yield") {
@@ -442,6 +454,7 @@ export function createGuestExecutionRuntime({
           + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + (result.pltProbe ? ", pltProbe=" + JSON.stringify(result.pltProbe) : "") + ")");
       }
 
+      if (ctx) ctx.status = THREAD_TERMINATED;
       invocationCount++;
       return Object.freeze({
         x0: readRegister(0),
@@ -486,7 +499,8 @@ export function createGuestExecutionRuntime({
             maxDispatches: maxTimeSlice,
             guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
             onDispatch,
-            shouldYield: () => yieldRequested
+            shouldYield: () => yieldRequested,
+            initialCallStack: ctx.callStack
           });
         } else if (wasReady) {
           // First run of a spawned thread - initialize state
@@ -534,7 +548,8 @@ export function createGuestExecutionRuntime({
             maxDispatches: maxTimeSlice,
             guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
             onDispatch,
-            shouldYield: () => yieldRequested
+            shouldYield: () => yieldRequested,
+            initialCallStack: ctx.callStack
           });
         }
 

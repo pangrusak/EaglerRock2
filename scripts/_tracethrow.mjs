@@ -651,8 +651,10 @@ async function queueAppCmd(cmd) {
 }
 let hb=0;
 const pcHist=new Map();
-const diagOnDispatch=(d)=>{ hb++; const pk=d.pc.toString(16); pcHist.set(pk,(pcHist.get(pk)||0)+1); diagRing.push("d="+d.dispatches+" pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" depth="+d.callDepth); if(diagRing.length>300) diagRing.shift(); if((d.pc & 3n)!==0n){ console.log("[UNALIGNED_PC] pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" dispatches="+d.dispatches+"\n"+diagRing.join("\n")); diagRing.length=0; } if((hb%250000)===0){ console.log("[HB] dispatches="+d.dispatches+" pc=0x"+pk+" depth="+d.callDepth); const top=[...pcHist.entries()].sort((a,b)=>b[1]-a[1]).slice(0,8); console.log("[HB_TOP] "+top.map(([k,v])=>"0x"+k+"x"+v).join(" ")); pcHist.clear(); } };
+const diagOnDispatch=(d)=>{ hb++; lastPc=d.pc; lastDisp=d.dispatches; lastLr=d.lr??0n; if((hb&0x3f)!==0) return; const pk=d.pc.toString(16); pcHist.set(pk,(pcHist.get(pk)||0)+1); diagRing.push("d="+d.dispatches+" pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" depth="+d.callDepth); if(diagRing.length>300) diagRing.shift(); if((d.pc & 3n)!==0n){ console.log("[UNALIGNED_PC] pc=0x"+pk+" lr=0x"+(d.lr??0n).toString(16)+" dispatches="+d.dispatches+"\n"+diagRing.join("\n")); diagRing.length=0; } if((hb%250000)===0){ console.log("[HB] dispatches="+d.dispatches+" pc=0x"+pk+" depth="+d.callDepth); const top=[...pcHist.entries()].sort((a,b)=>b[1]-a[1]).slice(0,8); console.log("[HB_TOP] "+top.map(([k,v])=>"0x"+k+"x"+v).join(" ")); pcHist.clear(); } };
 let androidMainYields = 0;
+let lastPc = 0n, lastDisp = 0, lastLr = 0n;
+setInterval(()=>{ console.log("[WATCH] disp="+lastDisp+" pc=0x"+lastPc.toString(16)+" lr=0x"+lastLr.toString(16)); }, 20000).unref();
 let androidMainCrashes = 0;
 try{
   // Queue lifecycle cmds into the real msgpipe; pollOnce override hands each
@@ -673,7 +675,26 @@ try{
   // Single long invokeGuest on thread 1 (scheduler-spawned thread crashes on
   // TLS mismatch, run27). Cmd delivery happens host-side inside the pollOnce
   // import override (pre_exec effects on app+0x58/+0x38).
-  const result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 8000000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+  // android_main and the GameActivity worker both run as guest threads; the worker
+  // is spawned from inside android_main, so android_main must be time-sliced for
+  // the worker to ever execute (the redraw/cmd loop lives in the worker).
+  let result = null, slices = 0, totalDisp = 0;
+  const T0=Date.now(); console.log("[probe] T+0ms invoke start");
+  for (; slices < 40; slices++) {
+    result = await runtime.runtime.invokeGuest(base + 0x7ba0594n, { args:[mainApp], threadId: 1n, maxDispatches: 60000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+    totalDisp += result.dispatches || 0;
+    console.log("[probe] T+"+(Date.now()-T0)+"ms slice="+slices+" disp="+totalDisp+" d/s="+Math.round(totalDisp/((Date.now()-T0)/1000+1e-9)));
+    console.log("[probe] yieldinfo slice="+slices+" reason="+result.reason+" pc=0x"+(result.pc!=null?""+BigInt(result.pc).toString(16):"?")+" yielded="+result.yielded);
+    if (!result.yielded) break;
+    try {
+      const Ts=Date.now();
+      const sched = await runtime.runScheduler({ timeSlice: 120000, maxTotalDispatches: 120000, onDispatch: diagOnDispatch });
+      console.log("[probe] sched slice="+slices+" took="+(Date.now()-Ts)+"ms disp="+sched.totalDispatches+" rem="+sched.threadsRemaining);
+      if (slices % 40 === 0) console.log("[probe] slice="+slices+" main="+totalDisp+" sched="+sched.totalDispatches+" remaining="+sched.threadsRemaining);
+    } catch(e) { console.log("[probe] sched err "+(e&&e.message)); }
+  }
+  console.log("[probe] loop done slices="+slices+" disp="+totalDisp+" yielded="+(result&&result.yielded));
+try { console.log("[probe] stats "+JSON.stringify(runtime.stats().dispatcher)); } catch(e) { console.log("[probe] stats err "+(e&&e.message)); }
   console.log("[probe] android_main finished yielded="+(result?.yielded)+" dispatches="+(result?.dispatches ?? "?"));
   console.log("ANDROID_MAIN_RETURNED");
   try {
@@ -693,8 +714,28 @@ try{
     // not the Java Surface: the native reads [x2+0x140] and [x2+0x98].
     const rr = await runtime.jniHost.callRegisteredNativeAsync("com/google/androidgamesdk/GameActivity","onSurfaceRedrawNeededNative","(JLandroid/view/Surface;)V", ga.activity, [th]);
     console.log("[probe] REDRAW d="+rr.dispatches+" x0="+rr.value);
+    try {
+      const rv = await runtime.runtime.invokeGuest(base + 0x74b5514n, { args:[th], threadId: 1n, maxDispatches: 200000, onDispatch: diagOnDispatch });
+      console.log("[probe] render entry d="+rv.dispatches+" x0="+rv.x0+" pc=0x"+BigInt(rv.pc).toString(16));
+    } catch(e){ console.log("[probe] render entry err "+e.message); }
     // The render entry only enqueues WINDOW_REDRAW_NEEDED (cmd 4) on the msgpipe;
     // hand control back to android_main's loop so it drains the cmd and runs the frame.
+
+    // android_main's loop must drain the queued WINDOW_REDRAW_NEEDED cmd for the
+    // frame to be drawn. Its slices have already ended, so resume it here.
+    // The redraw entry wrote WINDOW_REDRAW_NEEDED (cmd 4) to the guest msgpipe,
+    // but the probe's read() override serves cmds from the host cmdQueue, so the
+    // guest pipe byte is invisible. Queue it so the glue's process_cmd sees it.
+    cmdQueue.push(4, 4, 4, 4); pendingIdents += 4;
+    console.log("[probe] queued redraw cmds for app loop, pendingIdents="+pendingIdents);
+    for (let post = 0; post < 24; post++) {
+      const r = await runtime.runtime.invokeGuest(base + 0x7ba0594n, {
+        args:[mainApp], threadId: 1n, maxDispatches: 60000, yieldOnBudget: true, onDispatch: diagOnDispatch });
+      const sched = await runtime.runScheduler({ timeSlice: 120000, maxTotalDispatches: 120000, onDispatch: diagOnDispatch });
+      console.log("[probe] post-redraw pump "+post+" yielded="+r.yielded+" disp="+r.dispatches+" schedDisp="+(sched?.dispatches ?? 0)+" rem="+sched?.remainingThreads);
+      if (globalThis.__eglSwapSeen) break;
+      if (r.returned) break;
+    }
 
     console.log("[probe] REDRAW result="+JSON.stringify(rr, (k,v)=>typeof v==="bigint"?v.toString():v));
   } catch (e) { console.log("[probe] REDRAW failed: "+(e?.message||e)); }

@@ -111,7 +111,8 @@ export function createWasmFunctionDispatcher({
     maxDispatches = 1_000_000,
     guestToOffset = null,
     onDispatch = null,
-    shouldYield = () => false
+    shouldYield = () => false,
+    initialCallStack = null
   } = {}) {
     if (!Number.isSafeInteger(statePointer) || statePointer < 0
         || statePointer + STATE_BYTES > memory.buffer.byteLength) {
@@ -129,7 +130,11 @@ export function createWasmFunctionDispatcher({
       throw new RangeError("maxDispatches must be an integer from 1 through 10000000");
     }
 
-    const callStack = [];
+    // A resumed guest thread continues inside a nested call, so it must start
+    // with the shadow frames it had when it yielded; an empty stack would make
+    // its next import look like a top-level entry. The caller's array is used
+    // as-is so the frames it holds when this run stops stay visible to it.
+    const callStack = Array.isArray(initialCallStack) ? initialCallStack : [];
     let dispatches = 0;
     let executed = false;
     let lastBatch = null;
