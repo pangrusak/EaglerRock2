@@ -389,6 +389,40 @@ runtime.runtime.registerFunctionOverride(BigInt("0x70135fd3f0"), async (ctx)=>{
   ctx.setX(0, 0n);
   return { continue: false }; 
 });
+
+// String-vector find at 0x70011982a9c traps on null entries after INIT_WINDOW.
+// Emulate: skip nulls, compare SSO strings.
+let findLogCount = 0;
+runtime.runtime.registerFunctionOverride(BigInt("0x70011982a9c"), async (ctx)=>{
+  const rd = (a,n) => runtime.guestMemory.readGuest(a, n);
+  const u64 = (a) => { const b = rd(a,8); return b ? new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0,true) : 0n; };
+  const parseStr = (sp) => {
+    const b0 = rd(sp,1)[0];
+    if (b0 & 1) { const len = Number(u64(sp+8n)); const ptr = u64(sp+16n); return { len, bytes: rd(ptr, len) }; }
+    const len = b0 >> 1; return { len, bytes: rd(sp+16n, len) };
+  };
+  try {
+    const vecObj = ctx.getX(0), tgt = ctx.getX(1);
+    const begin = u64(vecObj+0x20n), end = u64(vecObj+0x28n);
+    const t = parseStr(tgt);
+    const tStr = Buffer.from(t.bytes||[]).toString("utf8",0,Math.min(t.len,40));
+    let nulls = 0, total = 0;
+    for (let pp = begin; pp < end; pp += 8n) {
+      total++;
+      const entry = u64(pp);
+      if (entry === 0n) { nulls++; continue; }
+      const es = parseStr(entry+8n);
+      if (es.len === t.len && Buffer.compare(Buffer.from(es.bytes||[]), Buffer.from(t.bytes||[])) === 0) {
+        ctx.setX(0, entry);
+        if (findLogCount < 30) { console.log("[FIND] hit vec=0x"+vecObj.toString(16)+" n="+total+" nulls="+nulls+" target="+JSON.stringify(tStr)); findLogCount++; }
+        return { continue: false };
+      }
+    }
+    if (findLogCount < 30) { console.log("[FIND] miss vec=0x"+vecObj.toString(16)+" total="+total+" nulls="+nulls+" target="+JSON.stringify(tStr)); findLogCount++; }
+  } catch (e) { if (findLogCount < 30) { console.log("[FIND] err "+e.message); findLogCount++; } }
+  ctx.setX(0, 0n);
+  return { continue: false };
+});
 let globalAssetManager = 0n;
 let gameActivityThreadStruct = 0n;
 let mutexLogCount = 0;
