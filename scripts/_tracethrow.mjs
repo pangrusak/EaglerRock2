@@ -476,6 +476,7 @@ for (const [addr] of runtime.runtime.importNames.entries()) {
       }
       if (name === "pthread_cond_wait") {
         if (mutexLogCount < 200) { console.log("[CONDWAIT] spurious return cond=0x"+ctx.getX(0).toString(16)+" mutex=0x"+ctx.getX(1).toString(16)+" lr=0x"+ctx.getX(30).toString(16)); mutexLogCount++; if (mutexLogCount <= 3) walkStack(ctx, "condwait"); }
+        try { runtime.guestMemory.writeGuest(ctx.getX(0) - 0x298n, new Uint8Array(8)); } catch {}
         ctx.setX(0, 0n);
         return;
       }
