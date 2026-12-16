@@ -231,6 +231,9 @@ export class AndroidGlesRuntime {
     this.eglRuntime = eglRuntime;
     this.contextStates = new WeakMap();
     this.activeContext = null;
+    this.procStubs = new Map();
+    this.unimplemented = new Map();
+    this.procHandlers = null;
     this.resetState();
   }
 
@@ -460,6 +463,43 @@ export class AndroidGlesRuntime {
     try { gl.bufferData(target, pointer===0n ? size : this.host.readGuest(pointer,size), usage); }
     catch { this.fail(GL.INVALID_VALUE); }
   }
+  resolveProcAddress(name) {
+    if (typeof name !== "string" || !/^(gl|egl)[A-Za-z0-9_]*$/.test(name)) return 0n;
+    const cached = this.procStubs.get(name);
+    if (cached !== undefined) return cached;
+    this.procHandlers ??= this.handlers();
+    const handler = this.procHandlers[name] ?? (guest => {
+      // Resolved by eglGetProcAddress but not bridged yet: behave as a no-op
+      // and keep a count so real frame blockers can be identified.
+      this.unimplemented.set(name, (this.unimplemented.get(name) ?? 0) + 1);
+      setReturn(guest, 0n);
+    });
+    const address = this.host.allocateRuntime(16, 16, "gles-proc-" + name);
+    this.host.registerImport(address, handler, name);
+    this.procStubs.set(name, address);
+    return address;
+  }
+
+  resolveProc(name) {
+    const declared = [...this.host.importNames.entries()]
+      .find(([, symbol]) => symbol === name)?.[0];
+    if (declared !== undefined) return declared;
+    if (typeof name !== "string" || !/^(gl|egl)[A-Za-z0-9_]*$/.test(name)) return 0n;
+    const cached = this.procStubs.get(name);
+    if (cached !== undefined) return cached;
+    this.procHandlers ??= this.handlers();
+    const handler = this.procHandlers[name] ?? (guest => {
+      // Resolved by eglGetProcAddress but not bridged yet: no-op, but keep a
+      // count so the remaining real frame blockers are visible.
+      this.unimplemented.set(name, (this.unimplemented.get(name) ?? 0) + 1);
+      setReturn(guest, 0n);
+    });
+    const address = this.host.allocateRuntime(16, 16, "gles-proc-" + name);
+    this.host.registerImport(address, handler, name);
+    this.procStubs.set(name, address);
+    return address;
+  }
+
   register(addresses) {
     const entries=addresses instanceof Map?[...addresses.entries()]
       : Array.isArray(addresses)?addresses.map(x=>[x.name,x.address]):Object.entries(addresses??{});

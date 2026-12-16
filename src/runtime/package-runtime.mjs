@@ -381,6 +381,9 @@ export async function createPackagedGuestRuntime({
     eglRuntime: androidEglRuntime
   });
   const androidGlesRuntime = jniHost.androidGlesRuntime;
+  // eglGetProcAddress must be able to hand out GLES entry points the link plan
+  // never imported; the GLES runtime owns their handlers and stub allocation.
+  androidEglRuntime.resolveProc = name => androidGlesRuntime.resolveProcAddress(name);
   const androidInputRuntime = new AndroidInputRuntime(jniHost);
   const inputImports = registerAndroidInputImports(jniHost, importStubs, {
     runtime: androidInputRuntime

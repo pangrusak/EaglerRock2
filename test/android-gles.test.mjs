@@ -1257,3 +1257,30 @@ test("supports GLES framebuffer texture layers and invalidation",()=>{
     ["subinvalidate",0x8d40,[0x8ce0],1,2,3,4]
   ]);
 });
+
+test("resolves GLES entry points absent from the link plan once into stable runtime stubs",()=>{
+  const host=makeHost();
+  const declared=0xb100n;
+  const runtime=registerAndroidGlesImports(host,new Map([["glGetError",declared]])).runtime;
+  const gl={clearBufferfv:(target,buffer,drawbuffer,value)=>{gl.calls.push([target,buffer,drawbuffer,value]);},calls:[]};
+  host.androidEglRuntime={currentContext:1n,contexts:new Map([[1n,{gl}]])};
+  assert.equal(runtime.resolveProc("glGetError"),declared);
+  assert.equal(host.importNames.get(declared),"glGetError");
+  const vao=runtime.resolveProc("glBindVertexArray");
+  assert.ok(vao>0n&&vao!==declared,"existing handlers are exposed under a fresh runtime stub");
+  const first=runtime.resolveProc("glClearBufferfv");
+  assert.ok(first>0n);
+  assert.equal(runtime.resolveProc("glClearBufferfv"),first,"same name yields the same stub");
+  assert.equal(host.importNames.get(first),"glClearBufferfv");
+  host.setX(0,0x0405n);host.setX(1,0n);host.setX(2,0x0004n);host.setX(3,0x9000n);
+  host.imports.get(first)(host);
+  assert.equal(gl.calls.length,1);
+  assert.equal(gl.calls[0][0],0x0405);
+  const unknown=runtime.resolveProc("glDebugMessageControl");
+  assert.ok(unknown>0n&&unknown!==first);
+  host.setX(0,0x1234n);
+  host.imports.get(unknown)(host);
+  assert.equal(host.getX(0),0n);
+  assert.equal(runtime.unimplemented.get("glDebugMessageControl"),1);
+  assert.equal(runtime.resolveProc("not_a_gl_function"),0n);
+});

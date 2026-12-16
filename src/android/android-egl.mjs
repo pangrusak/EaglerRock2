@@ -553,9 +553,12 @@ export function registerAndroidEglImports(host, symbolAddresses, options = {}) {
     eglGetProcAddress(guest) {
       try {
         const name = readCString(host, guest.getX(0));
-        const address = [...host.importNames.entries()]
-          .find(([, symbol]) => symbol === name)?.[0] ?? 0n;
-        setReturn(guest, address);
+        // GLES entry points the APK link plan never imported (glBindVertexArray,
+        // glDrawBuffers, ...) are resolved lazily into runtime import stubs.
+        const address = typeof runtime.resolveProc === "function"
+          ? runtime.resolveProc(name)
+          : [...host.importNames.entries()].find(([, symbol]) => symbol === name)?.[0] ?? 0n;
+        setReturn(guest, address ?? 0n);
       } catch {
         setReturn(guest, 0n);
       }
