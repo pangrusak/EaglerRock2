@@ -1,4 +1,5 @@
 const DISPATCH_FORMAT = "eaglerrock-wasm-dispatch-v1";
+const LC_ENV = typeof process !== "undefined" ? process.env : {};
 const STATE_BYTES = 824;
 const PC_OFFSET = 256;
 const SP_OFFSET = 248;
@@ -80,15 +81,15 @@ export function createWasmFunctionDispatcher({
 
     const pending = (async () => {
       const t0 = Date.now();
-      if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "load " + batch.file;
+      if (LC_ENV.LC_SCHED_TRACE) globalThis.__dispStage = "load " + batch.file;
       const source = await loadBytes(batch.file);
-      if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "compile " + batch.file;
-      if (process.env.LC_SCHED_TRACE) console.warn("[disp] loaded " + batch.file + " in " + (Date.now() - t0) + "ms");
+      if (LC_ENV.LC_SCHED_TRACE) globalThis.__dispStage = "compile " + batch.file;
+      if (LC_ENV.LC_SCHED_TRACE) console.warn("[disp] loaded " + batch.file + " in " + (Date.now() - t0) + "ms");
       const bytes = source instanceof Uint8Array ? source
         : source instanceof ArrayBuffer ? new Uint8Array(source) : null;
       if (!bytes || bytes.length < 8) throw new TypeError("WASM loader returned invalid bytes for " + batch.file);
       const module = await WebAssembly.compile(bytes);
-      if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "instantiate " + batch.file;
+      if (LC_ENV.LC_SCHED_TRACE) globalThis.__dispStage = "instantiate " + batch.file;
       const instance = await WebAssembly.instantiate(module, { env: { memory } });
       if (instance.exports.memory !== memory || typeof instance.exports.run !== "function") {
         throw new TypeError("WASM batch has an incompatible EaglerRock runtime ABI: " + batch.file);
@@ -110,6 +111,12 @@ export function createWasmFunctionDispatcher({
     return () => { if (functionOverrides.get(addr) === handler) functionOverrides.delete(addr); };
   }
 
+  // Process-wide diagnostics: these survive across run() slices so stats() reports
+  // every synthetic return the dispatcher has had to perform.
+  const stalledSyntheticCounts = new Map();
+  let stalledSyntheticTotal = 0;
+  let trapRecoveries = 0;
+
   async function run(statePointer, {
     imports = new Map(),
     createGuestContext = null,
@@ -117,8 +124,10 @@ export function createWasmFunctionDispatcher({
     guestToOffset = null,
     onDispatch = null,
     shouldYield = () => false,
-    initialCallStack = null
+    initialCallStack = null,
+    threadId = 0
   } = {}) {
+    const TID = threadId;
     if (!Number.isSafeInteger(statePointer) || statePointer < 0
         || statePointer + STATE_BYTES > memory.buffer.byteLength) {
       throw new RangeError("Guest register-state block is outside shared WebAssembly memory");
@@ -140,12 +149,14 @@ export function createWasmFunctionDispatcher({
     // its next import look like a top-level entry. The caller's array is used
     // as-is so the frames it holds when this run stops stay visible to it.
     const callStack = Array.isArray(initialCallStack) ? initialCallStack : [];
+  const TR23 = (v) => v >= 0x70135b2300n && v <= 0x70135b23f0n || v >= 0x7007ad9f00n && v <= 0x7007ad9fa0n || v === 0x7013849b00n || v === 0x70137b4120n;
+  const isT7 = () => LC_ENV.LC_TRACE_D && callStack.length >= 5 && BigInt(callStack[0]?.returnSite ?? callStack[0]) === 0x7013632768n && BigInt(callStack[1]?.returnSite ?? callStack[1]) === 0x7013629c74n && BigInt(callStack[2]?.returnSite ?? callStack[2]) === 0x7007ba3114n && BigInt(callStack[3]?.returnSite ?? callStack[3]) === 0x701184db74n && BigInt(callStack[4]?.returnSite ?? callStack[4]) === 0x7013598024n;
+  const t7 = (m) => { if (isT7()) console.warn("[T7] SP=0x" + statePointer.toString(16) + " " + m + " depth=" + callStack.length + " top=" + (callStack.length ? "0x" + BigInt(callStack[callStack.length-1].returnSite ?? callStack[callStack.length-1]).toString(16) : "-") + " disp=" + dispatches); };
+  const tr23 = (tag, pcVal) => { if (LC_ENV.LC_TRACE_23 && TR23(pcVal)) console.warn("[TR23] " + tag + " pc=0x" + BigInt(pcVal).toString(16) + " lr=0x" + BigInt(getX(30)).toString(16) + " depth=" + callStack.length + " disp=" + dispatches + " top=" + (callStack.length ? "0x" + BigInt(callStack[callStack.length-1].returnSite ?? callStack[callStack.length-1]).toString(16) : "-")); };
     let dispatches = 0;
     let executed = false;
     let lastBatch = null;
     let lastPc = null;
-    const stalledSyntheticCounts = new Map();
-    let stalledSyntheticTotal = 0;
     const unmappedPcrecoveries = new Map();
     let veneerSteps = 0;
     // Cache the views against the current buffer: memory.grow replaces the
@@ -164,7 +175,6 @@ export function createWasmFunctionDispatcher({
     const setStatus = value => view().setBigUint64(statePointer + CALL_STATUS_OFFSET, BigInt(value), true);
     const getSp = () => view().getBigUint64(statePointer + SP_OFFSET, true);
     const setSp = value => view().setBigUint64(statePointer + SP_OFFSET, BigInt.asUintN(64, BigInt(value)), true);
-    let trapRecoveries = 0;
     // Abandon the top shadow frame as if the callee had just returned:
     // restore caller's SP/callee-saved regs/LR, resume at its return site.
     const resyncToFrame = frame => {
@@ -327,6 +337,22 @@ export function createWasmFunctionDispatcher({
         return { executed, returned: false, reason: "thread-yield", pc: getPc(), dispatches, callDepth: callStack.length, callStack, batch: lastBatch, lastPc };
       }
       const pc = getPc();
+      if (globalThis.__dispStatsOn) {
+        const m = (globalThis.__dispSeen ||= new Map());
+        const k = BigInt.asUintN(64, pc).toString(16) + ":" + callStack.length;
+        m.set(k, (m.get(k) || 0) + 1);
+      }
+      if (globalThis.__dispStatsOn && pc === 0n && !globalThis.__dispatchZeroDumped) {
+        globalThis.__dispatchZeroDumped = true;
+        const thisPtr = getX(0), vt = readU64(thisPtr), lr0 = getX(30);
+        const slots = [0x2a8, 0x9f8].map(o => { const v = vt == null ? null : readU64(vt + BigInt(o)); return "+0x" + o.toString(16) + "=0x" + (v == null ? "?" : v.toString(16)); }).join(",");
+        const regs = [19, 20, 21, 22, 23, 24, 25].map(r => "x" + r + "=0x" + getX(r).toString(16)).join(" ");
+        let f178 = "?";
+        try { const o = getX(20) + 0x178n; f178 = "x20+178=0x" + readU64(o).toString(16) + " x20+168=0x" + readU64(getX(20) + 0x168n).toString(16); } catch (e) { f178 = "err:" + e.message.slice(0, 40); }
+        console.warn("[dispatcher] ZERO-PC " + regs + " " + f178 + " r19=0x" + getX(19).toString(16));
+        console.warn("[dispatcher] ZERO-PC depth=" + callStack.length + " lr=0x" + lr0.toString(16) + " x0=0x" + thisPtr.toString(16) + " vt=0x" + (vt == null ? "?" : vt.toString(16)) + " " + slots + " lastPc=0x" + (lastPc == null ? "null" : BigInt(lastPc).toString(16)) + " top=" + (callStack.length ? "0x" + BigInt(callStack[callStack.length - 1].returnSite ?? callStack[callStack.length - 1]).toString(16) : "-"));
+      }
+      t7("LOOP pc=0x" + BigInt(pc).toString(16));
       if (typeof onDispatch === "function") onDispatch({ type: "step", pc, dispatches, callDepth: callStack.length, lr: getX(30) });
       const override = functionOverrides.get(pc);
       if (override) {
@@ -350,7 +376,9 @@ export function createWasmFunctionDispatcher({
             const writeGuest = (address, bytes) => { const o = off(address, bytes.byteLength); memU8().set(bytes, o); };
             const readCString = (address, maxLen = 4096) => { let out=''; for(let i=0;i<maxLen;i++){ const b = memU8()[off(BigInt(address)+BigInt(i),1)] ?? 0; if(!b) break; out += String.fromCharCode(b); } return out; };
             const guestOffset = (address, size = 1) => off(address, size);
-            return Object.freeze({ memory, statePointer, getX, setX, getPc, setPc,
+            const vget = (index) => { const dv = new DataView(memory.buffer); const o = statePointer + 288 + (index & 31) * 16; return { low: dv.getBigUint64(o, true), high: dv.getBigUint64(o + 8, true) }; };
+            const vset = (index, low, high = 0n) => { const dv = new DataView(memory.buffer); const o = statePointer + 288 + (index & 31) * 16; dv.setBigUint64(o, BigInt.asUintN(64, BigInt(low)), true); dv.setBigUint64(o + 8, BigInt.asUintN(64, BigInt(high)), true); };
+            return Object.freeze({ memory, statePointer, getX, setX, getPc, setPc, getV: vget, setV: vset,
               readU8: (addr) => memU8()[off(addr,1)] ?? 0,
               readU64: (addr) => new DataView(memory.buffer).getBigUint64(off(addr,8), true),
               writeU8: (addr, v) => { memU8()[off(addr,1)] = v & 0xff; },
@@ -359,27 +387,31 @@ export function createWasmFunctionDispatcher({
             });
           })();
         const to0 = Date.now();
-        if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "override 0x" + BigInt(pc).toString(16);
+        if (LC_ENV.LC_SCHED_TRACE) globalThis.__dispStage = "override 0x" + BigInt(pc).toString(16);
         const overrideResult = await override(context);
-        if (process.env.LC_SCHED_TRACE && Date.now() - to0 > 2000) console.warn("[disp] override 0x" + BigInt(pc).toString(16) + " took " + (Date.now() - to0) + "ms");
+        if (LC_ENV.LC_SCHED_TRACE && Date.now() - to0 > 2000) console.warn("[disp] override 0x" + BigInt(pc).toString(16) + " took " + (Date.now() - to0) + "ms");
         if (overrideResult?.unwind) {
           // Exception-style unwind: abandon `frames` shadow frames and
           // resume the deepest caller as if the callee had returned.
           const n = Math.max(1, overrideResult.frames || 1);
           let frame = null;
           for (let i = 0; i < n && callStack.length > 0; i++) frame = callStack.pop();
+          t7("OVERRIDE-UNWIND n=" + n + " pc=0x" + BigInt(pc).toString(16));
           if (frame && typeof frame === "object") {
             console.warn("[dispatcher] override unwind frames=" + n
               + " to returnSite=0x" + BigInt(frame.returnSite).toString(16)
               + " dispatches=" + dispatches);
+            if (LC_ENV.LC_TRACE_D) console.warn("[TRD] UNWIND tid=" + TID + " n=" + n + " pc=0x" + BigInt(pc).toString(16) + " depth=" + (callStack.length + n) + " stack=[" + (() => { const tmp = callStack.concat([frame]); return tmp.map(f => "0x" + BigInt(f?.returnSite ?? f).toString(16) + "/lr=0x" + BigInt(f?.savedLr ?? 0).toString(16)).join(","); })() + "]");
             resyncToFrame(frame);
             continue;
           }
         }
         if (overrideResult !== false && overrideResult?.continue !== true) {
           if (topLevel && !rootReturn) {
+            if (LC_ENV.LC_BLOCK_DEBUG) console.warn("[override-entry] pc=0x" + BigInt(pc).toString(16) + " lr=0x" + BigInt(returnAddress).toString(16) + " x0=0x" + BigInt(getX(0)).toString(16) + " x1=0x" + BigInt(getX(1)).toString(16) + " disp=" + dispatches);
             return { executed, returned: false, reason: "override-entry", pc, dispatches, callDepth: 0 };
           }
+          t7("OVERRIDE-CALL pc=0x" + BigInt(pc).toString(16) + " ret=0x" + BigInt(returnAddress).toString(16));
           const callerFrame = topLevel ? null : callStack.pop();
           const callerLr = callerFrame && typeof callerFrame === "object" ? callerFrame.savedLr : callerFrame;
           executed = true;
@@ -410,6 +442,7 @@ export function createWasmFunctionDispatcher({
             }
             executed = true;
             dispatches++;
+            tr23("plt->0x" + BigInt(plt.target).toString(16), pc);
             if (typeof onDispatch === "function") onDispatch({ type: "plt", pc, nextPc: plt.target, dispatches, callDepth: callStack.length, gotSlot: plt.gotSlot, target: plt.target });
             setPc(plt.target);
             continue;
@@ -433,6 +466,7 @@ export function createWasmFunctionDispatcher({
               }
               // Reconcile shadow stack without forcing guest LR.
               const idx = callStack.lastIndexOf(lr);
+              t7("NULLPC-TRIM lr=0x" + BigInt(lr).toString(16) + " idx=" + idx);
               if (idx !== -1) callStack.length = idx;
               setStatus(0);
               continue;
@@ -474,6 +508,7 @@ export function createWasmFunctionDispatcher({
           if (typeof onDispatch === "function") onDispatch({ type: "import-entry", pc, nextPc: pc, dispatches, callDepth: 0 });
           return { executed, returned: false, reason: "import-entry", pc, dispatches, callDepth: 0 };
         }
+        t7("IMPORT-CALL pc=0x" + BigInt(pc).toString(16) + " ret=0x" + BigInt(returnAddress).toString(16));
         const callerFrame = topLevel ? null : callStack.pop();
         const callerLr = callerFrame && typeof callerFrame === "object" ? callerFrame.savedLr : callerFrame;
         const context = createGuestContext
@@ -504,7 +539,7 @@ export function createWasmFunctionDispatcher({
         let shouldReturn = false;
         if (typeof onDispatch === "function") onDispatch({ type: "import-call", pc, nextPc: returnAddress, dispatches, callDepth: callStack.length });
         const ti0 = Date.now();
-        if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "import 0x" + BigInt(pc).toString(16);
+        if (LC_ENV.LC_SCHED_TRACE) globalThis.__dispStage = "import 0x" + BigInt(pc).toString(16);
         try {
           await importHandler(context);
         } catch (e) {
@@ -514,7 +549,7 @@ export function createWasmFunctionDispatcher({
             throw e;
           }
         }
-        if (process.env.LC_SCHED_TRACE && Date.now() - ti0 > 2000) console.warn("[disp] import 0x" + BigInt(pc).toString(16) + " took " + (Date.now() - ti0) + "ms");
+        if (LC_ENV.LC_SCHED_TRACE && Date.now() - ti0 > 2000) console.warn("[disp] import 0x" + BigInt(pc).toString(16) + " took " + (Date.now() - ti0) + "ms");
         executed = true;
         dispatches++;
         if (shouldReturn) {
@@ -541,8 +576,9 @@ export function createWasmFunctionDispatcher({
 
       const previousLr = getX(30);
       setStatus(0);
-      if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "getInstance " + batch.index;
+      if (LC_ENV.LC_SCHED_TRACE) globalThis.__dispStage = "getInstance " + batch.index;
       const instance = await getInstance(batch);
+      if (LC_ENV.LC_DBG_HOOK) globalThis.__dbg = { statePointer, pc, batch: batch.file, memory };
       try {
         instance.exports.run(statePointer);
       } catch (e) {
@@ -555,6 +591,7 @@ export function createWasmFunctionDispatcher({
             + " x4=" + gx(4) + " x5=" + gx(5) + " x8=" + gx(8)
             + " x16=" + gx(16) + " x17=" + gx(17) + " x19=" + gx(19) + " x20=" + gx(20)
             + " x21=" + gx(21) + " x22=" + gx(22) + " x23=" + gx(23) + " x24=" + gx(24)
+            + " x25=" + gx(25) + " x26=" + gx(26) + " x27=" + gx(27) + " x28=" + gx(28)
             + " x29=" + gx(29) + " x30=" + gx(30)
             + " sp=" + gx(31) + " pcState=0x" + v().getBigUint64(statePointer + 256, true).toString(16);
         } catch {}
@@ -564,7 +601,7 @@ export function createWasmFunctionDispatcher({
           trapRecoveries++;
           console.warn("[dispatcher] trap resync batch=" + batch.file + " guestPc=0x" + pc.toString(16)
             + " returnSite=0x" + BigInt(frame.returnSite).toString(16)
-            + " dispatches=" + dispatches + " recoveries=" + trapRecoveries);
+            + " dispatches=" + dispatches + " recoveries=" + trapRecoveries + regs);
           resyncToFrame(frame);
           continue;
         }
@@ -577,24 +614,30 @@ export function createWasmFunctionDispatcher({
         err.cause = e;
         throw err;
       }
-      if (process.env.LC_SCHED_TRACE) globalThis.__dispStage = "post-run " + batch.index;
+      if (LC_ENV.LC_SCHED_TRACE) globalThis.__dispStage = "post-run " + batch.index;
       executed = true;
       dispatches++;
       lastBatch = batch;
       lastPc = pc;
       const handoff = view().getBigUint64(statePointer + CALL_STATUS_OFFSET, true);
       const nextPc = getPc();
+      t7("POST startPc=0x" + BigInt(pc).toString(16) + " handoff=" + handoff + " nextPc=0x" + BigInt(nextPc).toString(16) + " lr=0x" + BigInt(getX(30)).toString(16));
 
       if (handoff === 1n) {
         // Save caller's LR; the batch already set x30=returnSite and pc=callee.
+        tr23("handoff1 startPc=0x" + BigInt(pc).toString(16) + " nextPc=0x" + BigInt(nextPc).toString(16) + " rs=0x" + BigInt(getX(30)).toString(16), getX(30));
+        if (LC_ENV.LC_TRACE_D && (getX(30) === 0x70135b1d60n || (nextPc >= 0x70135b0fb0n && nextPc < 0x70135b2490n) || (pc >= 0x70135b0fb0n && pc < 0x70135b2490n))) console.warn("[TRD] H1 tid=" + TID + " startPc=0x" + pc.toString(16) + " nextPc=0x" + nextPc.toString(16) + " rs=0x" + getX(30).toString(16) + " lr=0x" + previousLr.toString(16) + " depth=" + callStack.length + " top=" + (callStack.length ? "0x" + BigInt(callStack[callStack.length-1].returnSite).toString(16) : "-"));
         callStack.push({
           savedLr: previousLr, returnSite: getX(30), sp: getSp(),
           savedRegs: [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29].map(i => getX(i))
         });
+        t7("H1 startPc=0x" + BigInt(pc).toString(16) + " nextPc=0x" + BigInt(nextPc).toString(16) + " rs=0x" + BigInt(getX(30)).toString(16));
         continue;
       }
       if (handoff === 2n) {
         const retTarget = nextPc;
+        tr23("handoff2 ret=0x" + BigInt(retTarget).toString(16) + " startPc=0x" + BigInt(pc).toString(16), retTarget);
+        if (LC_ENV.LC_TRACE_D && (retTarget === 0x70135b1d60n || (pc >= 0x70135b0fb0n && pc < 0x70135b2490n) || (retTarget >= 0x70135b0fb0n && retTarget < 0x70135b2490n))) console.warn("[TRD] H2 tid=" + TID + " startPc=0x" + pc.toString(16) + " ret=0x" + retTarget.toString(16) + " lr=0x" + getX(30).toString(16) + " depth=" + callStack.length + " top=" + (callStack.length ? "0x" + BigInt(callStack[callStack.length-1].returnSite).toString(16) : "-"));
         if (retTarget === RETURN_SENTINEL || (callStack.length === 0 && (retTarget === 0n || retTarget === RETURN_SENTINEL))) {
           return { executed: true, returned: true, reason: "guest-return", pc: retTarget, nextPc: retTarget, dispatches, callDepth: callStack.length, batch: batch.index };
         }
@@ -606,6 +649,7 @@ export function createWasmFunctionDispatcher({
         const topSavedLr = (top && typeof top === "object") ? top.savedLr : top;
         if (retTarget === topReturnSite) {
           // Normal return: restore caller's LR.
+          t7("H2-normal ret=0x" + BigInt(retTarget).toString(16) + " startPc=0x" + BigInt(pc).toString(16));
           callStack.pop();
           setX(30, topSavedLr);
           setStatus(0);
@@ -620,6 +664,7 @@ export function createWasmFunctionDispatcher({
           if (rs === retTarget) { found = i; break; }
         }
         if (found !== -1) {
+          t7("H2-FOUND found=" + found + " ret=0x" + BigInt(retTarget).toString(16) + " startPc=0x" + BigInt(pc).toString(16) + " stack=" + callStack.map(f => "0x" + BigInt(f?.returnSite ?? f).toString(16)).join(","));
           const frame = callStack[found];
           callStack.length = found;
           const saved = (frame && typeof frame === "object") ? frame.savedLr : frame;
@@ -635,6 +680,8 @@ export function createWasmFunctionDispatcher({
         } else {
           // Unknown unwind/abnormal target: do not clobber guest LR/PC.
           // Drop stale shadow frames so future normal calls can resync cleanly.
+          t7("H2-ABNORMAL ret=0x" + BigInt(retTarget).toString(16) + " startPc=0x" + BigInt(pc).toString(16));
+          if (LC_ENV.LC_BLOCK_DEBUG) console.warn("[dispatcher] abnormal-ret target=0x" + BigInt(retTarget).toString(16) + " fromPc=0x" + BigInt(pc).toString(16) + " depth=" + callStack.length + " disp=" + dispatches + " stack=" + callStack.map((f, i) => i + ":rs=0x" + BigInt(f.returnSite ?? f).toString(16) + "/lr=0x" + BigInt(f.savedLr ?? 0n).toString(16)).join(","));
           callStack.length = 0;
         }
         setStatus(0);
@@ -774,7 +821,7 @@ export function createWasmFunctionDispatcher({
     run,
     registerFunctionOverride,
     clear() { cache.clear(); },
-    stats() { return { cachedBatches: cache.size, loadingBatches: inflight.size, cacheHits, loads, functionOverrides: functionOverrides.size }; },
+    stats() { return { cachedBatches: cache.size, loadingBatches: inflight.size, cacheHits, loads, functionOverrides: functionOverrides.size, trapRecoveries, stalledSyntheticTotal }; },
     batchCount: batches.length
   });
 }

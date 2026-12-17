@@ -186,6 +186,7 @@ export function registerBionicPthreadImports(runtime, importStubs) {
   const keys = new Map();
   const threadSpecific = new Map();
   const conditionWaiters = new Map();
+  const conditionClocks = new Map();
   const threadNames = new Map([[1, "main"]]);
   let nextKey = 1;
   function valuesFor(guest) {
@@ -279,12 +280,39 @@ export function registerBionicPthreadImports(runtime, importStubs) {
     pthread_rwlock_wrlock(guest) { setReturn(guest, rwlock(guest, guest.getX(0), "write")); },
     pthread_rwlock_trywrlock(guest) { setReturn(guest, rwlock(guest, guest.getX(0), "write", true)); },
     pthread_rwlock_unlock(guest) { setReturn(guest, rwlock(guest, guest.getX(0), "unlock")); },
+    pthread_condattr_init(guest) {
+      const pointer = guest.getX(0);
+      if (!pointer) return setReturn(guest, EINVAL);
+      try { guest.writeGuest(pointer, new Uint8Array(4)); } catch { return setReturn(guest, EINVAL); }
+      setReturn(guest, 0);
+    },
+    pthread_condattr_destroy(guest) { setReturn(guest, 0); },
+    pthread_condattr_setclock(guest) {
+      const pointer = guest.getX(0);
+      const clock = Number(BigInt.asIntN(32, guest.getX(1)));
+      if (!pointer || (clock !== 0 && clock !== 1)) return setReturn(guest, EINVAL);
+      try {
+        const bytes = new DataView(new ArrayBuffer(4));
+        bytes.setInt32(0, clock, true);
+        guest.writeGuest(pointer, new Uint8Array(bytes.buffer));
+      } catch { return setReturn(guest, EINVAL); }
+      setReturn(guest, 0);
+    },
     pthread_cond_init(guest) {
       try {
         const pointer = guest.getX(0), state = word(guest, pointer);
         if (!state) return setReturn(guest, EINVAL);
+        let clock = 0;
+        const attr = guest.getX(1);
+        if (attr !== 0n) {
+          try {
+            const bytes = guest.readGuest(attr, 4);
+            clock = new DataView(bytes.buffer, bytes.byteOffset, 4).getInt32(0, true) === 1 ? 1 : 0;
+          } catch { clock = 0; }
+        }
         Atomics.store(state, 0, 0);
         conditionWaiters.set(pointer.toString(), 0);
+        conditionClocks.set(pointer.toString(), clock);
         setReturn(guest, 0);
       } catch { setReturn(guest, EINVAL); }
     },
@@ -292,6 +320,7 @@ export function registerBionicPthreadImports(runtime, importStubs) {
       const pointer = guest.getX(0);
       if ((conditionWaiters.get(pointer.toString()) ?? 0) !== 0) return setReturn(guest, EBUSY);
       conditionWaiters.delete(pointer.toString());
+      conditionClocks.delete(pointer.toString());
       setReturn(guest, 0);
     },
     pthread_cond_signal(guest) {
@@ -436,7 +465,9 @@ export function registerBionicPthreadImports(runtime, importStubs) {
         const seconds = view.getBigInt64(0, true), nanoseconds = view.getBigInt64(8, true);
         if (seconds < 0n || nanoseconds < 0n || nanoseconds >= 1_000_000_000n) return setReturn(guest, EINVAL);
         const deadlineMs = Number(seconds) * 1000 + Number(nanoseconds) / 1_000_000;
-        timeout = Math.max(0, deadlineMs - Date.now());
+        const clock = conditionClocks.get(condition.toString()) ?? 0;
+        const nowMs = clock === 1 ? performance.now() : Date.now();
+        timeout = Math.max(0, deadlineMs - nowMs);
       }
       const expected = Atomics.load(conditionWord, 0);
       const unlocked = mutexUnlock(guest, mutex);

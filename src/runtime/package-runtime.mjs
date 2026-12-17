@@ -2,6 +2,7 @@
 import { createGuestExecutionRuntime } from "./guest-execution-runtime.mjs";
 import { loadPackagedElfLibrarySet } from "../elf/package-loader.mjs";
 import { registerBionicMemoryImports } from "../android/bionic-memory.mjs";
+import { registerBionicLibcImports } from "../android/bionic-libc.mjs";
 import { createBionicHeap, registerBionicHeapImports } from "../android/bionic-heap.mjs";
 import { initializeBionicTlsModules, registerBionicTlsImports } from "../android/bionic-tls.mjs";
 import { registerBionicPthreadImports } from "../android/bionic-pthread.mjs";
@@ -22,6 +23,7 @@ import { bindAndroidGameActivityLifecycle } from "../android/android-game-activi
 import { createBionicAssetManager } from "../android/bionic-assets.mjs";
 import { parseElf64 } from "../elf/reader.mjs";
 import { parseElfDynamic } from "../elf/dynamic-linker.mjs";
+const LC_ENV = typeof process !== "undefined" ? process.env : {};
 
 function parseJsonBytes(bytes, label) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
@@ -313,6 +315,7 @@ export async function createPackagedGuestRuntime({
     }
   }
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
+  const bionicLibcImports = registerBionicLibcImports(runtime, importStubs);
   const bionicPthreadImports = registerBionicPthreadImports(runtime, importStubs);
   const bionicCxxAbiImports = registerBionicCxxAbiImports(runtime, importStubs);
   const configuredApiLevel = androidApiLevel ?? runtimeManifest.androidApiLevel ?? 35;
@@ -429,7 +432,8 @@ export async function createPackagedGuestRuntime({
   const assetManager = createBionicAssetManager({
     readAsset,
     listAssets: listFiles,
-    allocateRuntime: guestMemory.allocateRuntime
+    allocateRuntime: guestMemory.allocateRuntime,
+    freeRuntime: guestMemory.freeRuntime
   });
   const bionicAssetImports = assetManager.register(runtime, importStubs);
   const fallbackImportLog = new Set();
@@ -440,6 +444,7 @@ export async function createPackagedGuestRuntime({
       fallbackImportLog.add(symbol);
       logFileOutput(5, "[imports] fallback stub invoked: " + symbol + " @0x" + guestAddress.toString(16));
     }
+    if (symbol === "mmap") console.error("[MMAP-FB] x0=0x" + context?.getX?.(0)?.toString(16) + " x1=0x" + context?.getX?.(1)?.toString(16) + " x2=0x" + context?.getX?.(2)?.toString(16) + " x3=0x" + context?.getX?.(3)?.toString(16) + " lr=0x" + context?.getX?.(30)?.toString(16) + " sp=0x" + context?.getSp?.()?.toString(16));
     if (symbol === "abort" || symbol === "__stack_chk_fail" || symbol === "__assert_fail" || symbol === "__assert2") {
       logFileOutput(2, "[imports] fatal stub invoked (suppressed): " + symbol + " @0x" + guestAddress.toString(16));
     }
@@ -562,6 +567,11 @@ export async function createPackagedGuestRuntime({
   // cond_wait releases its mutex before parking; POSIX requires it to own the
   // mutex again when it resumes, so remember which mutex each waiter released.
   const condWaitMutex = new Map(); // threadId -> guestAddress
+  // CLOCK_REALTIME (0) is the default for condition variables; CLOCK_MONOTONIC (1)
+  // can be selected with pthread_condattr_setclock. Timed waits hand us an absolute
+  // time in that clock, so we must convert it to a local delay.
+  const condClocks = new Map(); // condAddress -> clockId
+  const condAttrClocks = new Map(); // condattr address -> clockId
   const __pendingAppCmds = [];
   // A thread that dies still holds whatever it locked. Without this, peers wait
   // forever on a mutex whose owner no longer exists (seen as tid 2 pinned in
@@ -587,7 +597,7 @@ export async function createPackagedGuestRuntime({
     return !tc || tc.status === "terminated";
   }
   function __releaseThreadResources(threadId) {
-    if (process.env.LC_MUTEX_DEBUG) logFileOutput(4, "[THEXIT] tid=" + threadId + " condMutex=" + (condWaitMutex.has(threadId) ? "0x" + condWaitMutex.get(threadId).toString(16) : "none"));
+    if (LC_ENV.LC_MUTEX_DEBUG) logFileOutput(4, "[THEXIT] tid=" + threadId + " condMutex=" + (condWaitMutex.has(threadId) ? "0x" + condWaitMutex.get(threadId).toString(16) : "none"));
     for (const m of mutexes.values()) {
       m.waiters.delete(threadId);
       while (m.waiters.size) {
@@ -624,20 +634,23 @@ export async function createPackagedGuestRuntime({
     return did;
   }
   
+  // Returns true when the thread owns the mutex and may resume.
   function __reacquireCondMutex(tid) {
     const mutexPtr = condWaitMutex.get(tid);
-    if (mutexPtr === undefined) return;
+    if (mutexPtr === undefined) return true;
     condWaitMutex.delete(tid);
     const m = mutexes.get(mutexPtr);
-    if (!m) return;
-    if (process.env.LC_MUTEX_DEBUG) {
+    if (!m) return true;
+    if (LC_ENV.LC_MUTEX_DEBUG) {
       const tc = runtime.getThreads().get(tid);
       logFileOutput(4, "[REACQ] tid=" + tid + " ptr=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " status=" + (tc?.status));
     }
     const tc = runtime.getThreads().get(tid);
-    if (!tc || tc.status === "terminated") return; // a dead thread must not take the mutex
-    if (m.owner === null || m.owner === tid) { m.owner = tid; m.recursion = 0; }
-    else m.waiters.add(tid);
+    if (!tc || tc.status === "terminated") return false; // a dead thread must not take the mutex
+    if (m.owner === null || m.owner === tid) { m.owner = tid; m.recursion = 0; return true; }
+    // Another thread still owns it; __grantMutex unblocks us once handed over.
+    m.waiters.add(tid);
+    return false;
   }
 const __condWaitStubAsync = async (ctx) => {
     const tid = ctx.threadId;
@@ -645,7 +658,7 @@ const __condWaitStubAsync = async (ctx) => {
     const mutexPtr = ctx.getX(1);
     // Release the mutex while waiting
     const m = mutexes.get(mutexPtr);
-    if (process.env.LC_MUTEX_DEBUG) logFileOutput(4, "[COND-DBG] wait tid=" + tid + " cond=0x" + condPtr.toString(16) + " mutex=0x" + mutexPtr.toString(16) + " owner=" + (m ? m.owner : "none"));
+    if (LC_ENV.LC_MUTEX_DEBUG) logFileOutput(4, "[COND-DBG] wait tid=" + tid + " cond=0x" + condPtr.toString(16) + " mutex=0x" + mutexPtr.toString(16) + " owner=" + (m ? m.owner : "none"));
     if (m && m.owner === tid) {
       __grantMutex(m);
     }
@@ -676,28 +689,50 @@ const __condWaitStubAsync = async (ctx) => {
       try {
         const b = guestMemory.readGuest(tsPtr, 16);
         const v = new DataView(b.buffer, b.byteOffset, 16);
-        const sec = v.getBigInt64(0, true), nsec = v.getBigInt64(8, true);
-        if (sec >= 0n && nsec >= 0n && nsec < 1000000000n) {
-          deadlineMs = Number(sec) * 1000 + Number(nsec) / 1e6;
+        let sec = v.getBigInt64(0, true), nsec = v.getBigInt64(8, true);
+        if (sec < 0n || nsec < 0n) {
+          deadlineMs = Date.now();
+        } else {
+          // Some callers hand us an unnormalized timespec (nsec == 1000000000).
+          sec += nsec / 1000000000n;
+          nsec %= 1000000000n;
+          const clockId = condClocks.get(condPtr) ?? 0;
+          if (clockId === 1) {
+            // CLOCK_MONOTONIC: the guest clock is performance.now()-based.
+            const targetMonoMs = Number(sec) * 1000 + Number(nsec) / 1e6;
+            const nowMonoMs = (globalThis.performance?.now?.() ?? 0);
+            deadlineMs = Date.now() + (targetMonoMs - nowMonoMs);
+          } else {
+            deadlineMs = Number(sec) * 1000 + Number(nsec) / 1e6;
+          }
         }
-      } catch {}
-    }
+        if (LC_ENV.LC_MUTEX_DEBUG) logFileOutput(4, "[COND-TS] tid=" + tid + " cond=0x" + condPtr.toString(16) + " clock=" + (condClocks.get(condPtr) ?? 0) + " ts=0x" + tsPtr.toString(16) + " sec=" + sec + " nsec=" + nsec + " deadlineMs=" + Math.round(deadlineMs) + " now=" + Date.now() + " delta=" + Math.round(deadlineMs - Date.now()));
+      } catch (e) { if (LC_ENV.LC_MUTEX_DEBUG) logFileOutput(4, "[COND-TS] tid=" + tid + " read err " + (e?.message || e)); }
+    } else if (LC_ENV.LC_MUTEX_DEBUG) logFileOutput(4, "[COND-TS] tid=" + tid + " cond=0x" + condPtr.toString(16) + " ts=NULL");
     const m = mutexes.get(mutexPtr);
     if (m && m.owner === tid) __grantMutex(m);
     if (runtime.getThreads().get(tid)?.status !== "running") { ctx.setX(0, 0n); return; }
     condWaitMutex.set(tid, mutexPtr);
     runtime.blockThread(tid, "cond-wait", condPtr);
     __clearCondTimer(tid);
-    const timer = setTimeout(() => {
+    const fire = () => {
       condTimers.delete(tid);
       const tc = runtime.getThreads().get(tid);
+      if (LC_ENV.LC_MUTEX_DEBUG) logFileOutput(4, "[COND-TIMER] tid=" + tid + " cond=0x" + condPtr.toString(16) + " tc=" + (tc ? tc.status + "/" + tc.blockReason : "none") + " now=" + Date.now() + " deadline=" + Math.round(deadlineMs));
       if (!tc || tc.status !== "blocked" || tc.blockReason !== "cond-wait" || tc.blockOn !== condPtr) return;
-      if (Date.now() < deadlineMs) return;
+      // Host timers may fire a millisecond early; never leave the waiter parked
+      // past its deadline.
+      const remaining = deadlineMs - Date.now();
+      if (remaining > 1) {
+        const timer = setTimeout(fire, remaining);
+        condTimers.set(tid, { timer, deadlineMs });
+        return;
+      }
       // POSIX: ETIMEDOUT returns with the mutex held.
-      __reacquireCondMutex(tid);
       runtime.writeThreadRegister?.(tid, 0, 110n);
-      runtime.unblockThread(tid);
-    }, Math.max(0, deadlineMs - Date.now()));
+      if (__reacquireCondMutex(tid)) runtime.unblockThread(tid);
+    };
+    const timer = setTimeout(fire, Math.max(0, deadlineMs - Date.now()));
     condTimers.set(tid, { timer, deadlineMs });
     runtime.requestYield();
     ctx.setX(0, 0n);
@@ -708,9 +743,15 @@ const __condWaitStubAsync = async (ctx) => {
       try { const b=new Uint8Array(4); new DataView(b.buffer).setUint32(0,val,true); guestMemory.writeGuest(__gameActivityThreadStruct + off,b); } catch {}
     }
   }
-  // Also override libminecraftpe PLT entries directly.
-  for (const va of [0x137f0390n, 0x137f03a0n, 0xd9dc6c4n, 0xd9dc6c8n]) {
+  // Also override libminecraftpe PLT entries directly. The GOT slots are
+  // distinct: 0x137f0390 -> pthread_cond_wait, 0x137f03a0 -> pthread_cond_timedwait
+  // (0xd9dc6c4/0xd9dc6c8 are veneers branching to those two PLT stubs). Using the
+  // untimed stub for both turned every timed wait into an infinite park.
+  for (const va of [0x137f0390n, 0xd9dc6c4n]) {
     try { runtime.registerFunctionOverride(0x7000000000n + va, __condWaitStubAsync); } catch {}
+  }
+  for (const va of [0x137f03a0n, 0xd9dc6c8n]) {
+    try { runtime.registerFunctionOverride(0x7000000000n + va, __condTimedWaitStubAsync); } catch {}
   }
   for (const [addr, name] of runtime.importNames.entries()) {
     if (name === "pthread_create") {
@@ -761,6 +802,22 @@ const __condWaitStubAsync = async (ctx) => {
         yieldAfterSpawn();
       });
     }
+    if (name === "pthread_condattr_init") {
+      runtime.imports.set(addr, async (ctx) => { condAttrClocks.set(ctx.getX(0), 0); ctx.setX(0, 0n); });
+    }
+    if (name === "pthread_condattr_setclock") {
+      runtime.imports.set(addr, async (ctx) => { condAttrClocks.set(ctx.getX(0), Number(ctx.getX(1))); ctx.setX(0, 0n); });
+    }
+    if (name === "pthread_condattr_destroy") {
+      runtime.imports.set(addr, async (ctx) => { condAttrClocks.delete(ctx.getX(0)); ctx.setX(0, 0n); });
+    }
+    if (name === "pthread_cond_init") {
+      runtime.imports.set(addr, async (ctx) => {
+        const condPtr = ctx.getX(0), attrPtr = ctx.getX(1);
+        condClocks.set(condPtr, attrPtr !== 0n ? (condAttrClocks.get(attrPtr) ?? 0) : 0);
+        ctx.setX(0, 0n);
+      });
+    }
     if (name === "pthread_cond_wait") {
       runtime.imports.set(addr, __condWaitStubAsync);
     }
@@ -788,7 +845,7 @@ const __condWaitStubAsync = async (ctx) => {
           return;
         }
         runtime.blockThread(tid, "mutex-contended", mutexPtr);
-        if (process.env.LC_MUTEX_DEBUG) logFileOutput(4, "[MUTEX-DBG] block tid=" + tid + " ptr=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " rec=" + m.recursion + " lr=0x" + ctx.getX(30).toString(16));
+        if (LC_ENV.LC_MUTEX_DEBUG) logFileOutput(4, "[MUTEX-DBG] block tid=" + tid + " ptr=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " rec=" + m.recursion + " lr=0x" + ctx.getX(30).toString(16));
         m.waiters.add(tid);
         runtime.requestYield();
         ctx.setX(0, 0n);
@@ -844,8 +901,7 @@ const __condWaitStubAsync = async (ctx) => {
         for (const [tid, tc] of runtime.getThreads()) {
           if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
             __clearCondTimer(tid);
-            __reacquireCondMutex(tid);
-            runtime.unblockThread(tid);
+            if (__reacquireCondMutex(tid)) runtime.unblockThread(tid);
             break;
           }
         }
@@ -858,8 +914,7 @@ const __condWaitStubAsync = async (ctx) => {
         for (const [tid, tc] of runtime.getThreads()) {
           if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
             __clearCondTimer(tid);
-            __reacquireCondMutex(tid);
-            runtime.unblockThread(tid);
+            if (__reacquireCondMutex(tid)) runtime.unblockThread(tid);
           }
         }
         ctx.setX(0, 0n);
@@ -869,6 +924,7 @@ const __condWaitStubAsync = async (ctx) => {
       runtime.imports.set(addr, async (ctx) => {
         const ptr = ctx.getX(0);
         mutexes.delete(ptr);
+        condClocks.delete(ptr);
         ctx.setX(0, 0n);
       });
     }
@@ -924,7 +980,11 @@ const __condWaitStubAsync = async (ctx) => {
       try { return fn(); }
       catch (error) {
         if (!(error instanceof RangeError) && !(error instanceof TypeError)) throw error;
-        if (process.env.LC_HEAP_DEBUG) { let dump=""; try { const x19=ctx.getX(19); dump=" x19=0x"+x19.toString(16)+" obj32="+Buffer.from(ctx.readGuest(x19, 32)).toString("hex")+" heapAtPtr="+bionicHeap.mallocUsableSize(ctx.getX(0)); } catch(e){ dump=" dumpErr="+e.message; } console.warn("[HEAPTRY] x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" lr=0x"+ctx.getX(30).toString(16)+" err="+error.message+dump+" stats="+JSON.stringify(bionicHeap.stats())); }
+                if (LC_ENV.LC_HEAP_DEBUG) { let dump=" x19=0x"+ctx.getX(19).toString(16)+" x20=0x"+ctx.getX(20).toString(16)+" x21=0x"+ctx.getX(21).toString(16)+" x22=0x"+ctx.getX(22).toString(16)+" x2=0x"+ctx.getX(2).toString(16)+" x3=0x"+ctx.getX(3).toString(16); try { const x19=ctx.getX(19); dump+=" obj16="+Buffer.from(ctx.readGuest(x19, 16)).toString("hex"); } catch(e){ dump+=" dumpErr="+e.message; }
+        try { const hex=(a,n)=>{ try{ return Buffer.from(ctx.readGuest(BigInt(a),n)).toString("hex"); }catch(e){ return "ERR:"+e.message.slice(0,40); } }; dump+=" M0="+hex(0,16); const spv=BigInt(ctx.getSp()); const g8=(a)=>{ const b=Buffer.from(ctx.readGuest(BigInt(a),8)); return b.readBigUInt64LE(0); }; const x25=g8(spv+0x68n); const p0=g8(x25), p1=g8(x25+8n); dump+=" P0=0x"+p0.toString(16)+":"+hex(p0,0x40)+" P1=0x"+p1.toString(16)+":"+hex(p1,0x40)+" P0slot=0x"+g8(p0+0xe7cde0n).toString(16)+" P1slot=0x"+g8(p1+0xe7cde0n).toString(16); dump+=" hp="+JSON.stringify(bionicHeap.stats()); } catch(e){ dump+=" x25Err="+e.message; }
+        try { const sp=ctx.getSp(); const w=Buffer.from(ctx.readGuest(sp,0x100)); let out=""; for (let o=0;o<0x100;o+=8) out+=" S+"+o.toString(16)+"="+w.readBigUInt64LE(o).toString(16); dump+=out; } catch(e){ dump+=" spdumpErr="+e.message; }
+        try { let f=ctx.getX(29); for (let i=0;i<8 && f!==0n;i++){ const w=Buffer.from(ctx.readGuest(f,0x30)); const u=(o)=>w.readBigUInt64LE(o); dump+=" FP"+i+"=0x"+f.toString(16)+" vr="+w.toString("hex"); f=u(0); } } catch(e){ dump+=" fpwalkErr="+e.message; }
+        try { const sp=ctx.getSp(); const fp=ctx.getX(29); const obj=BigInt("0x"+Buffer.from(ctx.readGuest(fp+0x50n,8)).reverse().toString("hex")); dump+=" callerX19=0x"+obj.toString(16)+" sp=0x"+sp.toString(16)+" fp=0x"+fp.toString(16); for (let q=0;q<0x100;q+=0x20) dump+=" @0x"+(obj+BigInt(q)).toString(16)+"="+Buffer.from(ctx.readGuest(obj+BigInt(q),0x20)).toString("hex"); } catch(e){ dump+=" dump2Err="+e.message; } console.warn("[HEAPTRY] x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" lr=0x"+ctx.getX(30).toString(16)+" err="+error.message+dump+" stats="+JSON.stringify(bionicHeap.stats())); }
         const tp = ctx.getTpidrEl0?.() ?? 0n;
         if (tp !== 0n) {
           const bytes = new Uint8Array(4);
@@ -934,15 +994,39 @@ const __condWaitStubAsync = async (ctx) => {
         return 0n;
       }
     };
+    const __bigAlloc = LC_ENV.LC_BIGALLOC ? Number(LC_ENV.LC_BIGALLOC) : 0;
+    const __traceBig = (ctx, what, size, ptr) => {
+      if (!__bigAlloc || size < __bigAlloc) return;
+      let chain = "";
+      try {
+        let fp = ctx.getX(29);
+        for (let i = 0; i < 6 && fp !== 0n; i++) {
+          const w = Buffer.from(ctx.readGuest(fp + 8n, 8));
+          chain += " lr" + i + "=0x" + w.readBigUInt64LE(0).toString(16);
+          fp = Buffer.from(ctx.readGuest(fp, 8)).readBigUInt64LE(0);
+        }
+      } catch {}
+      console.log("[BIGALLOC] " + what + " size=0x" + size.toString(16) + " -> 0x" + ptr.toString(16) + " lr=0x" + ctx.getX(30).toString(16) + chain);
+    };
     const routes = [
-      { name: "malloc", va: 0x1b1a0n, fn: (ctx) => __heapTry(ctx, () => BigInt(bionicHeap.malloc(Number(ctx.getX(0) & 0xffffffffn)))) },
+      { name: "malloc", va: 0x1b1a0n, fn: (ctx) => { const sz = Number(ctx.getX(0) & 0xffffffffn); return __heapTry(ctx, () => { const p = BigInt(bionicHeap.malloc(sz)); __traceBig(ctx, "malloc", sz, p); return p; }); } },
       { name: "free", va: 0x1b290n, fn: (ctx) => { try { bionicHeap.free(ctx.getX(0)); } catch {} return 0n; } },
-      { name: "realloc", va: 0x1b378n, fn: (ctx) => __heapTry(ctx, () => BigInt(bionicHeap.realloc(ctx.getX(0), Number(ctx.getX(1) & 0xffffffffn)))) },
-      { name: "calloc", va: 0x1b680n, fn: (ctx) => __heapTry(ctx, () => BigInt(bionicHeap.calloc(Number(ctx.getX(0) & 0xffffffffn), Number(ctx.getX(1) & 0xffffffffn)))) },
+      { name: "realloc", va: 0x1b378n, fn: (ctx) => { const sz = Number(ctx.getX(1) & 0xffffffffn); return __heapTry(ctx, () => { const p = BigInt(bionicHeap.realloc(ctx.getX(0), sz)); __traceBig(ctx, "realloc", sz, p); return p; }); } },
+      { name: "calloc", va: 0x1b680n, fn: (ctx) => { const sz = Number((ctx.getX(0) & 0xffffffffn) * (ctx.getX(1) & 0xffffffffn)); return __heapTry(ctx, () => { const p = BigInt(bionicHeap.calloc(Number(ctx.getX(0) & 0xffffffffn), Number(ctx.getX(1) & 0xffffffffn))); __traceBig(ctx, "calloc", sz, p); return p; }); } },
       { name: "memalign", va: 0x1b574n, fn: (ctx) => BigInt(bionicHeap.memalign(Number(ctx.getX(1) & 0xffffffffn), Number(ctx.getX(0) & 0xffffffffn))) },
       { name: "malloc_usable_size", va: 0x1b484n, fn: (ctx) => BigInt(bionicHeap.mallocUsableSize(ctx.getX(0))) },
       { name: "strdup", va: 0x1bc80n, fn: (ctx) => BigInt(bionicHeap.strdup(ctx.getX(0))) },
-      { name: "posix_memalign", va: 0x1bc18n, fn: (ctx) => BigInt(bionicHeap.posixMemalign(Number(ctx.getX(1) & 0xffffffffn), Number(ctx.getX(0) & 0xffffffffn))) }
+      { name: "posix_memalign", va: 0x1bc18n, fn: (ctx) => {
+          const memptr = ctx.getX(0);
+          const result = bionicHeap.posixMemalign(Number(ctx.getX(1) & 0xffffffffn), Number(ctx.getX(2) & 0xffffffffn));
+          if (result.error === 0 && memptr !== 0n) {
+            const bytes = new Uint8Array(8);
+            new DataView(bytes.buffer).setBigUint64(0, result.pointer, true);
+            try { ctx.writeGuest(memptr, bytes); }
+            catch { return 22n; }
+          }
+          return BigInt(result.error);
+        } }
     ];
     for (const r of routes) {
       const addr = base + r.va;
@@ -1227,7 +1311,9 @@ const __condWaitStubAsync = async (ctx) => {
       fallbackImports: fallbackImports.registered,
       unresolvedImports: librarySet.unresolvedImports?.length ?? 0,
       unresolvedStubbedImports: librarySet.unresolvedStubbedImports?.length ?? 0,
-      unresolvedWeakImports: librarySet.unresolvedWeakImports?.length ?? 0
+      unresolvedWeakImports: librarySet.unresolvedWeakImports?.length ?? 0,
+      assets: assetManager.stats(),
+      guestMemory: { mappedRegions: guestMemory.mappings.length, runtimeBytes: guestMemory.runtimeBytes, usedBytes: guestMemory.usedBytes, allocations: guestMemory.runtimeAllocationStats }
     }),
     close: () => { gameActivityLifecycleBinding?.dispose(); inputBinding?.dispose(); androidInputRuntime.destroy(); bionicFileSystem.closeAll(); assetManager.closeAll(); nativeWindowRuntime?.destroy(); jniRuntime.cleanupCurrentThread(); bionicHeap.close(); return runtime.close(); }
   });

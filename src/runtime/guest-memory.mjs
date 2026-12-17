@@ -65,6 +65,7 @@ export function createGuestMemoryMapper({
     if (reserved[index].start < reserved[index - 1].end) throw new RangeError("Reserved guest ranges overlap");
   }
   const mappings = [];
+  const runtimeFree = [];
   let cursor = 0;
   let runtimeCursor = 0;
   let tpidrEl0 = 0n;
@@ -124,9 +125,17 @@ export function createGuestMemoryMapper({
     return mapping;
   }
 
+  const runtimeAllocBy = new Map();
+  const runtimeAllocOwner = new Map();
+
   function allocateRuntime(size, alignment = 16, name = "runtime") {
     const length = asSize(size, "Runtime allocation size");
-    let hostOffset = alignUp(cursor, alignment);
+    const bucket = name.startsWith("gles-proc-") ? "gles-proc" : name;
+    const entry = runtimeAllocBy.get(bucket) ?? { count: 0, liveBytes: 0, peakBytes: 0 };
+    entry.count++; entry.liveBytes += length; entry.peakBytes = Math.max(entry.peakBytes, entry.liveBytes);
+    runtimeAllocBy.set(bucket, entry);
+    let hostOffset = linearBase === null ? -1 : takeRuntimeFreeBlock(length, alignment);
+    if (hostOffset < 0) hostOffset = alignUp(cursor, alignment);
     let guestAddress = linearBase === null
       ? 0xffff000000000000n + BigInt(hostOffset)
       : linearBase + BigInt(hostOffset);
@@ -146,7 +155,49 @@ export function createGuestMemoryMapper({
     ensureCapacity(hostOffset + length);
     const mapping = mapRegion({ guestAddress, size: length, permissions: "rw", zeroFill: true, alignment, name });
     runtimeCursor = Math.max(runtimeCursor, hostOffset + length);
+    runtimeAllocOwner.set(mapping.guestStart, { bucket, length });
     return mapping.guestStart;
+  }
+
+  // Splits an aligned slice out of the free list, leaving any remainder available.
+  function takeRuntimeFreeBlock(length, alignment) {
+    for (let index = 0; index < runtimeFree.length; index++) {
+      const block = runtimeFree[index];
+      const aligned = alignUp(block.hostOffset, alignment);
+      const blockEnd = block.hostOffset + block.length;
+      if (aligned + length > blockEnd) continue;
+      const remainder = [];
+      if (aligned > block.hostOffset) remainder.push({ hostOffset: block.hostOffset, length: aligned - block.hostOffset });
+      if (aligned + length < blockEnd) remainder.push({ hostOffset: aligned + length, length: blockEnd - aligned - length });
+      runtimeFree.splice(index, 1, ...remainder);
+      return aligned;
+    }
+    return -1;
+  }
+
+  function freeRuntime(guestAddress) {
+    const address = asAddress(guestAddress, "Runtime allocation");
+    const index = mappings.findIndex(mapping => mapping.guestStart === address);
+    if (index < 0) return false;
+    const [mapping] = mappings.splice(index, 1);
+    const owner = runtimeAllocOwner.get(address);
+    if (owner) {
+      runtimeAllocOwner.delete(address);
+      const entry = runtimeAllocBy.get(owner.bucket);
+      if (entry) entry.liveBytes -= owner.length;
+    }
+    if (linearBase !== null) {
+      runtimeFree.push({ hostOffset: mapping.hostOffset, length: mapping.size });
+      runtimeFree.sort((a, b) => a.hostOffset - b.hostOffset);
+      for (let i = runtimeFree.length - 1; i > 0; i--) {
+        const previous = runtimeFree[i - 1], current = runtimeFree[i];
+        if (previous.hostOffset + previous.length === current.hostOffset) {
+          previous.length += current.length;
+          runtimeFree.splice(i, 1);
+        }
+      }
+    }
+    return true;
   }
 
   function readGuest(address, size) {
@@ -206,6 +257,7 @@ export function createGuestMemoryMapper({
     mapRegion,
     mapElfImage,
     allocateRuntime,
+    freeRuntime,
     readGuest,
     writeGuest,
     guestToOffset,
@@ -216,6 +268,12 @@ export function createGuestMemoryMapper({
     get reservedGuestRanges() { return reserved.map(range => ({ ...range })); },
     get usedBytes() { return cursor; },
     get runtimeBytes() { return runtimeCursor; },
+    // Per-caller breakdown of runtime allocations, biggest first: tells which
+    // subsystem is growing linear memory when the budget runs out.
+    get runtimeAllocationStats() {
+      return [...runtimeAllocBy.entries()].map(([name, e]) => ({ name, count: e.count, liveBytes: e.liveBytes, peakBytes: e.peakBytes }))
+        .sort((a, b) => b.liveBytes - a.liveBytes);
+    },
     get capacityBytes() { return memory.buffer.byteLength }
   });
 }

@@ -41,31 +41,42 @@ export function createBionicAssetManager({
   readAsset,
   listAssets = async () => [],
   allocateRuntime,
+  freeRuntime = null,
   maximumOpenAssets = 512,
   maximumOpenDirectories = 128
 } = {}) {
   if (typeof readAsset !== "function" || typeof listAssets !== "function"
-      || typeof allocateRuntime !== "function") {
+      || typeof allocateRuntime !== "function"
+      || (freeRuntime !== null && typeof freeRuntime !== "function")) {
     throw new TypeError("Asset manager requires readAsset, listAssets and allocateRuntime callbacks");
   }
   const managerPointer = BigInt(allocateRuntime(16, 8));
   const managerKey = managerPointer.toString();
   const assets = new Map(), directories = new Map();
   let nextAssetId = 1, nextDirectoryId = 1;
+  let heldBytes = 0, bufferedBytes = 0, peakHeldBytes = 0;
 
+  const assetOpenCounts = new Map();
   async function open(pathValue, mode = AASSET_MODE_UNKNOWN) {
     if (![AASSET_MODE_UNKNOWN, AASSET_MODE_RANDOM, AASSET_MODE_STREAMING, AASSET_MODE_BUFFER].includes(Number(mode))) {
       return 0n;
     }
     const path = normalizeAssetPath(pathValue);
     if (!path) return 0n;
+    const n = (assetOpenCounts.get(path) || 0) + 1;
+    assetOpenCounts.set(path, n);
+    if (n === 40 || n === 1000 || n === 100000) console.log("[web] [asset-open] x" + n + " " + path);
     let bytes;
+    const started = Date.now();
     try { bytes = await readAsset(path); } catch { return 0n; }
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_ASSET_BYTES) return 0n;
     if (assets.size >= maximumOpenAssets) throw new RangeError("Too many open APK assets");
     const pointer = BigInt(allocateRuntime(32, 8));
-    assets.set(pointer.toString(), { pointer, path, bytes, offset: 0, bufferPointer: 0n });
-    nextAssetId++;
+    const id = nextAssetId++;
+    assets.set(pointer.toString(), { pointer, id, path, bytes, offset: 0, bufferPointer: 0n });
+    heldBytes += bytes.byteLength;
+    peakHeldBytes = Math.max(peakHeldBytes, heldBytes);
+    if (globalThis.LC_ASSET_LOG) console.log("[web] [asset-open] #" + id + " " + path + " bytes=" + bytes.byteLength + " ms=" + (Date.now() - started) + " open=" + assets.size + " held=" + heldBytes);
     return pointer;
   }
 
@@ -100,8 +111,13 @@ export function createBionicAssetManager({
       setReturn(guest, guest.getX(1) === 0n ? 0n : managerPointer);
     },
     async AAssetManager_open(guest) {
+      const k = (handlers._openCalls = (handlers._openCalls || 0) + 1);
+      const wantLog = k <= 5 || k % 200000 === 0;
       try {
-        if (guest.getX(0) !== managerPointer) return setReturn(guest, 0n);
+        if (guest.getX(0) !== managerPointer) { if (wantLog) console.log("[web] [asset-call] #" + k + " badmgr x0=0x" + guest.getX(0).toString(16) + " mgr=0x" + managerPointer.toString(16)); return setReturn(guest, 0n); }
+        let p = "?", err = "";
+        try { p = cString(guest, guest.getX(1)); } catch (e) { err = e.message; }
+        if (wantLog) console.log("[web] [asset-call] #" + k + " path=" + p + " mode=" + guest.getX(2) + (err ? " err=" + err : ""));
         setReturn(guest, await open(cString(guest, guest.getX(1)), guest.getX(2)));
       } catch { setReturn(guest, 0n); }
     },
@@ -139,12 +155,28 @@ export function createBionicAssetManager({
         if (asset.bufferPointer === 0n) {
           asset.bufferPointer = BigInt(allocateRuntime(Math.max(1, asset.bytes.byteLength), 16));
           if (asset.bytes.byteLength) guest.writeGuest(asset.bufferPointer, asset.bytes);
+          bufferedBytes += asset.bytes.byteLength;
+          if (globalThis.LC_ASSET_LOG) console.log("[web] [asset-buffer] #" + asset.id + " " + asset.path + " bytes=" + asset.bytes.byteLength + " buffered=" + bufferedBytes);
         }
         setReturn(guest, asset.bufferPointer);
       } catch { setReturn(guest, 0n); }
     },
     AAsset_isAllocated(guest) { try { setReturn(guest, getAsset(guest.getX(0)).bufferPointer !== 0n ? 1n : 0n); } catch { setReturn(guest, 0n); } },
-    AAsset_close(guest) { setReturn(guest, assets.delete(BigInt(guest.getX(0)).toString()) ? 0n : 0n); },
+    AAsset_close(guest) {
+      const key = BigInt(guest.getX(0)).toString();
+      const asset = assets.get(key);
+      if (asset) {
+        assets.delete(key);
+        heldBytes -= asset.bytes.byteLength;
+        if (asset.bufferPointer !== 0n) {
+          bufferedBytes -= asset.bytes.byteLength;
+          if (freeRuntime) freeRuntime(asset.bufferPointer);
+          asset.bufferPointer = 0n;
+        }
+        if (globalThis.LC_ASSET_LOG) console.log("[web] [asset-close] #" + asset.id + " " + asset.path + " open=" + assets.size + " held=" + heldBytes + " buffered=" + bufferedBytes);
+      }
+      setReturn(guest, 0n);
+    },
     AAssetDir_getNextFileName(guest) {
       try {
         const directory = getDirectory(guest.getX(0));
@@ -197,7 +229,10 @@ export function createBionicAssetManager({
       }
       return Object.freeze({ registered: Object.freeze(registered), unhandled: Object.freeze(unhandled) });
     },
-    stats: () => Object.freeze({ openAssets: assets.size, openDirectories: directories.size }),
-    closeAll() { assets.clear(); directories.clear(); }
+    stats: () => Object.freeze({ openAssets: assets.size, openDirectories: directories.size, heldBytes, bufferedBytes, peakHeldBytes, openedAssets: nextAssetId - 1 }),
+    closeAll() {
+      if (freeRuntime) for (const asset of assets.values()) if (asset.bufferPointer !== 0n) freeRuntime(asset.bufferPointer);
+      assets.clear(); directories.clear(); heldBytes = 0; bufferedBytes = 0;
+    }
   });
 }

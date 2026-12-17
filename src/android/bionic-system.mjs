@@ -1,4 +1,5 @@
 const EINVAL = 22;
+const LC_ENV = typeof process !== "undefined" ? process.env : {};
 const ENAMETOOLONG = 36;
 const MAX_RANDOM_BYTES = 1024 * 1024;
 const PAGE_SIZE = 4096;
@@ -343,7 +344,7 @@ export function registerBionicSystemImports(runtime, importStubs, {
     },
     async usleep(guest) {
       const microseconds = asBigInt(guest.getX(0), "usleep duration");
-      if (process.env.LC_SCHED_TRACE) console.warn("[usleep] us=" + microseconds + " lr=0x" + BigInt(guest.getX(30)).toString(16));
+      if (LC_ENV.LC_SCHED_TRACE) console.warn("[usleep] us=" + microseconds + " lr=0x" + BigInt(guest.getX(30)).toString(16));
       if (microseconds > MAX_SLEEP_NS / 1000n) return fail(guest, EINVAL);
       try {
         await sleepNanoseconds(microseconds * 1000n);

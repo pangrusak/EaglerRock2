@@ -92,6 +92,12 @@ runtime.runtime.registerFunctionOverride(base + 0x15661cecn, async (ctx)=>{
   ctx.setPc(BigInt("0x7007ba0640"));
   return { continue: false };
 });
+if (process.env.LC_WRAP_DEBUG) runtime.runtime.registerFunctionOverride(BigInt("0x70135c0090"), async (ctx)=>{
+  let slot = "?";
+  try { const s = ctx.getX(13) + 0xe7cde0n; const b = ctx.readGuest(s, 8); slot = "slotAddr=0x"+s.toString(16)+" slotVal="+Buffer.from(b).toString("hex"); } catch(e) { slot = "slotErr " + e.message; }
+  console.log("[WRAP] lr=0x"+ctx.getX(30).toString(16)+" x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" x2=0x"+ctx.getX(2).toString(16)+" x3=0x"+ctx.getX(3).toString(16)+" x8=0x"+ctx.getX(8).toString(16)+" x13=0x"+ctx.getX(13).toString(16)+" x19=0x"+ctx.getX(19).toString(16)+" x20=0x"+ctx.getX(20).toString(16)+" x21=0x"+ctx.getX(21).toString(16)+" x25=0x"+ctx.getX(25).toString(16)+" "+slot);
+  return false;
+});
 // std::thread destructor calls std::terminate if thread is joinable.
 // Since we never create real threads, override to return immediately.
 if (!process.env.LC_REAL_THREADS) runtime.runtime.registerFunctionOverride(BigInt("0x70156a0000"), async (ctx)=>{
@@ -582,7 +588,23 @@ for (const [addr, nm] of runtime.runtime.importNames.entries()) {
     });
   }
 }
+function dumpG(tag) {
+  if (!process.env.LC_DUMP_GLOBAL) return;
+  let line = "[DUMPG " + tag + "]";
+  for (const a of [0x7014435000n, 0x7014435008n, 0x7014435018n, 0x7014435020n]) {
+    try { const b = runtime.guestMemory.readGuest(a, 8); const u = new DataView(b.buffer, b.byteOffset, 8); line += " 0x" + a.toString(16) + "=0x" + u.getBigUint64(0, true).toString(16); } catch (e) { line += " err " + e.message; }
+  }
+  console.log(line);
+}
+function checkG(tag) {
+  if (!process.env.LC_DUMP_GLOBAL || globalThis.__gZeroLogged) return;
+  let v;
+  try { const b = runtime.guestMemory.readGuest(0x7014435018n, 4); v = new DataView(b.buffer, b.byteOffset, 4).getUint32(0, true); } catch { return; }
+  if (v !== 0x3f800000) { globalThis.__gZeroLogged = true; console.log("[GZERO] " + tag + " val=0x" + v.toString(16)); dumpG(tag); }
+}
 await runtime.initialize();
+dumpG("init");
+if (process.env.LC_DUMP_GLOBAL === "exit") process.exit(0);
 // Register C++ exception handlers at addresses inside translated WASM batches.
 // __cxa_throw at libc++_shared.so offset 0xb8088 (runtime 0x701566c088) is within
 // batch-000831.wasm so registerImport cannot be used; registerFunctionOverride
@@ -601,8 +623,12 @@ runtime.runtime.registerFunctionOverride(0x7001f5fafb, async (ctx)=>{
   return { continue: false };
 });
 const diagRing=[];
+const _RSS=()=>Math.round(process.memoryUsage().rss/1048576)+"M/lin"+(Math.round((runtime.runtime.memory?.buffer?.byteLength||0)/1048576))+"M";
+console.log("[probe] RSS after create "+_RSS()); { const m=process.memoryUsage(); console.log("[probe] mem heapTotal="+Math.round(m.heapTotal/1048576)+" heapUsed="+Math.round(m.heapUsed/1048576)+" external="+Math.round(m.external/1048576)+" arrayBuffers="+Math.round(m.arrayBuffers/1048576)+" rss="+Math.round(m.rss/1048576)); try{ console.log("[probe] disp stats "+JSON.stringify(runtime.stats().dispatcher)); }catch(e){ console.log("stats err "+e.message); } }
 await runtime.invokeJniOnLoad();
+console.log("[probe] RSS after jni "+_RSS()); dumpG("jni");
 await runtime.initializeGameActivity();
+console.log("[probe] RSS after initGA "+_RSS()); dumpG("initGA");
 
 // Import stall watchdog: name the import a stalled pump is awaiting.
 {
@@ -631,6 +657,7 @@ await runtime.initializeGameActivity();
 }
 const launched = await runtime.launchGameActivity({ width:960,height:540,format:1,focused:true,options:{maxDispatches:500000,emulateAppCommands:false} });
 console.log("[probe] launched window=0x"+(launched?.window?.toString(16) ?? "?")+" surface=0x"+(launched?.surface?.toString(16) ?? "?"));
+console.log("[probe] RSS after launch "+_RSS()); dumpG("launch");
 // Build a plausible android_app/activity pair for the manual android_main invocation:
 // product setter patch expects app+0x10 -> activity-like struct with +0x20 = internalDataPath.
 const gm = runtime.guestMemory;
@@ -709,6 +736,15 @@ const __diagOnDispatch=(d)=>{
     globalThis.__impRing.push("0x"+BigInt(d.pc).toString(16)+"@0x"+BigInt(d.nextPc??0n).toString(16)+" d"+d.callDepth);
     if (globalThis.__impRing.length > 400) globalThis.__impRing.shift();
   }
+  if (d && d.type === "step" && typeof d.pc !== "undefined" && (d.pc===0x70135b200cn||d.pc===0x70135b2078n||d.pc===0x70135b2004n||d.pc===0x70135b1f6cn||d.pc===0x70135b1ff8n||d.pc===0x70135b2090n)) {
+    const c=d.ctx; if (c) { try {
+      const g=a=>{ try{ return readU64(a); }catch(e){ return null; } };
+      const rg=n=>{ try{ return "0x"+BigInt(c.getX(n)).toString(16); }catch(e){ return "?"; } };
+      const x25=BigInt(c.getX(25)), x13=BigInt(c.getX(13)), x9=BigInt(c.getX(9));
+      console.log("[WATCH736] pc=0x"+d.pc.toString(16)+" x8="+rg(8)+" x9="+rg(9)+" x10="+rg(10)+" x11="+rg(11)+" x12="+rg(12)+" x13="+rg(13)+" x19="+rg(19)+" x25="+rg(25)+" x20="+rg(20)
+        +" [x25]=0x"+String(g(x25))+" [x25+8]=0x"+String(g(x25+8n))+" [x13+f]=0x"+String(g(x13+0xe7cde0n))+" [x9+f]=0x"+String(g(x9+0xe7cde0n)));
+    } catch(e) { console.log("[WATCH736] err "+e.message); } } return;
+  }
   if (d && d.type === "step" && typeof d.pc !== "undefined") {
     if ((__pcSample=(__pcSample+1)&0xf)!==0) return;
     const pk=BigInt(d.pc).toString(16);
@@ -734,7 +770,7 @@ let lastPc = 0n, lastDisp = 0, lastLr = 0n;
 setInterval(()=>{ console.log("[WATCH] disp="+lastDisp+" pc=0x"+lastPc.toString(16)+" lr=0x"+lastLr.toString(16)); }, 20000).unref();
 // JNI callbacks run on their own guest thread so they never overwrite the
 // suspended android_main (1) or GameActivity worker (2) register state.
-const JUIN_THREAD = 7n;
+const JUIN_THREAD = 1000n;
 let androidMainCrashes = 0;
 try{
   // Queue lifecycle cmds into the real msgpipe; pollOnce override hands each
@@ -763,7 +799,7 @@ try{
   for (; slices < 400; slices++) {
     result = { yielded: true, dispatches: 0 };
     totalDisp += result.dispatches || 0;
-    console.log("[probe] T+"+(Date.now()-T0)+"ms slice="+slices+" disp="+totalDisp+" d/s="+Math.round(totalDisp/((Date.now()-T0)/1000+1e-9)));
+    console.log("[probe] T+"+(Date.now()-T0)+"ms slice="+slices+" disp="+totalDisp+" d/s="+Math.round(totalDisp/((Date.now()-T0)/1000+1e-9))+" mem rss="+Math.round(process.memoryUsage().rss/1048576)+"M heap="+JSON.stringify(runtime.bionicHeap.stats())+" lin="+Math.round((runtime.runtime.memory?.buffer?.byteLength||0)/1048576)+"M");
     console.log("[probe] yieldinfo slice="+slices+" reason="+result.reason+" pc=0x"+(result.pc!=null?""+BigInt(result.pc).toString(16):"?")+" yielded="+result.yielded);
     if (!result.yielded) break;
     // Threads are live and stable; hand control to the redraw path instead of
@@ -771,10 +807,10 @@ try{
     if (slices >= 3) { console.log("[probe] live-thread handoff at slice="+slices); break; }
     try {
       const Ts=Date.now();
-      const sched = await runtime.runScheduler({ timeSlice: 120000, maxTotalDispatches: 120000, onDispatch: diagOnDispatch });
-      console.log("[probe] sched slice="+slices+" took="+(Date.now()-Ts)+"ms disp="+sched.totalDispatches+" rem="+sched.threadsRemaining);
+      const sched = await runtime.runScheduler({ timeSlice: 2000000, maxTotalDispatches: 2000000, onDispatch: diagOnDispatch }); checkG("sched-main-slice"+slices);
+      console.log("[probe] sched slice="+slices+" took="+(Date.now()-Ts)+"ms disp="+sched.totalDispatches+" rem="+sched.threadsRemaining+" rss="+Math.round(process.memoryUsage().rss/1048576)+"M heap="+JSON.stringify(runtime.bionicHeap.stats())+" lin="+Math.round((runtime.runtime.memory?.buffer?.byteLength||0)/1048576)+"M");
       if (slices % 40 === 0) console.log("[probe] slice="+slices+" main="+totalDisp+" sched="+sched.totalDispatches+" remaining="+sched.threadsRemaining);
-    } catch(e) { console.log("[probe] sched err "+(e&&e.message)); }
+    } catch(e) { console.log("[probe] sched err "+(e&&e.message)+"\n"+((e&&e.stack)||"")); }
   }
   console.log("[probe] loop done slices="+slices+" disp="+totalDisp+" yielded="+(result&&result.yielded));
 try { console.log("[probe] stats "+JSON.stringify(runtime.stats().dispatcher)); } catch(e) { console.log("[probe] stats err "+(e&&e.message)); }
@@ -791,12 +827,12 @@ try { console.log("[probe] stats "+JSON.stringify(runtime.stats().dispatcher)); 
     const th = ga.nativeCodeHandle;
     const dumpTh = (tag) => { const o=[]; for (const f of [0x10n,0x38n,0x88n,0x98n,0xa0n,0xb8n,0xc0n,0x140n]) { let v; try { v = runtime.guestMemory.readGuest(th+f,8); } catch(e) { v=null; } o.push("0x"+f.toString(16)+"=0x"+(v?new DataView(v.buffer,v.byteOffset,8).getBigUint64(0,true):"??").toString(16)); } console.log("[probe] thdump["+tag+"] "+o.join(" ")); };
     dumpTh("post-main");
-    try { const r = await runtime.jniHost.callRegisteredNativeAsync("com/google/androidgamesdk/GameActivity","onSurfaceCreatedNative","(JLandroid/view/Surface;)V", ga.activity, [th, ga.surface], {threadId: JUIN_THREAD}); console.log("[probe] surfaceCreated re-call d="+r.dispatches+" x0="+r.value); } catch(e){ console.log("[probe] surfaceCreated err "+e.message); }
+    try { const r = await runtime.jniHost.callRegisteredNativeAsync("com/google/androidgamesdk/GameActivity","onSurfaceCreatedNative","(JLandroid/view/Surface;)V", ga.activity, [th, ga.surface], {threadId: JUIN_THREAD}); checkG("pre-surfaceCreated"); console.log("[probe] surfaceCreated re-call d="+r.dispatches+" x0="+r.value); checkG("post-surfaceCreated"); } catch(e){ console.log("[probe] surfaceCreated err "+e.message); }
     dumpTh("post-create");
     // x2 for onSurfaceRedrawNeededNative is the nativeCodeHandle (thread struct),
     // not the Java Surface: the native reads [x2+0x140] and [x2+0x98].
     const rr = await runtime.jniHost.callRegisteredNativeAsync("com/google/androidgamesdk/GameActivity","onSurfaceRedrawNeededNative","(JLandroid/view/Surface;)V", ga.activity, [th], {threadId: JUIN_THREAD});
-    console.log("[probe] REDRAW d="+rr.dispatches+" x0="+rr.value);
+    checkG("pre-REDRAW"); console.log("[probe] REDRAW d="+rr.dispatches+" x0="+rr.value); checkG("post-REDRAW");
     try {
       const rv = await runtime.runtime.invokeGuest(base + 0x74b5514n, { args:[th], threadId: JUIN_THREAD, maxDispatches: 200000, onDispatch: diagOnDispatch });
       console.log("[probe] render entry d="+rv.dispatches+" x0="+rv.x0+" pc=0x"+BigInt(rv.pc).toString(16));
@@ -817,8 +853,9 @@ try { console.log("[probe] stats "+JSON.stringify(runtime.stats().dispatcher)); 
     const PUMP_DEADLINE = Date.now() + 240000;
     for (let post = 0; post < 400 && Date.now() < PUMP_DEADLINE; post++) {
       const r = { yielded: true, dispatches: 0 };
-      const sched = await runtime.runScheduler({ timeSlice: 400000, maxTotalDispatches: 400000, onDispatch: diagOnDispatch });
+      const sched = await runtime.runScheduler({ timeSlice: 400000, maxTotalDispatches: 400000, onDispatch: diagOnDispatch }); checkG("sched-post"+post);
       console.log("[probe] post-redraw pump "+post+" schedDisp="+(sched?.totalDispatches ?? 0)+" rem="+sched?.threadsRemaining);
+      await new Promise((res) => setTimeout(res, 1));
       { const st=runtime.runtime.stats();
         const ths=[...runtime.runtime.getThreads().entries()].map(([id,c])=>id+":"+c.status+(c.initialized?"i":"")+" pc=0x"+BigInt(c.statePointer!==undefined?0n:0n).toString(16));
         const info=[...runtime.runtime.getThreads().entries()].map(([id,c])=>{

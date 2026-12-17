@@ -1,5 +1,6 @@
 import { createGuestMemoryMapper } from "./guest-memory.mjs";
 import { createWasmFunctionDispatcher } from "./wasm-function-dispatcher.mjs";
+const LC_ENV = typeof process !== "undefined" ? process.env : {};
 
 const REGISTER_COUNT = 31;
 const SP_OFFSET = 31 * 8;
@@ -7,6 +8,7 @@ const PC_OFFSET = 32 * 8;
 const NZCV_OFFSET = 264;
 const GUEST_MEMORY_BASE_OFFSET = 272;
 const CALL_STATUS_OFFSET = 280;
+const VECTOR_REGISTER_OFFSET = 288;
 const TPIDR_EL0_OFFSET = 800;
 const EXCLUSIVE_ADDRESS_OFFSET = 808;
 const EXCLUSIVE_SIZE_OFFSET = 816;
@@ -235,6 +237,7 @@ export function createGuestExecutionRuntime({
     ctx.blockOn = null;
     blockedThreads.delete(threadId);
     readyQueue.push(threadId);
+    if (LC_ENV.LC_SCHED_TRACE) console.warn("[unblockThread] tid=" + threadId);
     return true;
   }
 
@@ -341,14 +344,14 @@ export function createGuestExecutionRuntime({
 
   function createGuestContext({ statePointer: ctxStatePointer = statePointer, threadId = currentThread?.threadId ?? 1 } = {}) {
     const current = () => new DataView(memory.buffer);
-    const vregs = Array.from({ length: 32 }, () => ({ low: 0n, high: 0n }));
+
     return Object.freeze({
       memory,
       get activeThreadContext() { return { threadId }; },
       getX: index => current().getBigUint64(ctxStatePointer + index * 8, true),
       setX: (index, value) => current().setBigUint64(ctxStatePointer + index * 8, BigInt.asUintN(64, BigInt(value)), true),
-      getV: (index) => vregs[index & 31] ?? { low: 0n, high: 0n },
-      setV: (index, low, high = 0n) => { const i = index & 31; vregs[i] = { low: BigInt(low) & 0xffffffffffffffffn, high: BigInt(high) & 0xffffffffffffffffn }; },
+      getV: (index) => { const off = ctxStatePointer + VECTOR_REGISTER_OFFSET + (index & 31) * 16; const dv = current(); return { low: dv.getBigUint64(off, true), high: dv.getBigUint64(off + 8, true) }; },
+      setV: (index, low, high = 0n) => { const off = ctxStatePointer + VECTOR_REGISTER_OFFSET + (index & 31) * 16; const dv = current(); dv.setBigUint64(off, BigInt.asUintN(64, BigInt(low)), true); dv.setBigUint64(off + 8, BigInt.asUintN(64, BigInt(high)), true); },
       getPc: () => current().getBigUint64(ctxStatePointer + PC_OFFSET, true),
       setPc: value => current().setBigUint64(ctxStatePointer + PC_OFFSET, asUint64(value, "PC"), true),
       getSp: () => current().getBigUint64(ctxStatePointer + SP_OFFSET, true),
@@ -358,6 +361,16 @@ export function createGuestExecutionRuntime({
       setNzcv: value => current().setBigUint64(ctxStatePointer + NZCV_OFFSET, asUint64(value, "NZCV"), true),
       readGuest: (address, size) => mapper.readGuest(address, size),
       writeGuest: (address, bytes) => mapper.writeGuest(address, bytes),
+      readCString: (address, maxLen = 4096) => {
+        let out = '';
+        for (let i = 0; i < maxLen; i++) {
+          let b;
+          try { b = mapper.readGuest(BigInt(address) + BigInt(i), 1)[0]; } catch { break; }
+          if (!b) break;
+          out += String.fromCharCode(b);
+        }
+        return out;
+      },
       guestOffset: (address, size = 1) => mapper.guestToOffset(address, size),
       imports,
       shouldYield: () => yieldRequested,
@@ -461,15 +474,26 @@ export function createGuestExecutionRuntime({
         maxDispatches,
         guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
         shouldYield: () => yieldRequested,
-        initialCallStack: ctx?.callStack ?? null
+        initialCallStack: ctx?.callStack ?? null,
+        threadId: ctx?.threadId ?? 0
       });
 
       if (result.reason === "thread-yield") {
+        if (ctx && ctx.status === THREAD_RUNNING) {
+          ctx.status = THREAD_READY;
+          if (!readyQueue.includes(ctx.threadId)) readyQueue.push(ctx.threadId);
+        }
+        if (ctx) currentThread = null;
         return { yielded: true, reason: "thread-yield", x0: readRegister(0), pc: result.pc, dispatches: result.dispatches };
       }
 
       if (!result.returned) {
         if (result.reason === "dispatch-budget" && yieldOnBudget) {
+          if (ctx && ctx.status === THREAD_RUNNING) {
+            ctx.status = THREAD_READY;
+            if (!readyQueue.includes(ctx.threadId)) readyQueue.push(ctx.threadId);
+          }
+          if (ctx) currentThread = null;
           return { yielded: true, reason: "dispatch-budget", x0: readRegister(0), pc: result.pc, dispatches: result.dispatches };
         }
         const lastBatch = result.lastBatch ? (result.lastBatch.file || (result.lastBatch.start + "-" + result.lastBatch.end)) : null;
@@ -487,6 +511,7 @@ export function createGuestExecutionRuntime({
         if (typeof onThreadExit === "function") { try { onThreadExit(ctx.threadId); } catch {} }
         ctx.status = THREAD_TERMINATED;
       }
+      if (ctx) currentThread = null;
       invocationCount++;
       return Object.freeze({
         x0: readRegister(0),
@@ -511,13 +536,13 @@ export function createGuestExecutionRuntime({
     const maxTotalDispatches = options.maxTotalDispatches;
     const onDispatch = options.onDispatch ?? null;
     let totalDispatches = 0;
-    if (process.env.LC_SCHED_TRACE) console.warn("[sched] enter ready=" + readyQueue.length + " blocked=" + blockedThreads.size + " budget=" + maxTotalDispatches);
+    if (LC_ENV.LC_SCHED_TRACE) console.warn("[sched] enter ready=" + readyQueue.length + " blocked=" + blockedThreads.size + " budget=" + maxTotalDispatches);
     schedulerRunning = true;
     try {
       let __schedIters = 0;
       while (readyQueue.length > 0) {
         const threadId = readyQueue.shift();
-        if (process.env.LC_SCHED_TRACE && (++__schedIters & 0x3f) === 0) console.warn("[sched-iter] " + __schedIters + " ready=" + readyQueue.length + " tid=" + threadId);
+        if (LC_ENV.LC_SCHED_TRACE && (++__schedIters & 0x3f) === 0) console.warn("[sched-iter] " + __schedIters + " ready=" + readyQueue.length + " tid=" + threadId);
         const ctx = threads.get(threadId);
         if (!ctx || ctx.status === THREAD_TERMINATED) continue;
 
@@ -525,6 +550,7 @@ export function createGuestExecutionRuntime({
         ctx.status = THREAD_RUNNING;
         currentThread = ctx;
         clearYield();
+        if (LC_ENV.LC_SCHED_TRACE) console.warn("[sched-start] tid=" + threadId + " pc=0x" + BigInt(readRegisterForThread(ctx, PC_OFFSET)).toString(16) + " sp=0x" + BigInt(readRegisterForThread(ctx, SP_OFFSET)).toString(16));
         let result;
         // Guest imports read TPIDR_EL0 through the mapper, so point it at the
         // thread that is about to run before dispatching its code.
@@ -594,7 +620,8 @@ export function createGuestExecutionRuntime({
             + " x0=0x" + BigInt(readRegisterForThread(ctx, 0)).toString(16)
             + " sp=0x" + BigInt(readRegisterForThread(ctx, SP_OFFSET)).toString(16)
             + " entry=0x" + BigInt(ctx.entryPoint ?? 0n).toString(16) + ": " + (error?.message ?? error)
-            + (process.env.LC_FAULT_STACK ? "\n" + (error?.stack ?? "") : ""));
+            + (ctx.callStack && ctx.callStack.length ? " callStack=" + ctx.callStack.slice(-12).map(v => { try { return "0x" + BigInt(v?.returnSite ?? v?.returnAddress ?? v?.pc ?? v).toString(16) + (LC_ENV.LC_FAULT_STACK && v?.savedRegs ? "[" + v.savedRegs.map((r,i) => "x" + (19+i) + "=0x" + BigInt(r).toString(16)).join(" ") + "]" : ""); } catch { return String(v && typeof v === "object" ? Object.keys(v).join("|") : v); } }).join(",") : "")
+            + (LC_ENV.LC_FAULT_STACK ? "\n" + (error?.stack ?? "") : ""));
           terminateThread(ctx.threadId, 0n);
           currentThread = null;
           continue;
@@ -603,7 +630,7 @@ export function createGuestExecutionRuntime({
         // The dispatcher owns the shadow call stack; a thread that stops mid-loop
         // (time slice, stall, yield) must carry it back or the resume starts at
         // depth 0 and the guest's first `ret` terminates the thread early.
-        if (process.env.LC_SCHED_TRACE) console.warn("[sched] tid=" + ctx.threadId + " reason=" + result.reason + " returned=" + result.returned + " disp=" + result.dispatches + " pc=0x" + BigInt(result.pc ?? 0n).toString(16));
+        if (LC_ENV.LC_SCHED_TRACE) console.warn("[sched] tid=" + ctx.threadId + " reason=" + result.reason + " returned=" + result.returned + " disp=" + result.dispatches + " pc=0x" + BigInt(result.pc ?? 0n).toString(16));
         if (Array.isArray(result.callStack)) ctx.callStack = result.callStack;
         totalDispatches += result.dispatches;
         if (maxTotalDispatches !== undefined && totalDispatches >= maxTotalDispatches) {
@@ -635,6 +662,7 @@ export function createGuestExecutionRuntime({
           terminateThread(ctx.threadId, result.x0 ?? 0n);
         } else {
           // Unexpected - block for safety
+          if (LC_ENV.LC_BLOCK_DEBUG) console.warn("[sched] unexpected-block tid=" + ctx.threadId + " reason=" + result.reason + " pc=0x" + BigInt(result.pc ?? 0n).toString(16) + " lr=0x" + BigInt(readRegisterForThread(ctx, 30 * 8)).toString(16) + " x0=0x" + BigInt(readRegisterForThread(ctx, 0)).toString(16) + " callDepth=" + result.callDepth + " disp=" + result.dispatches);
           ctx.status = THREAD_BLOCKED;
         }
 
@@ -643,7 +671,7 @@ export function createGuestExecutionRuntime({
     } finally {
       schedulerRunning = false;
     }
-    if (process.env.LC_SCHED_TRACE) console.warn("[sched] exit total=" + totalDispatches + " ready=" + readyQueue.length);
+    if (LC_ENV.LC_SCHED_TRACE) console.warn("[sched] exit total=" + totalDispatches + " ready=" + readyQueue.length);
     return { totalDispatches, threadsRemaining: readyQueue.length + blockedThreads.size };
   }
 
@@ -732,7 +760,7 @@ export function createGuestExecutionRuntime({
             errors.push({ library: library.name || library.path || null, kind, address: "0x" + BigInt(address).toString(16), message: msg });
             if (!tolerateErrors) throw error;
             if (typeof console !== "undefined" && console.warn) {
-              console.warn("[guest-init] tolerated " + kind + " failure for " + (library.name || library.path || "library") + " @0x" + BigInt(address).toString(16) + ": " + msg);
+              console.warn("[guest-init] tolerated " + kind + " failure for " + (library.name || library.path || "library") + " @0x" + BigInt(address).toString(16) + ": " + msg + (LC_ENV.LC_FAULT_STACK ? "\n" + (error?.stack ?? "") : ""));
             }
           }
         };
@@ -788,8 +816,9 @@ export function createGuestExecutionRuntime({
       imports.set(guestAddress, fallback(stub, guestAddress));
       importNames.set(guestAddress, name);
       registered++;
-      if (names.length < 32) names.push(name);
+      names.push(name);
     }
+    if (LC_ENV.LC_LIST_FALLBACK) console.error('FALLBACK_NAMES=' + names.join(','));
     return Object.freeze({ registered, names: Object.freeze(names) });
   }
 

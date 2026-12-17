@@ -1,3 +1,5 @@
+const UTF8_DECODER = new TextDecoder("utf-8");
+const UTF8_ENCODER = new TextEncoder();
 import { readCString, formatGuestPrintf, createAarch64VaListReader } from "./bionic-memory.mjs";
 
 const EBADF = 9, EINVAL = 22, EIO = 5, ENOENT = 2;
@@ -56,7 +58,7 @@ export function registerBionicStdioImports(runtime, fileSystem, importStubs, opt
   }
 
   function cString(guest, address) {
-    return Buffer.from(readCString(guest, address, 64 * 1024).bytes).toString("utf8");
+    return UTF8_DECODER.decode(readCString(guest, address, 64 * 1024).bytes);
   }
 
   function newFileStruct(guest, fd, readable, writable) {
@@ -88,7 +90,7 @@ export function registerBionicStdioImports(runtime, fileSystem, importStubs, opt
 
   // Writes formatted text to a descriptor by staging it through guest scratch.
   async function writeText(guest, fd, text) {
-    const bytes = Buffer.from(text, "utf8");
+    const bytes = UTF8_ENCODER.encode(text);
     for (let offset = 0; offset < bytes.length; offset += SCRATCH_BYTES) {
       const chunk = bytes.subarray(offset, offset + SCRATCH_BYTES);
       guest.writeGuest(scratch, chunk);
@@ -325,7 +327,7 @@ export function registerBionicStdioImports(runtime, fileSystem, importStubs, opt
       try {
         const reader = createAarch64VaListReader(guest, guest.getX(2));
         const text = formatGuestPrintf(guest, guest.getX(1), () => reader.nextGp());
-        const bytes = Buffer.from(text, "utf8");
+        const bytes = UTF8_ENCODER.encode(text);
         const buffer = allocateRuntime(Math.max(1, bytes.length + 1), 16, "bionic-asprintf");
         guest.writeGuest(buffer, bytes);
         guest.writeGuest(buffer + BigInt(bytes.length), new Uint8Array([0]));

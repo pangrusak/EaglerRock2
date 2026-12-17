@@ -1,5 +1,7 @@
 const MAX_MEMORY_OPERATION = 64 * 1024 * 1024;
 const MAX_C_STRING = 16 * 1024 * 1024;
+const UTF8_DECODER = new TextDecoder("utf-8");
+const UTF8_ENCODER = new TextEncoder();
 
 function lengthArgument(value, label = "length", limit = MAX_MEMORY_OPERATION) {
   let unsigned;
@@ -89,7 +91,7 @@ export function formatGuestPrintf(guest, fmtPtr, getArg) {
     switch (spec) {
       case "s": {
         if (arg === 0n) { out += "(null)"; break; }
-        try { out += Buffer.from(readCString(guest, arg, 1024 * 1024).bytes).toString("utf8"); }
+        try { out += UTF8_DECODER.decode(readCString(guest, arg, 1024 * 1024).bytes); }
         catch { out += "<invalid>"; }
         break;
       }
@@ -116,7 +118,7 @@ export function formatGuestPrintf(guest, fmtPtr, getArg) {
 }
 
 export function writeFormattedString(guest, dst, size, text) {
-  const bytes = Buffer.from(text, "utf8");
+  const bytes = UTF8_ENCODER.encode(text);
   if (size > 0 && dst !== 0n) {
     const n = Math.min(bytes.length, size - 1);
     guest.writeGuest(dst, bytes.subarray(0, n));
