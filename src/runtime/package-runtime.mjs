@@ -13,6 +13,7 @@ import { registerBionicStdioImports } from "../android/bionic-stdio.mjs";
 import { createOpfsFileStore } from "../android/opfs-storage.mjs";
 import { registerBionicJniRuntime } from "../android/bionic-jni.mjs";
 import { registerAndroidJavaFramework } from "../android/android-java-framework.mjs";
+import { registerAndroidJavaCryptoBridge } from "../android/android-java-crypto-bridge.mjs";
 import { createAndroidGameActivityRuntime } from "../android/android-game-activity.mjs";
 import { createAndroidNativeWindow, registerAndroidNativeWindowImports } from "../android/android-native-window.mjs";
 import { registerAndroidEglImports } from "../android/android-egl.mjs";
@@ -466,21 +467,25 @@ export async function createPackagedGuestRuntime({
       if (outFd !== 0n) { const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, entry.fd, true); guestMemory.writeGuest(outFd, b); }
       if (outEvents !== 0n) { const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, events, true); guestMemory.writeGuest(outEvents, b); }
       if (outData !== 0n) { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, entry.data, true); guestMemory.writeGuest(outData, b); }
+      return BigInt(entry.ident);
+    };
+    // AOSP Looper invokes callback-bearing fds itself and does not hand them
+    // back from pollOnce; only callback-less fds are reported via outData.
+    const invokeCallback = async (entry) => {
       try {
         if (typeof call === "function" && entry.callback !== 0n) {
-          await call(entry.callback, [entry.fd, BigInt(events), entry.data], { maxDispatches: 200000 });
+          await call(entry.callback, [entry.fd, 1n, entry.data], { maxDispatches: 200000 });
         }
       } catch (e) { logFileOutput(4, "[looper] cb err " + (e?.message || e)); }
-      return BigInt(entry.ident);
     };
     for (const entry of __looperFds) {
       const wantWrite = (Number(entry.events) & 2) !== 0;
       const ready = wantWrite ? 0 : (bionicFileSystem?.readableBytes?.(entry.fd) ?? 0) > 0;
-      if (ready) {
-        globalThis.__deliv = (globalThis.__deliv||0)+1;
-        if (globalThis.__deliv <= 6) logFileOutput(4, "[looper] deliver fd="+entry.fd+" ident=0x"+entry.ident.toString(16)+" data=0x"+entry.data.toString(16)+" cb=0x"+entry.callback.toString(16));
-        return { ident: await deliver(entry, 1) };
-      }
+      if (!ready) continue;
+      globalThis.__deliv = (globalThis.__deliv||0)+1;
+      if (globalThis.__deliv <= 30) logFileOutput(4, "[looper] deliver fd="+entry.fd+" ident=0x"+entry.ident.toString(16)+" data=0x"+entry.data.toString(16)+" cb=0x"+entry.callback.toString(16)+" n="+globalThis.__deliv);
+      if (entry.callback !== 0n) { await invokeCallback(entry); continue; }
+      return { ident: await deliver(entry, 1) };
     }
     // Nothing ready: let other guest threads and injected commands run, then
     // report a timeout the way ALooper does (ALOOPER_POLL_TIMEOUT == -3).
@@ -488,7 +493,9 @@ export async function createPackagedGuestRuntime({
       await __drainAppCmds(jniHost);
       for (const entry of __looperFds) {
         const ready = (bionicFileSystem?.readableBytes?.(entry.fd) ?? 0) > 0;
-        if (ready) return { ident: await deliver(entry, 1) };
+        if (!ready) continue;
+        if (entry.callback !== 0n) { await invokeCallback(entry); continue; }
+        return { ident: await deliver(entry, 1) };
       }
     }
     await new Promise(resolve => setTimeout(resolve, Math.min(Number(timeout) || 0, 5)));
@@ -547,7 +554,7 @@ export async function createPackagedGuestRuntime({
       const events = ctx.getX(3);
       const callback = ctx.getX(4);
       const data = ctx.getX(5);
-      logFileOutput(4, "[looper] addFd fd=" + fd + " ident=0x" + ident.toString(16) + " events=" + events + " cb=0x" + callback.toString(16) + " data=0x" + data.toString(16));
+      logFileOutput(4, "[looper] addFd fd=" + fd + " ident=0x" + ident.toString(16) + " events=" + events + " cb=0x" + callback.toString(16) + " data=0x" + data.toString(16) + " lr=0x" + ctx.getX(30).toString(16) + " sp=0x" + ctx.getSp().toString(16));
       // android_native_app_glue registers its command pipe with a null
       // callback and then polls it by hand (read() on the returned ident), so a
       // null callback must still make the descriptor pollable.
@@ -946,6 +953,7 @@ const __condWaitStubAsync = async (ctx) => {
     screenHeight: Number(frameworkSurface?.height) > 0 ? Number(frameworkSurface.height) : 540,
     onLog: (level, message) => logFileOutput(2, "[" + level + "] " + message)
   });
+  registerAndroidJavaCryptoBridge(jniHost);
   const gameActivityClass = "com/google/androidgamesdk/GameActivity";
   const gameActivityInitializerSignature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/content/res/AssetManager;[BLandroid/content/res/Configuration;)J";
   const jniNativeExports = new Map();

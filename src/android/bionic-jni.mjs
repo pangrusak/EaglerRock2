@@ -2007,6 +2007,14 @@ export function registerBionicJniRuntime(host, { sharedJavaVm = null, sharedJniS
       if (value === undefined) throw new TypeError("JNI reference is not a Java String");
       return value;
     },
+    readJavaByteArray: handle => {
+      if (typeof handle !== "bigint" && typeof handle !== "number") {
+        throw new TypeError("Invalid JNI byte array reference");
+      }
+      const array = arrays.get(resolveReference(handle));
+      if (!array || array.kind !== "byte") throw new TypeError("JNI reference is not a Java byte array");
+      return Uint8Array.from(array.values);
+    },
     createJavaByteArray: values => {
       if (values == null || typeof values[Symbol.iterator] !== "function") {
         throw new TypeError("Java byte array values must be iterable");

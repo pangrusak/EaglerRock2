@@ -488,6 +488,7 @@ export function createWasmFunctionDispatcher({
               console.warn("[dispatcher] bad-pc resync pc=0x" + pc.toString(16)
                 + " returnSite=0x" + BigInt(frame.returnSite).toString(16)
                 + " dispatches=" + dispatches + " recoveries=" + trapRecoveries);
+              if (typeof onDispatch === "function") onDispatch({ type: "bad-pc-resync", pc, returnSite: BigInt(frame.returnSite), dispatches, callDepth: callStack.length, x0: getX(0), x1: getX(1), x2: getX(2), x19: getX(19), lr: getX(30), sp: getSp() });
               resyncToFrame(frame);
               continue;
             }
@@ -595,6 +596,7 @@ export function createWasmFunctionDispatcher({
             + " x29=" + gx(29) + " x30=" + gx(30)
             + " sp=" + gx(31) + " pcState=0x" + v().getBigUint64(statePointer + 256, true).toString(16);
         } catch {}
+        console.warn("[dispatcher] TRAPMSG batch=" + batch.file + " pc=0x" + pc.toString(16) + " msg=" + msg + " frames=" + callStack.slice(-4).map(f => "0x" + BigInt(f && f.returnSite !== undefined ? f.returnSite : f).toString(16)).join(",") + " stack=" + ((e && e.stack ? e.stack : "").split("\n").slice(0, 4).join(" | ")).slice(0, 400));
         if (msg.includes("memory access out of bounds") && callStack.length > 0 && trapRecoveries < 100000) {
           // Abandon the trapping frame; resume its caller as if it returned 0.
           const frame = callStack.pop();

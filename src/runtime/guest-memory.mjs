@@ -92,7 +92,7 @@ export function createGuestMemoryMapper({
     return { mapping, offset: mapping.hostOffset + Number(start - mapping.guestStart) };
   };
 
-  function mapRegion({ guestAddress, size, permissions = "rw", bytes = null, zeroFill = true, alignment = 16, name = "region" }) {
+  function mapRegion({ guestAddress, size, permissions = "rw", bytes = null, zeroFill = true, alignment = 16, name = "region", allocSite = null }) {
     const guestStart = asAddress(guestAddress, name);
     const length = asSize(size, name + " size");
     const guestEnd = guestStart + BigInt(length);
@@ -118,7 +118,7 @@ export function createGuestMemoryMapper({
     ensureCapacity(hostEnd);
     if (zeroFill) new Uint8Array(memory.buffer, hostOffset, length).fill(0);
     if (bytes?.byteLength) new Uint8Array(memory.buffer, hostOffset, bytes.byteLength).set(bytes);
-    const mapping = Object.freeze({ name, guestStart, guestEnd, hostOffset, size: length, permissions: access });
+    const mapping = Object.freeze({ name, guestStart, guestEnd, hostOffset, size: length, permissions: access, allocSite });
     mappings.push(mapping);
     mappings.sort((a, b) => a.guestStart < b.guestStart ? -1 : a.guestStart > b.guestStart ? 1 : 0);
     cursor = Math.max(cursor, hostEnd);
@@ -153,7 +153,8 @@ export function createGuestMemoryMapper({
       }
     }
     ensureCapacity(hostOffset + length);
-    const mapping = mapRegion({ guestAddress, size: length, permissions: "rw", zeroFill: true, alignment, name });
+    const allocSite = (globalThis.__LC_ALLOC_SITES && name === "runtime") ? (new Error().stack ?? null) : null;
+    const mapping = mapRegion({ guestAddress, size: length, permissions: "rw", zeroFill: true, alignment, name, allocSite });
     runtimeCursor = Math.max(runtimeCursor, hostOffset + length);
     runtimeAllocOwner.set(mapping.guestStart, { bucket, length });
     return mapping.guestStart;

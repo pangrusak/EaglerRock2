@@ -1,4 +1,5 @@
 import { createPackagedGuestRuntime } from "/src/runtime/package-runtime.mjs";
+globalThis.__LC_ALLOC_SITES = true;
 
 const state = document.querySelector("#state");
 const canvas = document.querySelector("#game");
@@ -55,6 +56,20 @@ async function main() {
 
   globalThis.__runtime = runtime;
   log("Runtime created. stats: " + JSON.stringify(runtime.stats()));
+  if (new URLSearchParams(globalThis.location?.search ?? "").has("trace")) {
+    const G3 = 0x70141798e8n;
+    const Q = (ctx, a) => { try { const b = ctx.readGuest(a, 8); return "0x" + new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0, true).toString(16); } catch (e) { return "?"; } };
+    let helperHits = 0;
+    const watch = (addr, label, cond) => runtime.runtime.registerFunctionOverride(BigInt(addr), (ctx) => {
+      if (!cond || cond(ctx)) log("[watch " + label + "] x0=0x" + ctx.getX(0).toString(16) + " x1=0x" + ctx.getX(1).toString(16) + " x2=0x" + ctx.getX(2).toString(16) + " lr=0x" + ctx.getX(30).toString(16) + " sp=0x" + ctx.getSp().toString(16) + " g1=" + Q(ctx, 0x70141798d8n) + " d8=" + Q(ctx, 0x70141798d8n) + " e8=" + Q(ctx, G3));
+      return { continue: true };
+    });
+    watch(0x700b520bb8n, "ctor", () => true);
+    watch(0x700b520cf0n, "setter", () => true);
+    watch(0x700c72fbe0n, "helper", (ctx) => ctx.getX(0) === 0n || (helperHits++ < 5));
+    watch(0x7008cba530n, "frag530", () => true);
+    watch(0x7008cba558n, "frag558", () => true);
+  }
   log("Running library constructors…");
   await runtime.initialize();
   log("Library constructors done.");
@@ -141,7 +156,37 @@ async function main() {
   log("Running android_main in GameActivity worker via scheduler…");
   let pump = 0;
   while (!firstFramePresented) {
-    const sched = await runtime.runScheduler({ timeSlice: 5000, maxTotalDispatches: 250000 });
+    const sched = await runtime.runScheduler({ timeSlice: 5000, maxTotalDispatches: 250000, onDispatch: (ev) => {
+      if (ev.type === "bad-pc-resync" || ev.type === "unmapped-pc") {
+        let where = "?";
+        try {
+          const pc = BigInt(ev.pc);
+          const m = runtime.guestMemory.mappings.find(x => pc >= x.guestStart && pc < x.guestEnd);
+          where = m ? m.name + " [" + "0x" + m.guestStart.toString(16) + "+0x" + m.size.toString(16) + "]" : "none";
+        } catch (e) { where = "err " + e.message; }
+        if (!globalThis.__badPcLogged) globalThis.__badPcLogged = new Set();
+        const key = ev.type + ":" + String(ev.pc);
+        if (!globalThis.__badPcLogged.has(key)) {
+          globalThis.__badPcLogged.add(key);
+          log("[dispdiag] " + ev.type + " pc=0x" + BigInt(ev.pc).toString(16) + " map=" + where
+            + " x0=0x" + BigInt(ev.x0 ?? 0n).toString(16) + " x1=0x" + BigInt(ev.x1 ?? 0n).toString(16)
+            + " x2=0x" + BigInt(ev.x2 ?? 0n).toString(16) + " x19=0x" + BigInt(ev.x19 ?? 0n).toString(16)
+            + " lr=0x" + BigInt(ev.lr ?? 0n).toString(16) + " sp=0x" + BigInt(ev.sp ?? 0n).toString(16));
+          try {
+            const m = runtime.guestMemory.mappings.find(x => BigInt(ev.pc) >= x.guestStart && BigInt(ev.pc) < x.guestEnd);
+            if (m?.allocSite) log("[dispdiag] allocSite " + String(m.allocSite).split("\n").slice(0, 7).join(" | "));
+          } catch (e) { log("[dispdiag] site err " + e.message); }
+          try {
+            const x1 = BigInt(ev.x1 ?? 0n);
+            if (x1 > 0x1000n) {
+              const b = runtime.guestMemory.readGuest(x1, 0x20);
+              const w = new DataView(b.buffer, b.byteOffset, 0x20);
+              log("[dispdiag] x1 mem " + Array.from({length:4}, (_, i) => "0x" + w.getBigUint64(i*8, true).toString(16)).join(" "));
+            }
+          } catch (e) { log("[dispdiag] x1mem err " + e.message); }
+        }
+      }
+    } });
     pump++;
     if (pump <= 20 || pump % 5 === 0) log("Scheduler #" + pump + ": totalDispatches=" + sched.totalDispatches + " threadsRemaining=" + sched.threadsRemaining + " frames=" + presentCount);
     if (sched.totalDispatches === 0 && sched.threadsRemaining === 0) break;
