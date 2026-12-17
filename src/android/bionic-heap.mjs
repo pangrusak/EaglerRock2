@@ -1,5 +1,7 @@
 const MIN_BLOCK = 16;
-const MAX_ALLOCATION = 256 * 1024 * 1024;
+// Android's 32-bit/64-bit bionic has no 256 MiB single-allocation limit; the
+// game requests ~536 MiB in one bump allocation during early init.
+const MAX_ALLOCATION = 1024 * 1024 * 1024;
 const DEFAULT_CHUNK = 1024 * 1024;
 const PAGE_SIZE = 4096;
 
@@ -7,7 +9,7 @@ function asSize(value, label = "allocation size") {
   let number;
   try {
     const n = BigInt.asUintN(64, BigInt(value));
-    if (n > BigInt(MAX_ALLOCATION)) { globalThis.__bigAlloc=(globalThis.__bigAlloc||0)+1; if(globalThis.__bigAlloc<=5) console.log("[BIGALLOC]", label, n.toString()); throw new RangeError(label + " exceeds the Bionic heap limit"); }
+    if (n > BigInt(MAX_ALLOCATION)) throw new RangeError(label + " exceeds the Bionic heap limit");
     number = Number(n);
   } catch (error) {
     if (error instanceof RangeError) throw error;
@@ -42,7 +44,7 @@ function writeU64(host, address, value) {
 export function createBionicHeap(host, {
   initialChunkBytes = DEFAULT_CHUNK,
   maximumChunkBytes = MAX_ALLOCATION,
-  maximumHeapBytes = 512 * 1024 * 1024
+  maximumHeapBytes = 1024 * 1024 * 1024
 } = {}) {
   if (host == null || typeof host.allocateRuntime !== "function"
       || typeof host.readGuest !== "function" || typeof host.writeGuest !== "function") {

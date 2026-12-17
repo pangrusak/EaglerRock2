@@ -924,6 +924,7 @@ const __condWaitStubAsync = async (ctx) => {
       try { return fn(); }
       catch (error) {
         if (!(error instanceof RangeError) && !(error instanceof TypeError)) throw error;
+        if (process.env.LC_HEAP_DEBUG) { let dump=""; try { const x19=ctx.getX(19); dump=" x19=0x"+x19.toString(16)+" obj32="+Buffer.from(ctx.readGuest(x19, 32)).toString("hex")+" heapAtPtr="+bionicHeap.mallocUsableSize(ctx.getX(0)); } catch(e){ dump=" dumpErr="+e.message; } console.warn("[HEAPTRY] x0=0x"+ctx.getX(0).toString(16)+" x1=0x"+ctx.getX(1).toString(16)+" lr=0x"+ctx.getX(30).toString(16)+" err="+error.message+dump+" stats="+JSON.stringify(bionicHeap.stats())); }
         const tp = ctx.getTpidrEl0?.() ?? 0n;
         if (tp !== 0n) {
           const bytes = new Uint8Array(4);
