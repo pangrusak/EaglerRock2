@@ -1,5 +1,4 @@
 import { createPackagedGuestRuntime } from "/src/runtime/package-runtime.mjs";
-globalThis.__LC_ALLOC_SITES = true;
 
 const state = document.querySelector("#state");
 const canvas = document.querySelector("#game");
@@ -40,7 +39,7 @@ async function main() {
     surfaceHeight: 540,
     logFileOutput: (level, message) => console.log("[guest]", message),
     maxGuestDispatches: 10000000,
-    maximumCachedBatches: 80,
+    maximumCachedBatches: 16,
   });
 
   // Hook EGL onPresent to detect FIRST_FRAME_PRESENTED from the game's render loop.
@@ -86,57 +85,14 @@ async function main() {
       name = ctx.readCString(p, 128);
     } catch (e) { name = "?(" + e.message + ")"; }
     if (throwLogs++ < 3) {
-      let fp = ctx.getX(29);
-      let fchain = " fp=0x" + fp.toString(16);
-      const dv = (a) => { const b = ctx.readGuest(a, 8); return new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0, true); };
-      try {
-        for (let i = 0; i < 20 && fp >= 0x7000000000n && fp < 0x7040000000n; i++) {
-          const prev = dv(fp), lr = dv(fp + 8n);
-          fchain += " <" + lr.toString(16);
-          if (prev <= fp) break;
-          fp = prev;
-        }
-      } catch (e) { fchain += " fpErr=" + e.message; }
-      log("[cxa_throw] typeinfo=0x" + ti.toString(16) + " name=" + JSON.stringify(name) + " lr=0x" + ctx.getX(30).toString(16) + fchain);
+      log("[cxa_throw] typeinfo=0x" + ti.toString(16) + " name=" + JSON.stringify(name) + " lr=0x" + ctx.getX(30).toString(16));
     }
-    ctx.setX(0, 0n);
-    return { unwind: true, frames: 3 };
+    // Continue into libc++_shared's real __cxa_throw and its DWARF unwinder.
+    return { continue: true };
   });
   runtime.runtime.registerFunctionOverride(0x7015660ee0n, async (ctx) => {
-    if (termLogs++ > 2) return { unwind: true, frames: 4 };
-    const H = (v) => "0x" + BigInt(v).toString(16);
-    let extra = " x0=" + H(ctx.getX(0)) + " x1=" + H(ctx.getX(1)) + " x2=" + H(ctx.getX(2)) + " x3=" + H(ctx.getX(3)) + " sp=" + H(ctx.getSp());
-    try { extra += " x1str=" + JSON.stringify(ctx.readCString(ctx.getX(1), 120)); } catch {}
-    try { extra += " x3str=" + JSON.stringify(ctx.readCString(ctx.getX(3), 200)); } catch {}
-    try {
-      const U64 = (a) => { const b = ctx.readGuest(a, 8); return new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0, true); };
-      const T = (a) => {
-        try {
-          const vt = U64(a), ti = U64(vt - 8n), np = U64(ti + 8n);
-          return H(vt) + ":" + JSON.stringify(ctx.readCString(np, 120));
-        } catch (e) { return "?(" + e.message + ")"; }
-      };
-      for (const r of [0, 19, 20, 21, 22]) {
-        const v = ctx.getX(r);
-        extra += " x" + r + "=" + H(v);
-        if (v >= 0x7000000000n && v < 0x7040000000n) {
-          try { extra += "{vt=" + T(v) + ",w70=" + H(U64(v + 0x70n)) + ",w78=" + H(U64(v + 0x78n)) + ",w80=" + H(U64(v + 0x80n)) + "}"; } catch (e) { extra += "{rdErr}"; }
-        }
-      }
-      let fp = ctx.getX(29);
-      for (let i = 0; i < 10 && fp; i++) {
-        const prev = U64(fp), lr = U64(fp + 8n);
-        extra += " fp" + i + "[" + H(fp) + "]=" + H(prev) + "/" + H(lr);
-        if (prev <= fp || prev > 0x7040000000n) break;
-        fp = prev;
-      }
-    } catch (e) { extra += " fpErr=" + e.message; }
-    log("[std::terminate] lr=0x" + ctx.getX(30).toString(16) + extra);
-    return { unwind: true, frames: 4 };
-  });
-  runtime.runtime.registerFunctionOverride(0x7015660998n, async (ctx) => {
-    if (termLogs++ < 6) log("[terminate-handler] lr=0x" + ctx.getX(30).toString(16) + " x19=0x" + ctx.getX(19).toString(16));
-    return { unwind: true, frames: 2 };
+    if (termLogs++ < 3) log("[std::terminate] lr=0x" + ctx.getX(30).toString(16));
+    return { continue: true };
   });
 
   log("Running JNI_OnLoad…");
@@ -156,7 +112,7 @@ async function main() {
   log("Running android_main in GameActivity worker via scheduler…");
   let pump = 0;
   while (!firstFramePresented) {
-    const sched = await runtime.runScheduler({ timeSlice: 5000, maxTotalDispatches: 250000, onDispatch: (ev) => {
+    const sched = await runtime.runScheduler({ timeSlice: 5000, maxTotalDispatches: 250000, stepEvents: false, onDispatch: (ev) => {
       if (ev.type === "bad-pc-resync" || ev.type === "unmapped-pc") {
         let where = "?";
         try {
@@ -172,10 +128,6 @@ async function main() {
             + " x0=0x" + BigInt(ev.x0 ?? 0n).toString(16) + " x1=0x" + BigInt(ev.x1 ?? 0n).toString(16)
             + " x2=0x" + BigInt(ev.x2 ?? 0n).toString(16) + " x19=0x" + BigInt(ev.x19 ?? 0n).toString(16)
             + " lr=0x" + BigInt(ev.lr ?? 0n).toString(16) + " sp=0x" + BigInt(ev.sp ?? 0n).toString(16));
-          try {
-            const m = runtime.guestMemory.mappings.find(x => BigInt(ev.pc) >= x.guestStart && BigInt(ev.pc) < x.guestEnd);
-            if (m?.allocSite) log("[dispdiag] allocSite " + String(m.allocSite).split("\n").slice(0, 7).join(" | "));
-          } catch (e) { log("[dispdiag] site err " + e.message); }
           try {
             const x1 = BigInt(ev.x1 ?? 0n);
             if (x1 > 0x1000n) {

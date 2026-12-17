@@ -233,6 +233,7 @@ export function loadElfLibrarySet({
       name: library.name,
       soname: library.soname,
       loadBias: library.loadBias,
+      programHeaders: library.elf.programHeaders,
       entry: library.elf.entry === 0 ? null : library.loadBias + BigInt(library.elf.entry),
       mapping: library.mapping,
       tlsModuleId: library.tlsModuleId,

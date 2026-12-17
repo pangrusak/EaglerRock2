@@ -535,6 +535,9 @@ export function createGuestExecutionRuntime({
     const maxTimeSlice = options.timeSlice ?? timeSlice;
     const maxTotalDispatches = options.maxTotalDispatches;
     const onDispatch = options.onDispatch ?? null;
+    // High-frequency step events allocate one object per guest dispatch; callers
+    // that only watch rare diagnostics can turn them off.
+    const stepEvents = options.stepEvents ?? true;
     let totalDispatches = 0;
     if (LC_ENV.LC_SCHED_TRACE) console.warn("[sched] enter ready=" + readyQueue.length + " blocked=" + blockedThreads.size + " budget=" + maxTotalDispatches);
     schedulerRunning = true;
@@ -570,6 +573,7 @@ export function createGuestExecutionRuntime({
               maxDispatches: maxTimeSlice,
               guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
               onDispatch,
+              stepEvents,
               shouldYield: () => yieldRequested,
               initialCallStack: ctx.callStack
             });
@@ -597,6 +601,7 @@ export function createGuestExecutionRuntime({
               maxDispatches: maxTimeSlice,
               guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
               onDispatch,
+              stepEvents,
               shouldYield: () => yieldRequested
             });
           } else {
@@ -608,6 +613,7 @@ export function createGuestExecutionRuntime({
               maxDispatches: maxTimeSlice,
               guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
               onDispatch,
+              stepEvents,
               shouldYield: () => yieldRequested,
               initialCallStack: ctx.callStack
             });

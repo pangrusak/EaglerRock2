@@ -96,12 +96,43 @@ function installLibm(handlers) {
   };
 }
 
+const DL_PHDR_INFO_SIZE = 64;
+const ELF64_PHDR_SIZE = 56;
+
+function writeU64(view, offset, value) {
+  view.setBigUint64(offset, BigInt(value), true);
+}
+
+/** Encode a library's ELF program headers into the guest layout expected by libc++'s unwinder. */
+function encodeDlIteratePhdrRecord(library) {
+  const phdrs = library.programHeaders ?? [];
+  const nameBytes = new TextEncoder().encode(library.soname + "\0");
+  const phdrOffset = DL_PHDR_INFO_SIZE;
+  const nameOffset = phdrOffset + phdrs.length * ELF64_PHDR_SIZE;
+  const bytes = new Uint8Array(nameOffset + nameBytes.length);
+  const view = new DataView(bytes.buffer);
+  bytes.set(nameBytes, nameOffset);
+  for (let index = 0; index < phdrs.length; index++) {
+    const phdr = phdrs[index], offset = phdrOffset + index * ELF64_PHDR_SIZE;
+    view.setUint32(offset, phdr.type, true);
+    view.setUint32(offset + 4, phdr.flags, true);
+    writeU64(view, offset + 8, phdr.fileOffset);
+    writeU64(view, offset + 16, phdr.virtualAddress);
+    writeU64(view, offset + 24, 0);
+    writeU64(view, offset + 32, phdr.fileSize);
+    writeU64(view, offset + 40, phdr.memorySize);
+    writeU64(view, offset + 48, phdr.alignment);
+  }
+  return { bytes, phdrOffset, nameOffset, phdrCount: phdrs.length };
+}
+
 /** Register libc/libm imports that used to fall through to the return-0 stub. */
-export function registerBionicLibcImports(runtime, importStubs) {
+export function registerBionicLibcImports(runtime, importStubs, options = {}) {
   if (runtime == null || typeof runtime.registerImport !== "function") {
     throw new TypeError("A guest execution runtime with registerImport() is required");
   }
   if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
+  const librarySet = options?.librarySet ?? null;
 
   const handlers = {
     // Linux mmap(addr, length, prot, flags, fd, offset). The runtime allocator
@@ -167,6 +198,41 @@ export function registerBionicLibcImports(runtime, importStubs) {
         }
       }
       guest.setX(0, 0n);
+    },
+    // libc++_shared links its own DWARF unwinder, which locates FDEs by
+    // walking loaded DSOs through dl_iterate_phdr. Without this callback
+    // every C++ exception fails to find a handler.
+    async dl_iterate_phdr(guest) {
+      const callback = guest.getX(0), data = guest.getX(1);
+      const libraries = (librarySet?.initializationOrder ?? [])
+        .filter(library => !library.external && (library.programHeaders?.length ?? 0) > 0);
+      let result = 0n;
+      for (const library of libraries) {
+        const record = encodeDlIteratePhdrRecord(library);
+        let scratch = null;
+        try {
+          scratch = runtime.guestMemory.allocateRuntime(record.bytes.byteLength, 16, "dl-phdr");
+          guest.writeGuest(scratch, record.bytes);
+          const info = new Uint8Array(DL_PHDR_INFO_SIZE);
+          const view = new DataView(info.buffer);
+          writeU64(view, 0, library.loadBias);
+          writeU64(view, 8, scratch + BigInt(record.nameOffset));
+          writeU64(view, 16, scratch + BigInt(record.phdrOffset));
+          view.setUint16(24, record.phdrCount, true);
+          writeU64(view, 32, BigInt(libraries.length));
+          writeU64(view, 40, 0n);
+          writeU64(view, 48, BigInt(library.tlsModuleId ?? 0));
+          writeU64(view, 56, 0n);
+          guest.writeGuest(scratch, info);
+          const reply = await guest.callGuestFunction(callback,
+            [scratch, BigInt(DL_PHDR_INFO_SIZE), data]);
+          result = BigInt.asIntN(32, reply.x0);
+          if (result !== 0n) break;
+        } finally {
+          if (scratch !== null) runtime.guestMemory.freeRuntime(scratch);
+        }
+      }
+      guest.setX(0, BigInt.asUintN(64, result));
     },
   };
   let epollFds = 0;

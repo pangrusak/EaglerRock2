@@ -316,7 +316,7 @@ export async function createPackagedGuestRuntime({
     }
   }
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
-  const bionicLibcImports = registerBionicLibcImports(runtime, importStubs);
+  const bionicLibcImports = registerBionicLibcImports(runtime, importStubs, { librarySet });
   const bionicPthreadImports = registerBionicPthreadImports(runtime, importStubs);
   const bionicCxxAbiImports = registerBionicCxxAbiImports(runtime, importStubs);
   const configuredApiLevel = androidApiLevel ?? runtimeManifest.androidApiLevel ?? 35;

@@ -123,6 +123,7 @@ export function createWasmFunctionDispatcher({
     maxDispatches = 1_000_000,
     guestToOffset = null,
     onDispatch = null,
+    stepEvents = true,
     shouldYield = () => false,
     initialCallStack = null,
     threadId = 0
@@ -353,7 +354,7 @@ export function createWasmFunctionDispatcher({
         console.warn("[dispatcher] ZERO-PC depth=" + callStack.length + " lr=0x" + lr0.toString(16) + " x0=0x" + thisPtr.toString(16) + " vt=0x" + (vt == null ? "?" : vt.toString(16)) + " " + slots + " lastPc=0x" + (lastPc == null ? "null" : BigInt(lastPc).toString(16)) + " top=" + (callStack.length ? "0x" + BigInt(callStack[callStack.length - 1].returnSite ?? callStack[callStack.length - 1]).toString(16) : "-"));
       }
       t7("LOOP pc=0x" + BigInt(pc).toString(16));
-      if (typeof onDispatch === "function") onDispatch({ type: "step", pc, dispatches, callDepth: callStack.length, lr: getX(30) });
+      if (stepEvents && typeof onDispatch === "function") onDispatch({ type: "step", pc, dispatches, callDepth: callStack.length, lr: getX(30) });
       const override = functionOverrides.get(pc);
       if (override) {
         const returnAddress = getX(30);
