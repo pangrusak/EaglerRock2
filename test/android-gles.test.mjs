@@ -1276,11 +1276,61 @@ test("resolves GLES entry points absent from the link plan once into stable runt
   host.imports.get(first)(host);
   assert.equal(gl.calls.length,1);
   assert.equal(gl.calls[0][0],0x0405);
-  const unknown=runtime.resolveProc("glDebugMessageControl");
+  const unknown=runtime.resolveProc("glDispatchCompute");
   assert.ok(unknown>0n&&unknown!==first);
   host.setX(0,0x1234n);
   host.imports.get(unknown)(host);
   assert.equal(host.getX(0),0n);
-  assert.equal(runtime.unimplemented.get("glDebugMessageControl"),1);
+  assert.equal(runtime.unimplemented.get("glDispatchCompute"),1);
   assert.equal(runtime.resolveProc("not_a_gl_function"),0n);
+});
+
+test("bridges GLES 3.0 queries, integer vertex attributes, indexed blending, and internal formats",()=>{
+  const host=makeHost(),calls=[];
+  const gl={
+    createQuery:()=>({query:calls.length,result:7}),
+    deleteQuery:q=>calls.push(["deleteQuery",q]),
+    beginQuery:(target,query)=>calls.push(["beginQuery",target,query]),
+    endQuery:target=>calls.push(["endQuery",target]),
+    getQueryParameter:(query,pname)=>pname===0x8867?true:query.result,
+    vertexAttribIPointer:(...args)=>calls.push(["vertexAttribIPointer",...args]),
+    enablei:(...args)=>calls.push(["enablei",...args]),
+    blendFunci:(...args)=>calls.push(["blendFunci",...args]),
+    getInternalformatParameter:(target,format,pname)=>Int32Array.from([8,0])
+  };
+  host.androidEglRuntime={currentContext:1n,contexts:new Map([[1n,{gl}]])};
+  const addresses=new Map(["glGenQueries","glBeginQuery","glEndQuery","glGetQueryObjectivEXT","glDeleteQueries",
+    "glVertexAttribIPointer","glEnablei","glBlendFunci","glGetInternalformativ"].map((n,i)=>[n,0xa000n+BigInt(i*8)]));
+  const runtime=registerAndroidGlesImports(host,addresses).runtime;
+  const invoke=(name,args)=>{args.forEach((v,i)=>host.setX(i,v));host.imports.get(addresses.get(name))(host);return host.getX(0);};
+  const queryPtr=0x2000n, outPtr=0x2020n;
+  invoke("glGenQueries",[1,queryPtr]);
+  const id=new DataView(host.memory.buffer).getInt32(Number(queryPtr),true);
+  assert.ok(id>0);
+  const query=runtime.queries.get(id);
+  assert.ok(query);
+  invoke("glBeginQuery",[0x8c2f,id]);
+  invoke("glEndQuery",[0x8c2f]);
+  assert.deepEqual(calls.filter(c=>c[0]==="beginQuery"||c[0]==="endQuery"),
+    [["beginQuery",0x8c2f,query],["endQuery",0x8c2f]]);
+  invoke("glGetQueryObjectivEXT",[id,0x8867,outPtr]);
+  assert.equal(new DataView(host.memory.buffer).getInt32(Number(outPtr),true),1);
+  invoke("glGetQueryObjectivEXT",[id,0x8866,outPtr]);
+  assert.equal(new DataView(host.memory.buffer).getInt32(Number(outPtr),true),7);
+  invoke("glVertexAttribIPointer",[2,4,0x1405,12,8]);
+  assert.deepEqual(calls.find(c=>c[0]==="vertexAttribIPointer"),["vertexAttribIPointer",2,4,0x1405,12,8]);
+  invoke("glEnablei",[0x0c11,1]);
+  invoke("glBlendFunci",[0,1,1]);
+  assert.deepEqual(calls.find(c=>c[0]==="enablei"),["enablei",0x0c11,1]);
+  assert.deepEqual(calls.find(c=>c[0]==="blendFunci"),["blendFunci",0,1,1]);
+  const formatOut=0x2040n;
+  invoke("glGetInternalformativ",[0x8d41,0x8058,0x8d57,2,formatOut]);
+  assert.equal(new DataView(host.memory.buffer).getInt32(Number(formatOut),true),8);
+  assert.equal(new DataView(host.memory.buffer).getInt32(Number(formatOut)+4,true),0);
+  invoke("glDeleteQueries",[1,queryPtr]);
+  assert.equal(runtime.queries.has(id),false);
+  assert.equal(calls.filter(c=>c[0]==="deleteQuery").length,1);
+  // Malformed generated ids and query pnames record GL errors, never crash.
+  invoke("glBeginQuery",[0x8c2f,9999]);
+  assert.equal(runtime.error,0x0502);
 });

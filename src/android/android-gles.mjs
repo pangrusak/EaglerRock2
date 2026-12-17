@@ -247,6 +247,8 @@ export class AndroidGlesRuntime {
     this.renderbuffers = new Map();
     this.vertexArrays = new Map();
     this.syncs = new Map();
+    this.queries = new Map();
+    this.activeQueries = new Map();
     this.samplers = new Map();
     this.pendingSamplers = new Set();
     this.samplerBindings = new Map();
@@ -283,7 +285,8 @@ export class AndroidGlesRuntime {
         Object.assign(state, {
           nextId:this.nextId, shaders:this.shaders, programs:this.programs,
           buffers:this.buffers, textures:this.textures, framebuffers:this.framebuffers,
-          renderbuffers:this.renderbuffers, vertexArrays:this.vertexArrays, syncs:this.syncs, samplers:this.samplers,
+          renderbuffers:this.renderbuffers, vertexArrays:this.vertexArrays, syncs:this.syncs,
+          queries:this.queries, activeQueries:this.activeQueries, samplers:this.samplers,
           pendingSamplers:this.pendingSamplers, samplerBindings:this.samplerBindings,
           uniforms:this.uniforms, locations:this.locations, locationKeys:this.locationKeys,
           nextLocation:this.nextLocation, error:this.error, errorQueue:this.errorQueue, initialized:true
@@ -299,7 +302,8 @@ export class AndroidGlesRuntime {
     this.contextStates.set(context, {
       nextId:this.nextId, shaders:this.shaders, programs:this.programs,
       buffers:this.buffers, textures:this.textures, framebuffers:this.framebuffers,
-      renderbuffers:this.renderbuffers, vertexArrays:this.vertexArrays, syncs:this.syncs, samplers:this.samplers,
+      renderbuffers:this.renderbuffers, vertexArrays:this.vertexArrays, syncs:this.syncs,
+      queries:this.queries, activeQueries:this.activeQueries, samplers:this.samplers,
       pendingSamplers:this.pendingSamplers, samplerBindings:this.samplerBindings,
       uniforms:this.uniforms, locations:this.locations, locationKeys:this.locationKeys,
       nextLocation:this.nextLocation, error:this.error, errorQueue:this.errorQueue, initialized:true
@@ -488,6 +492,12 @@ export class AndroidGlesRuntime {
     const cached = this.procStubs.get(name);
     if (cached !== undefined) return cached;
     this.procHandlers ??= this.handlers();
+    if (!this.procHandlers[name]) {
+      // Resolved via eglGetProcAddress but not bridged yet. Log each missing
+      // proc once so real frame blockers are visible in probes.
+      const missing = (globalThis.__lcGlMissing ??= new Set());
+      if (!missing.has(name)) { missing.add(name); console.warn("[GLES-MISSING] eglGetProcAddress", name); }
+    }
     const handler = this.procHandlers[name] ?? (guest => {
       // Resolved by eglGetProcAddress but not bridged yet: no-op, but keep a
       // count so the remaining real frame blockers are visible.
@@ -1294,6 +1304,159 @@ export class AndroidGlesRuntime {
         this.fail(known.has(pname)?GL.INVALID_OPERATION:GL.INVALID_ENUM);return;
       }
       writeI32(this.host,arg(g,2),Number(value)||0);
+    });
+
+    // GLES 3.0 query objects, indexed blending, integer attributes, and
+    // debug labels. Behaviour follows the GLES 3.0 entry points backed by
+    // the equivalent WebGL2 calls; unsupported operations record a GL error
+    // instead of returning fabricated data.
+    const QUERY_TARGETS = new Set([0x8c2f, 0x8d6a, 0x8c88]);
+    const queryObject = (id) => this.queries.get(id) ?? null;
+    add("glGenQueries", g => {
+      const n = i32(arg(g,0));
+      if (n < 0 || n > 65536) throw new RangeError("invalid query count");
+      const gl = this.requireGl(); if (!gl) return;
+      for (let i = 0; i < n; i++) {
+        const query = gl.createQuery();
+        if (!query) { this.fail(GL.OUT_OF_MEMORY); return; }
+        const id = this.id(); this.queries.set(id, query);
+        writeI32(this.host, arg(g,1) + BigInt(i*4), id);
+      }
+    });
+    add("glDeleteQueries", g => {
+      const n = i32(arg(g,0));
+      if (n < 0 || n > 65536) throw new RangeError("invalid query count");
+      const gl = this.requireGl(); if (!gl) return;
+      for (let i = 0; i < n; i++) {
+        const id = u32(new DataView(this.host.readGuest(arg(g,1) + BigInt(i*4), 4).buffer).getUint32(0, true));
+        const query = this.queries.get(id);
+        if (!query) continue;
+        for (const [target, active] of this.activeQueries) if (active === id) this.activeQueries.delete(target);
+        gl.deleteQuery(query); this.queries.delete(id);
+      }
+    });
+    add("glIsQuery", g => {
+      const id = u32(arg(g,0)), gl = this.requireGl();
+      ret(g, gl && id !== 0 && this.queries.has(id) ? 1 : 0);
+    });
+    add("glBeginQuery", g => {
+      const target = u32(arg(g,0)), id = u32(arg(g,1)), gl = this.requireGl();
+      if (!gl) return;
+      const query = queryObject(id);
+      if (!QUERY_TARGETS.has(target) || !query || id === 0 || this.activeQueries.has(target)) { this.fail(); return; }
+      gl.beginQuery(target, query);
+      this.activeQueries.set(target, id);
+    });
+    add("glEndQuery", g => {
+      const target = u32(arg(g,0)), gl = this.requireGl(); if (!gl) return;
+      if (!QUERY_TARGETS.has(target) || !this.activeQueries.has(target)) { this.fail(); return; }
+      gl.endQuery(target);
+      this.activeQueries.delete(target);
+    });
+    add("glGetQueryObjectivEXT", g => {
+      const id = u32(arg(g,0)), pname = u32(arg(g,1)), gl = this.requireGl();
+      if (!gl) return;
+      const query = queryObject(id);
+      if (!query || (pname !== 0x8866 && pname !== 0x8867)) { this.fail(); return; }
+      const value = gl.getQueryParameter(query, pname);
+      if (value === null || value === undefined) { this.fail(GL.INVALID_ENUM); return; }
+      writeI32(this.host, arg(g,2), typeof value === "boolean" ? (value ? 1 : 0) : Number(value) || 0);
+    });
+    add("glGetQueryObjectui64vEXT", g => {
+      const id = u32(arg(g,0)), pname = u32(arg(g,1)), gl = this.requireGl();
+      if (!gl) return;
+      const query = queryObject(id);
+      if (!query || (pname !== 0x8866 && pname !== 0x8867)) { this.fail(); return; }
+      const value = gl.getQueryParameter(query, pname);
+      if (value === null || value === undefined) { this.fail(GL.INVALID_ENUM); return; }
+      writeI64Array(this.host, arg(g,2), [BigInt(typeof value === "boolean" ? (value ? 1 : 0) : Number(value) || 0)]);
+    });
+    // WebGL2 has no timestamp queries, so no valid query-counter target exists.
+    add("glQueryCounterEXT", g => { this.fail(GL.INVALID_ENUM); });
+    add("glVertexAttribIPointer", g => {
+      const index = u32(arg(g,0)), size = i32(arg(g,1)), type = u32(arg(g,2));
+      const stride = i32(arg(g,3)), offset = arg(g,4);
+      if (index > 15 || size < 1 || size > 4 || stride < 0 || offset < 0n || offset > 0x7fffffffn) { this.fail(GL.INVALID_VALUE); return; }
+      this.requireGl()?.vertexAttribIPointer(index, size, type, stride, Number(offset));
+    });
+    add("glEnablei", g => this.requireGl()?.enablei(u32(arg(g,0)), u32(arg(g,1))));
+    add("glDisablei", g => this.requireGl()?.disablei(u32(arg(g,0)), u32(arg(g,1))));
+    add("glBlendFunci", g => this.requireGl()?.blendFunci(u32(arg(g,0)), u32(arg(g,1)), u32(arg(g,2))));
+    add("glBlendEquationi", g => this.requireGl()?.blendEquationi(u32(arg(g,0)), u32(arg(g,1))));
+    add("glBlendFuncSeparatei", g => this.requireGl()?.blendFuncSeparatei(
+      u32(arg(g,0)), u32(arg(g,1)), u32(arg(g,2)), u32(arg(g,3)), u32(arg(g,4))));
+    add("glBlendEquationSeparatei", g => this.requireGl()?.blendEquationSeparatei(u32(arg(g,0)), u32(arg(g,1)), u32(arg(g,2))));
+    add("glBlitFramebufferANGLE", g => this.requireGl()?.blitFramebuffer(
+      i32(arg(g,0)), i32(arg(g,1)), i32(arg(g,2)), i32(arg(g,3)),
+      i32(arg(g,4)), i32(arg(g,5)), i32(arg(g,6)), i32(arg(g,7)),
+      u32(arg(g,8)), u32(arg(g,9))));
+    add("glRenderbufferStorageMultisampleANGLE", g => this.requireGl()?.renderbufferStorageMultisample(
+      u32(arg(g,0)), i32(arg(g,1)), u32(arg(g,2)), i32(arg(g,3)), i32(arg(g,4))));
+    add("glGetInternalformativ", g => {
+      const gl = this.requireGl(); if (!gl) return;
+      const target = u32(arg(g,0)), format = u32(arg(g,1)), pname = u32(arg(g,2));
+      const capacity = i32(arg(g,3));
+      if (capacity < 0) { this.fail(GL.INVALID_VALUE); return; }
+      const value = gl.getInternalformatParameter(target, format, pname);
+      if (value === null || value === undefined) { this.fail(GL.INVALID_ENUM); return; }
+      const items = Array.from(value).slice(0, capacity);
+      writeI32Array(this.host, arg(g,4), items);
+    });
+    add("glGetInternalformati64v", g => {
+      const gl = this.requireGl(); if (!gl) return;
+      const target = u32(arg(g,0)), format = u32(arg(g,1)), pname = u32(arg(g,2));
+      const capacity = i32(arg(g,3));
+      if (capacity < 0) { this.fail(GL.INVALID_VALUE); return; }
+      const value = gl.getInternalformatParameter(target, format, pname);
+      if (value === null || value === undefined) { this.fail(GL.INVALID_ENUM); return; }
+      writeI64Array(this.host, arg(g,4), Array.from(value).slice(0, capacity));
+    });
+    // Only the default back-buffer selection (and GL_NONE on an FBO) can be
+    // represented by WebGL2; other selections are not supported.
+    add("glDrawBuffer", g => {
+      const mode = u32(arg(g,0));
+      // WebGL2 always renders to the default back buffer. GL_NONE is accepted
+      // only when a framebuffer object is bound (draw buffers are separate).
+      if (mode === 0x0405) return;
+      if (mode === 0 && this.requireGl()?.getParameter(0x8ca6)) return;
+      this.fail(GL.INVALID_ENUM);
+    });
+    // WebGL2 has no gl_PointSize state call; keep a value for glGetFloatv.
+    add("glPointSize", g => { this.pointSize = floatArg(g,0); });
+    // Debug labels and groups affect only driver introspection state; accept
+    // them as no-ops (parity: glDebugMessageCallback remains uncallable).
+    add("glPushDebugGroup", g => { if (i32(arg(g,0)) < 0) this.fail(GL.INVALID_VALUE); });
+    add("glPopDebugGroup", g => {});
+    add("glPushGroupMarker", g => {});
+    add("glPopGroupMarker", g => {});
+    add("glObjectLabel", g => {});
+    add("glInsertEventMarker", g => {});
+    add("glStringMarkerGREMEDY", g => {});
+    add("glFrameTerminatorGREMEDY", g => {});
+    add("glDebugMessageCallback", g => { this.debugCallback = { callback: arg(g,0), userParam: arg(g,1) }; });
+    add("glDebugMessageControl", g => {});
+    add("glDebugMessageInsert", g => {});
+    add("glGetDebugMessageLog", g => { ret(g, 0); });
+    add("glClipControl", g => {
+      const origin = u32(arg(g,0)), depth = u32(arg(g,1));
+      if (origin > 0x8ca2 || depth > 0x935e) { this.fail(GL.INVALID_ENUM); return; }
+      // WebGL2 fixed clip origin/depth range; reject other modes honestly.
+      if (origin !== 0x8ca1 || depth !== 0x935f) this.fail(GL.INVALID_ENUM);
+    });
+    add("glMemoryBarrier", g => {});
+    // WebGL2 exposes no shader binary formats: report no binary available and
+    // reject program uploads rather than pretending they were accepted.
+    add("glGetProgramBinary", g => {
+      const program = this.programs.get(u32(arg(g,0)));
+      if (!program) { this.fail(); return; }
+      if (arg(g,2)) writeI32(this.host, arg(g,2), 0);
+      if (arg(g,3)) writeI32(this.host, arg(g,3), 0);
+    });
+    add("glProgramBinary", g => { this.fail(GL.INVALID_ENUM); });
+    add("glGetTranslatedShaderSourceANGLE", g => {
+      const shader = this.shaders.get(u32(arg(g,0)));
+      if (!shader) { this.fail(); return; }
+      writeTextOutput(this.host, String(this.requireGl()?.getShaderSource(shader) ?? ""), i32(arg(g,1)), arg(g,2), arg(g,3));
     });
     return h;
   }

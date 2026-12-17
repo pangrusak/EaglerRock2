@@ -99,3 +99,22 @@ test("Context exposes explicit package metadata and a bounded PackageManager pro
   assert.equal(get("android/content/Context","checkSelfPermission","(Ljava/lang/String;)I")({
     receiver:context,args:["android.permission.CAMERA"]}),-1);
 });
+
+test("NotificationListenerService token query returns an empty string without throwing", () => {
+  const methods = new Map();
+  const host = {
+    registerJavaMethod(className, name, signature, handler, options = {}) {
+      methods.set([className, name, signature, options.isStatic === true].join("|"), handler);
+    },
+    jniRuntime: {
+      createJavaString: value => String(value),
+      getJavaString: value => String(value)
+    },
+    androidSystemPropertyRuntime: { deviceApiLevel: 35, properties: new Map() }
+  };
+  registerAndroidJavaFramework(host);
+  const key = isStatic => ["com/mojang/minecraftpe/NotificationListenerService",
+    "getDeviceRegistrationToken", "()Ljava/lang/String;", isStatic].join("|");
+  assert.equal(methods.get(key(true))({ args: [] }), "");
+  assert.equal(methods.get(key(false))({ receiver: 1n, args: [] }), "");
+});

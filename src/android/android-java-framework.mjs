@@ -621,6 +621,17 @@ export function registerAndroidJavaFramework(host, {
   register(host, hardwareInformation, "getBoard", "()Ljava/lang/String;",
     () => host.jniRuntime.createJavaString(device.BOARD));
 
+  // FCM registration token queried during native init. Without Google Play
+  // services Android holds an empty token, and leaving the bridge missing
+  // leaves a pending UnsupportedOperationException that breaks later JNI
+  // object construction (e.g. X509EncodedKeySpec during license verification).
+  register(host, "com/mojang/minecraftpe/NotificationListenerService",
+    "getDeviceRegistrationToken", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(""));
+  register(host, "com/mojang/minecraftpe/NotificationListenerService",
+    "getDeviceRegistrationToken", "()Ljava/lang/String;",
+    () => host.jniRuntime.createJavaString(""), false);
+
   const result = {
     properties: values,
     filePaths,

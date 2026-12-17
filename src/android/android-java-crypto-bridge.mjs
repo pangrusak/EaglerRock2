@@ -203,13 +203,13 @@ export function registerAndroidJavaCryptoBridge(host) {
     host.registerJavaMethod(className, name, signature, handler, { isStatic });
 
   register("java/security/spec/X509EncodedKeySpec", "<init>", "([B)V", ({ receiver, args }) => {
-    encodedSpecs.set(receiver, Uint8Array.from(bytesOf(args)));
+    const raw = Uint8Array.from(bytesOf(args));
+    encodedSpecs.set(receiver, raw);
   }, false);
 
   register("java/security/KeyFactory", "getInstance",
     "(Ljava/lang/String;)Ljava/security/KeyFactory;", ({ args }) => {
       if (stringOf(args) !== "RSA") throw new Error("Unsupported KeyFactory algorithm");
-      console.log("[license-bridge] KeyFactory.getInstance RSA");
       return jni.createJavaObject("java/security/KeyFactory");
     }, true);
   register("java/security/KeyFactory", "generatePublic",
@@ -217,7 +217,6 @@ export function registerAndroidJavaCryptoBridge(host) {
       const encoded = encodedSpecs.get(args[0]);
       if (!encoded) throw new Error("Unsupported KeySpec");
       const key = parseRsaSpki(encoded);
-      console.log("[license-bridge] generatePublic spki=" + encoded.length + " bits=" + key.modulus.toString(2).length);
       const publicKey = jni.createJavaObject("java/security/PublicKey");
       publicKeys.set(publicKey, key);
       return publicKey;
@@ -225,7 +224,6 @@ export function registerAndroidJavaCryptoBridge(host) {
 
   register("android/util/Base64", "decode", "(Ljava/lang/String;I)[B", ({ args }) => {
     const decoded = base64Decode(stringOf(args), args[1]);
-    console.log("[license-bridge] Base64.decode out=" + decoded.length + " flags=" + args[1]);
     return jni.createJavaByteArray(decoded);
   }, true);
   register("java/util/Arrays", "copyOfRange", "([BII)[B", ({ args }) => {
@@ -235,7 +233,6 @@ export function registerAndroidJavaCryptoBridge(host) {
     if (from < 0 || from > source.length || from > to) {
       throw new Error("Invalid copyOfRange bounds");
     }
-    console.log("[license-bridge] Arrays.copyOfRange " + from + ".." + to + " of " + source.length);
     const result = new Uint8Array(to - from);
     for (let i = 0; i < result.length; i++) {
       const index = from + i;
@@ -247,7 +244,6 @@ export function registerAndroidJavaCryptoBridge(host) {
   register("java/security/Signature", "getInstance",
     "(Ljava/lang/String;)Ljava/security/Signature;", ({ args }) => {
       if (stringOf(args) !== "SHA256withRSA") throw new Error("Unsupported Signature algorithm");
-      console.log("[license-bridge] Signature.getInstance SHA256withRSA");
       const signature = jni.createJavaObject("java/security/Signature");
       signatures.set(signature, { key: null, chunks: [] });
       return signature;
@@ -270,12 +266,10 @@ export function registerAndroidJavaCryptoBridge(host) {
     if (!state || !state.key) throw new Error("Signature is not initialized");
     let length = 0;
     for (const chunk of state.chunks) length += chunk.length;
-    console.log("[license-bridge] Signature.verify msg=" + length + " sig=" + bytesOf(args).length);
     const message = new Uint8Array(length);
     let offset = 0;
     for (const chunk of state.chunks) { message.set(chunk, offset); offset += chunk.length; }
     const verified = rsaVerifySha256(state.key, bytesOf(args), message);
-    console.log("[license-bridge] Signature.verify result=" + verified);
     return verified;
   }, false);
 
