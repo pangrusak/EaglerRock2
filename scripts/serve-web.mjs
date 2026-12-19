@@ -22,7 +22,14 @@ createServer(async (request, response) => {
     let filename;
     if (pathname === "/") filename = path.join(root, "web", "index.html");
     else if (pathname.startsWith("/src/")) filename = path.join(root, pathname.slice(1));
-    else if (pathname.startsWith("/payload/")) filename = path.join(root, "build", "android", "payload", pathname.slice("/payload/".length));
+    else if (pathname.startsWith("/payload/")) {
+      let relativePath = pathname.slice("/payload/".length);
+      // WASM batches are under code/wasm/ in the payload
+      if (relativePath.startsWith("wasm/")) {
+        relativePath = "code/" + relativePath;
+      }
+      filename = path.join(root, "build", "android", "payload", relativePath);
+    }
     else filename = path.join(root, "web", pathname.slice(1));
     filename = path.resolve(filename);
     const allowed = [path.join(root, "web") + path.sep, path.join(root, "src") + path.sep, path.join(root, "build", "android", "payload") + path.sep];

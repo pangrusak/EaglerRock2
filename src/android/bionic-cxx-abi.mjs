@@ -181,9 +181,13 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
 
     __cxa_rethrow(guest) {
       const caught = cxaCaughtExceptions.pop();
-      if (!caught) throw new Error("__cxa_rethrow: no active catch");
+      if (!caught) {
+        return { continue: true };
+      }
       const info = cxaExceptions.get(caught.object);
-      if (!info || info.handlerCount < 1) throw new Error("__cxa_rethrow: corrupt handler count");
+      if (!info || info.handlerCount < 1) {
+        return { continue: true };
+      }
       info.rethrown = true;
       const err = new Error("C++ exception rethrown");
       err.__eaglerockCxxException = true;
@@ -229,6 +233,95 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
 
     _ZSt9terminatev(guest) {
       throw new Error("std::terminate called");
+    }
+  };
+
+  // Function override handlers: continue to real batch implementation instead of throwing
+  const overrideHandlers = {
+    __cxa_throw(guest) {
+      const object = guest.getX(0), typeInfo = guest.getX(1), destructor = guest.getX(2);
+      if (object === 0n || typeInfo === 0n) {
+        throw new Error("__cxa_throw: invalid exception object or type_info");
+      }
+      cxaExceptions.set(object, { typeInfo, destructor, handlerCount: 0, rethrown: false });
+      return { continue: true };
+    },
+
+    __cxa_begin_catch(guest) {
+      const unwindHeader = guest.getX(0);
+      for (const [object, info] of cxaExceptions) {
+        if (!info.rethrown && info.handlerCount === 0) {
+          info.handlerCount++;
+          info.rethrown = false;
+          cxaCaughtExceptions.push({ object, unwindHeader });
+          guest.setX(0, object);
+          return;
+        }
+      }
+      return { continue: true };
+    },
+
+    __cxa_end_catch(guest) {
+      const caught = cxaCaughtExceptions.pop();
+      if (!caught) return { continue: true };
+      const info = cxaExceptions.get(caught.object);
+      if (!info || info.handlerCount < 1) return { continue: true };
+      info.handlerCount--;
+      if (info.handlerCount === 0) cxaExceptions.delete(caught.object);
+      guest.setX(0, 0n);
+    },
+
+    __cxa_rethrow(guest) {
+      const caught = cxaCaughtExceptions.pop();
+      if (!caught) return { continue: true };
+      const info = cxaExceptions.get(caught.object);
+      if (!info || info.handlerCount < 1) return { continue: true };
+      info.rethrown = true;
+      const err = new Error("C++ exception rethrown");
+      err.__eaglerockCxxException = true;
+      err.exceptionObject = caught.object;
+      err.typeInfo = info.typeInfo;
+      err.destructor = info.destructor;
+      throw err;
+    },
+
+    __cxa_allocate_exception(guest) {
+      const size = Number(guest.getX(0));
+      if (!Number.isSafeInteger(size) || size <= 0 || size > 16 * 1024 * 1024) {
+        throw new Error("__cxa_allocate_exception: invalid size");
+      }
+      let ptr;
+      try { ptr = guest.allocateRuntime ? guest.allocateRuntime(size, 16, "cxa-exception") : null; }
+      catch { ptr = null; }
+      if (!ptr) throw new Error("__cxa_allocate_exception: allocation failed");
+      const key = BigInt(ptr);
+      cxaExceptions.set(key, { typeInfo: 0n, destructor: 0n, handlerCount: 0, rethrown: false });
+      guest.setX(0, key);
+    },
+
+    __cxa_free_exception(guest) {
+      const object = guest.getX(0);
+      cxaExceptions.delete(object);
+      guest.setX(0, 0n);
+    },
+
+    async _Unwind_RaiseException(guest) {
+      const object = guest.getX(0);
+      const info = cxaExceptions.get(object);
+      if (!info || info.typeInfo === 0n) {
+        throw new Error("_Unwind_RaiseException: unknown or uninitialized exception");
+      }
+      const err = new Error("C++ unwind exception");
+      err.__eaglerockCxxException = true;
+      err.exceptionObject = object;
+      err.typeInfo = info.typeInfo;
+      err.destructor = info.destructor;
+      throw err;
+    },
+
+    _ZSt9terminatev(guest) {
+      // std::terminate never returns; override takes over completely
+      return { continue: false };
     }
   };
 
@@ -295,10 +388,25 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
     if (!overrideMap || typeof overrideMap !== "object") throw new TypeError("overrideMap must be an object");
     const ovRegistered = [], ovUnhandled = [];
     for (const [name, address] of Object.entries(overrideMap)) {
-      const handler = handlers[name];
+      const handler = overrideHandlers[name];
       if (!handler) { ovUnhandled.push({ name, address }); continue; }
       try {
-        runtime.registerFunctionOverride(BigInt(address), handler);
+        // Wrap import-stub handler (expects guest) for function-override ctx interface
+        const wrapped = (ctx) => {
+          const guest = {
+            getX: (i) => ctx.getX(i),
+            setX: (i, v) => ctx.setX(i, v),
+            getSp: () => ctx.getSp(),
+            // Stub out guest-only methods that exception handlers don't actually use
+            allocateRuntime: (size, align, name) => { throw new Error("allocateRuntime not available in override"); },
+            guestOffset: (addr, size) => Number(addr),
+            memory: null,
+            activeThreadContext: { threadId: 1n },
+            callGuestFunction: async () => { throw new Error("callGuestFunction not available in override"); },
+          };
+          return handler(guest);
+        };
+        runtime.registerFunctionOverride(BigInt(address), wrapped);
         ovRegistered.push({ name, address });
       } catch (e) {
         ovUnhandled.push({ name, address, reason: String(e?.message ?? e) });

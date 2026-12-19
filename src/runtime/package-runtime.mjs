@@ -408,7 +408,7 @@ export async function createPackagedGuestRuntime({
   };
   jniHost.callRegisteredNativeAsync = async (className, methodName, signature, receiver, args = [], options = {}) => {
     const threadId = typeof options === "bigint" || typeof options === "number"
-      ? options : (options?.threadId ?? null);
+      ? options : (options?.threadId ?? 1);
     const methods = jniRuntime.registeredNatives.get(className);
     const method = Array.isArray(methods)
       ? methods.find(item => item.name === methodName && item.signature === signature) : null;
@@ -489,6 +489,7 @@ export async function createPackagedGuestRuntime({
     }
     // Nothing ready: let other guest threads and injected commands run, then
     // report a timeout the way ALooper does (ALOOPER_POLL_TIMEOUT == -3).
+    // timeout=0 means non-blocking: return immediately without waiting.
     if (typeof jniHost.callGuestFunctionAsync === "function" && __pendingAppCmds.length) {
       await __drainAppCmds(jniHost);
       for (const entry of __looperFds) {
@@ -498,7 +499,14 @@ export async function createPackagedGuestRuntime({
         return { ident: await deliver(entry, 1) };
       }
     }
-    await new Promise(resolve => setTimeout(resolve, Math.min(Number(timeout) || 0, 5)));
+    if (Number(timeout) > 0) {
+      await new Promise(resolve => setTimeout(resolve, Math.min(Number(timeout), 5)));
+    } else if (Number(timeout) < 0) {
+      // ALooper_pollAll(-1): block until an event arrives. Request a yield so
+      // the dispatcher returns control to runScheduler, allowing the render
+      // loop to make progress instead of busy-looping in pollAll.
+      runtime.requestYield();
+    }
     return { timeout: true };
   }
   const __looperImpls = {
@@ -659,10 +667,12 @@ export async function createPackagedGuestRuntime({
     m.waiters.add(tid);
     return false;
   }
-const __condWaitStubAsync = async (ctx) => {
+  const __condWaitStubAsync = async (ctx) => {
     const tid = ctx.threadId;
     const condPtr = ctx.getX(0);
     const mutexPtr = ctx.getX(1);
+    const pc = ctx.getPc?.() ?? 0n;
+    logFileOutput(4, "[COND-WAIT] tid=" + tid + " cond=0x" + condPtr.toString(16) + " mutex=0x" + mutexPtr.toString(16) + " pc=0x" + pc.toString(16) + " lr=0x" + ctx.getX(30).toString(16));
     // Release the mutex while waiting
     const m = mutexes.get(mutexPtr);
     if (LC_ENV.LC_MUTEX_DEBUG) logFileOutput(4, "[COND-DBG] wait tid=" + tid + " cond=0x" + condPtr.toString(16) + " mutex=0x" + mutexPtr.toString(16) + " owner=" + (m ? m.owner : "none"));
@@ -744,6 +754,24 @@ const __condWaitStubAsync = async (ctx) => {
     runtime.requestYield();
     ctx.setX(0, 0n);
   };
+  // Signal a condition variable, waking at most one waiter. Preserves mutex
+  // ownership semantics: the wakee must reacquire the cond-wait mutex before
+  // running; if the mutex is held by another thread, the wakee is queued on
+  // the mutex instead. Returns true if a thread was woken.
+  function signalCondVar(condPtr) {
+    let woke = false;
+    for (const [tid, tc] of runtime.getThreads()) {
+      if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
+        __clearCondTimer(tid);
+        if (__reacquireCondMutex(tid)) {
+          runtime.unblockThread(tid);
+          woke = true;
+        }
+        break;
+      }
+    }
+    return woke;
+  }
   function __markGameActivityReady() {
     if (!__gameActivityThreadStruct) return;
     for (const [off, val] of [[0x148n, 1], [0x150n, 1]]) {
@@ -905,13 +933,7 @@ const __condWaitStubAsync = async (ctx) => {
     if (name === "pthread_cond_signal") {
       runtime.imports.set(addr, async (ctx) => {
         const condPtr = ctx.getX(0);
-        for (const [tid, tc] of runtime.getThreads()) {
-          if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
-            __clearCondTimer(tid);
-            if (__reacquireCondMutex(tid)) runtime.unblockThread(tid);
-            break;
-          }
-        }
+        await signalCondVar(condPtr);
         ctx.setX(0, 0n);
       });
     }
@@ -1135,7 +1157,7 @@ const __condWaitStubAsync = async (ctx) => {
   async function invokeJniOnLoad() {
     if (jniOnLoadState !== "not-started") throw new Error("JNI_OnLoad has already been attempted");
     jniOnLoadState = "running";
-    try { await runLibraryConstructors(); } catch (error) { jniOnLoadState = "failed"; throw error; }
+    try { await runLibraryConstructors({ maxDispatchesPerInit: 500000, yieldOnInitBudget: true, maxConstructors: 500, tolerateErrors: true }); } catch (error) { jniOnLoadState = "failed"; throw error; }
     const rootLibrary = librarySet.libraries.get(librarySet.root);
     let entry = rootLibrary?.exports?.find(symbol => symbol.name === "JNI_OnLoad" && symbol.type === 2);
     if (!entry) {
@@ -1162,7 +1184,7 @@ const __condWaitStubAsync = async (ctx) => {
       return Object.freeze({ called: false, reason: "root-library-does-not-export-JNI_OnLoad" });
     }
     try {
-      const result = await runtime.invokeGuest(entry.address, { args: [jniRuntime.javaVmPointer, 0n] });
+      const result = await runtime.invokeGuest(entry.address, { args: [jniRuntime.javaVmPointer, 0n], maxDispatches: 1000000 });
       let version = Number(BigInt.asIntN(32, result.x0));
       if (version === 0) {
         logFileOutput(4, "[jni] JNI_OnLoad returned 0; assuming JNI_VERSION_1_6 fallback (stalled/partial init path)");
@@ -1217,6 +1239,7 @@ const __condWaitStubAsync = async (ctx) => {
     requestYield: () => runtime.requestYield(),
     blockThread: (tid, reason, blockOn) => runtime.blockThread(tid, reason, blockOn),
     unblockThread: (tid) => runtime.unblockThread(tid),
+    signalCondVar: (condPtr) => signalCondVar(condPtr),
     getCurrentThread: () => runtime.getCurrentThread(),
     getThreads: () => runtime.getThreads(),
     getReadyQueue: () => runtime.getReadyQueue(),
@@ -1295,7 +1318,7 @@ const __condWaitStubAsync = async (ctx) => {
           onError: (event, error) => logFileOutput(2, "[lifecycle:" + event + "] " + String(error?.message ?? error))
         });
       }
-      return Object.freeze({ ...launched, lifecycleBound: gameActivityLifecycleBinding !== null });
+      return Object.freeze({ ...launched, lifecycleBound: gameActivityLifecycleBinding !== null, pumpLooper: __pumpLooper });
     },
     invokeJniOnLoad,
     get jniOnLoadState() { return jniOnLoadState; },

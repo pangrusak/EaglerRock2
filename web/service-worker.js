@@ -1,4 +1,4 @@
-const CACHE_NAME = "eaglerrock-shell-v1";
+const CACHE_NAME = "eaglerrock-shell-v3";
 const SHELL = ["./", "./index.html", "./app.mjs", "./pak-loader.mjs", "./style.css", "./manifest.webmanifest"];
 
 self.addEventListener("install", event => {

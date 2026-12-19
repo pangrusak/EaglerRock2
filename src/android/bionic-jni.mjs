@@ -1842,6 +1842,9 @@ export function registerBionicJniRuntime(host, { sharedJavaVm = null, sharedJniS
           return;
         }
         methods.push({ name, signature, address: functionAddress });
+        if (className === "com/google/androidgamesdk/GameActivity" && name === "onSurfaceRedrawNeededNative") {
+          console.log("[JNI-REG] GameActivity.onSurfaceRedrawNeededNative @0x" + functionAddress.toString(16) + " sig=" + signature);
+        }
       }
       registeredNatives.set(className, methods);
       setReturn(guest, JNI_OK);
