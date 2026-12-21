@@ -11,8 +11,34 @@ const GL = Object.freeze({
   OUT_OF_MEMORY: 0x0505, EXTENSIONS: 0x1f03,
   VENDOR: 0x1f00, RENDERER: 0x1f01, VERSION: 0x1f02,
   SHADING_LANGUAGE_VERSION: 0x8b8c,
-  MAJOR_VERSION: 0x821b, MINOR_VERSION: 0x821c, NUM_EXTENSIONS: 0x821d
+  MAJOR_VERSION: 0x821b, MINOR_VERSION: 0x821c,   NUM_EXTENSIONS: 0x821d
 });
+
+// GLES tracing infrastructure for genuine-rendering verification.
+// Enable by setting globalThis.__glesTrace = true in the browser console.
+// Traces draw calls, clears, texture uploads, shader/program ops, and state changes.
+const __glesTraceEnabled = () => typeof globalThis.__glesTrace !== "undefined" && globalThis.__glesTrace === true;
+const __glesTraceCounts = new Map();
+const __glesTraceCalls = [];
+const __glesTraceMaxCalls = 200;
+function __glesTrace(name, detail) {
+  if (!__glesTraceEnabled()) return;
+  const c = (__glesTraceCounts.get(name) ?? 0) + 1;
+  __glesTraceCounts.set(name, c);
+  const entry = { name, count: c, detail, time: performance.now() };
+  __glesTraceCalls.push(entry);
+  if (__glesTraceCalls.length > __glesTraceMaxCalls) __glesTraceCalls.shift();
+  console.log("[GLES-TRACE] #" + c + " " + name + (detail ? " " + detail : ""));
+}
+function __glesTraceReport() {
+  if (!__glesTraceEnabled()) return;
+  console.log("[GLES-TRACE-REPORT] === GLES Command Counts ===");
+  for (const [name, count] of [...__glesTraceCounts.entries()].sort((a, b) => b[1] - a[1])) {
+    console.log("[GLES-TRACE-REPORT]   " + name + ": " + count);
+  }
+  console.log("[GLES-TRACE-REPORT] === Last " + Math.min(__glesTraceCalls.length, 20) + " calls ===");
+  __glesTraceCalls.slice(-20).forEach(e => console.log("[GLES-TRACE-REPORT]   #" + e.count + " " + e.name + " " + (e.detail ?? "")));
+}
 
 function i32(value) { return Number(BigInt.asIntN(32, BigInt(value))); }
 function safeGuestOffset(value) {
@@ -528,7 +554,56 @@ export class AndroidGlesRuntime {
   }
   handlers() {
     const h={};
-    const add=(name,fn)=>{h[name]=guest=>{try{this.activateContext();fn(guest);}catch{this.fail(GL.INVALID_VALUE);setReturn(guest,0n);}finally{this.saveContextState();}};};
+    const add=(name,fn)=>{
+      const traced = ["glDrawArrays","glDrawElements","glClear","glClearColor","glViewport",
+        "glTexImage2D","glTexSubImage2D","glCompressedTexImage2D","glCompressedTexSubImage2D",
+        "glUseProgram","glCompileShader","glLinkProgram","glCreateShader","glCreateProgram",
+        "glAttachShader","glDeleteShader","glDeleteProgram","glDetachShader","glValidateProgram",
+        "glActiveTexture","glBindTexture","glDeleteTextures","glGenTextures","glTexParameteri",
+        "glTexParameterf","glGenerateMipmap",
+        "glBindBuffer","glBufferData","glBufferSubData","glDeleteBuffers","glGenBuffers",
+        "glVertexAttribPointer","glEnableVertexAttribArray","glDisableVertexAttribArray",
+        "glUniform1f","glUniform2f","glUniform3f","glUniform4f","glUniform1i","glUniform2i",
+        "glUniform3i","glUniform4i","glUniform1fv","glUniform1iv","glUniform4fv",
+        "glUniformMatrix3fv","glUniformMatrix4fv","glGetUniformLocation","glGetAttribLocation"];
+      h[name]=guest=>{
+        try{
+          this.activateContext();
+          if (__glesTraceEnabled() && traced.includes(name)) {
+            let detail = "";
+            try {
+              switch(name) {
+                case "glDrawArrays": detail = "mode=0x"+u32(arg(g,0)).toString(16)+" first="+i32(arg(g,1))+" count="+i32(arg(g,2)); break;
+                case "glDrawElements": detail = "mode=0x"+u32(arg(g,0)).toString(16)+" count="+i32(arg(g,1))+" type=0x"+u32(arg(g,2)).toString(16)+" offset=0x"+safeGuestOffset(arg(g,3)).toString(16); break;
+                case "glClear": detail = "mask=0x"+u32(arg(g,0)).toString(16); break;
+                case "glClearColor": detail = "r="+floatArg(g,0).toFixed(3)+" g="+floatArg(g,1).toFixed(3)+" b="+floatArg(g,2).toFixed(3)+" a="+floatArg(g,3).toFixed(3); break;
+                case "glViewport": detail = "x="+i32(arg(g,0))+" y="+i32(arg(g,1))+" w="+i32(arg(g,2))+" h="+i32(arg(g,3)); break;
+                case "glUseProgram": detail = "program="+u32(arg(g,0)); break;
+                case "glCompileShader": detail = "shader="+u32(arg(g,0)); break;
+                case "glLinkProgram": detail = "program="+u32(arg(g,0)); break;
+                case "glCreateShader": detail = "type=0x"+u32(arg(g,0)).toString(16); break;
+                case "glCreateProgram": detail = ""; break;
+                case "glTexImage2D": detail = "target=0x"+u32(arg(g,0)).toString(16)+" w="+i32(arg(g,3))+" h="+i32(arg(g,4))+" fmt=0x"+u32(arg(g,6)).toString(16)+" type=0x"+u32(arg(g,7)).toString(16); break;
+                case "glTexSubImage2D": detail = "target=0x"+u32(arg(g,0)).toString(16)+" x="+i32(arg(g,2))+" y="+i32(arg(g,3))+" w="+i32(arg(g,4))+" h="+i32(arg(g,5))+" fmt=0x"+u32(arg(g,6)).toString(16)+" type=0x"+u32(arg(g,7)).toString(16); break;
+                case "glCompressedTexImage2D": detail = "target=0x"+u32(arg(g,0)).toString(16)+" w="+i32(arg(g,3))+" h="+i32(arg(g,4))+" fmt=0x"+u32(arg(g,6)).toString(16)+" size="+i32(arg(g,6)); break;
+                case "glActiveTexture": detail = "texture=0x"+u32(arg(g,0)).toString(16); break;
+                case "glBindTexture": detail = "target=0x"+u32(arg(g,0)).toString(16)+" id="+u32(arg(g,1)); break;
+                case "glGenTextures": detail = "n="+i32(arg(g,0)); break;
+                case "glBindBuffer": detail = "target=0x"+u32(arg(g,0)).toString(16)+" id="+u32(arg(g,1)); break;
+                case "glBufferData": detail = "target=0x"+u32(arg(g,0)).toString(16)+" size="+i32(arg(g,1)); break;
+                case "glVertexAttribPointer": detail = "index="+u32(arg(g,0))+" size="+i32(arg(g,1))+" type=0x"+u32(arg(g,2)).toString(16)+" stride="+i32(arg(g,4))+" offset=0x"+safeGuestOffset(arg(g,5)).toString(16); break;
+                case "glEnableVertexAttribArray": detail = "index="+u32(arg(g,0)); break;
+                case "glUniform1f": detail = "loc="+i32(arg(g,0))+" v="+floatArg(g,0).toFixed(3); break;
+                case "glUniform1i": detail = "loc="+i32(arg(g,0))+" v="+i32(arg(g,1)); break;
+                case "glUniform4fv": detail = "loc="+i32(arg(g,0))+" count="+i32(arg(g,1)); break;
+                case "glUniformMatrix4fv": detail = "loc="+i32(arg(g,0))+" count="+i32(arg(g,1)); break;
+              }
+            } catch { detail = "(detail-error)"; }
+            __glesTrace(name, detail);
+          }
+          fn(guest);
+        }catch{this.fail(GL.INVALID_VALUE);setReturn(guest,0n);}finally{this.saveContextState();}};
+    };
     const arg=(g,n)=>g.getX(n);
     const ret=(g,v)=>setReturn(g,v);
     add("glGetError",g=>ret(g,this.getError()));

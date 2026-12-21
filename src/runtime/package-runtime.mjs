@@ -418,7 +418,8 @@ export async function createPackagedGuestRuntime({
     // destroy its saved pc/lr, so callers give their own dedicated id.
     const result = await runtime.invokeGuest(method.address, {
       args: [jniRuntime.jniEnvPointer, BigInt(receiver), ...args],
-      ...(threadId == null ? {} : { threadId })
+      ...(threadId == null ? {} : { threadId }),
+      noTerminateOnReturn: true
     });
     return Object.freeze({ value: result.x0, dispatches: result.dispatches, result });
   };
@@ -454,6 +455,16 @@ export async function createPackagedGuestRuntime({
   // No exception/unwind stubs: deterministic handle + invoke callback to unblock waiter.
   const __looperMain = 0x77000101n;
   const __looperFds = [];
+  const __vsyncReadyFds = new Set();
+  let __looperWaiters = []; // Promise resolvers for threads blocked in ALooper_pollAll(-1)
+  function signalVsync(fd) {
+    __vsyncReadyFds.add(fd);
+    const resolvers = __looperWaiters;
+    if (resolvers) {
+      __looperWaiters = null;
+      for (const resolve of resolvers) resolve();
+    }
+  }
   // ALooper_poll* must actually report ready descriptors: the app's main loop
   // blocks in pollOnce waiting for its command pipe, and a constant -1 leaves
   // APP_CMD_INIT_WINDOW / redraw commands unprocessed forever.
@@ -480,11 +491,12 @@ export async function createPackagedGuestRuntime({
     };
     for (const entry of __looperFds) {
       const wantWrite = (Number(entry.events) & 2) !== 0;
-      const ready = wantWrite ? 0 : (bionicFileSystem?.readableBytes?.(entry.fd) ?? 0) > 0;
+      const ready = wantWrite ? 0 : ((bionicFileSystem?.readableBytes?.(entry.fd) ?? 0) > 0 || __vsyncReadyFds.has(entry.fd));
       if (!ready) continue;
+      __vsyncReadyFds.delete(entry.fd);
       globalThis.__deliv = (globalThis.__deliv||0)+1;
       if (globalThis.__deliv <= 30) logFileOutput(4, "[looper] deliver fd="+entry.fd+" ident=0x"+entry.ident.toString(16)+" data=0x"+entry.data.toString(16)+" cb=0x"+entry.callback.toString(16)+" n="+globalThis.__deliv);
-      if (entry.callback !== 0n) { await invokeCallback(entry); continue; }
+      if (entry.callback !== 0n) { await invokeCallback(entry); return { ident: BigInt(entry.ident) }; }
       return { ident: await deliver(entry, 1) };
     }
     // Nothing ready: let other guest threads and injected commands run, then
@@ -493,19 +505,45 @@ export async function createPackagedGuestRuntime({
     if (typeof jniHost.callGuestFunctionAsync === "function" && __pendingAppCmds.length) {
       await __drainAppCmds(jniHost);
       for (const entry of __looperFds) {
-        const ready = (bionicFileSystem?.readableBytes?.(entry.fd) ?? 0) > 0;
+        const ready = ((bionicFileSystem?.readableBytes?.(entry.fd) ?? 0) > 0 || __vsyncReadyFds.has(entry.fd));
         if (!ready) continue;
-        if (entry.callback !== 0n) { await invokeCallback(entry); continue; }
+        __vsyncReadyFds.delete(entry.fd);
+        if (entry.callback !== 0n) { await invokeCallback(entry); return { ident: BigInt(entry.ident) }; }
         return { ident: await deliver(entry, 1) };
       }
     }
     if (Number(timeout) > 0) {
       await new Promise(resolve => setTimeout(resolve, Math.min(Number(timeout), 5)));
-    } else if (Number(timeout) < 0) {
-      // ALooper_pollAll(-1): block until an event arrives. Request a yield so
-      // the dispatcher returns control to runScheduler, allowing the render
-      // loop to make progress instead of busy-looping in pollAll.
-      runtime.requestYield();
+    } else if (Number(timeout) <= 0) {
+      // ALooper_pollAll(0/-1): block until a vsync signal or an fd becomes ready.
+      // Returning an immediate -3 timeout causes android_main to treat it as a
+      // fatal error and exit its main loop, terminating thread 1 and leaving
+      // worker threads stranded on condition variables with no signaler.
+      // First check if any fd is already ready (vsync may have been signaled
+      // before this call), then block if nothing is ready.
+      const tryDeliver = async () => {
+        for (const entry of __looperFds) {
+          const wantWrite = (Number(entry.events) & 2) !== 0;
+          const ready = wantWrite ? 0 : ((bionicFileSystem?.readableBytes?.(entry.fd) ?? 0) > 0 || __vsyncReadyFds.has(entry.fd));
+          if (!ready) continue;
+          __vsyncReadyFds.delete(entry.fd);
+          if (entry.callback !== 0n) { await invokeCallback(entry); return { ident: BigInt(entry.ident) }; }
+          return { ident: await deliver(entry, 1) };
+        }
+        return null;
+      };
+      const immediate = await tryDeliver();
+      if (immediate) return immediate;
+      // Block until vsync signal or fd becomes ready
+      await new Promise(resolve => {
+        __looperWaiters = __looperWaiters || [];
+        __looperWaiters.push(resolve);
+      });
+      // Re-check fds after wakeup
+      const afterWake = await tryDeliver();
+      if (afterWake) return afterWake;
+      ctx.setX(0, 0); // ALOOPER_POLL_WAKE
+      return { timeout: false, ident: 0n };
     }
     return { timeout: true };
   }
@@ -762,13 +800,20 @@ export async function createPackagedGuestRuntime({
     let woke = false;
     for (const [tid, tc] of runtime.getThreads()) {
       if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
+        console.log("[signalCondVar] found tid=" + tid + " cond=0x" + condPtr.toString(16) + " status=" + tc.status + " blockOn=0x" + tc.blockOn.toString(16));
         __clearCondTimer(tid);
         if (__reacquireCondMutex(tid)) {
           runtime.unblockThread(tid);
           woke = true;
+          console.log("[signalCondVar] unblocked tid=" + tid);
+        } else {
+          console.log("[signalCondVar] reacquire-mutex failed tid=" + tid);
         }
         break;
       }
+    }
+    if (!woke) {
+      console.log("[signalCondVar] no waiter found for cond=0x" + condPtr.toString(16) + " threads=" + runtime.getThreads().size);
     }
     return woke;
   }
@@ -1240,6 +1285,7 @@ export async function createPackagedGuestRuntime({
     blockThread: (tid, reason, blockOn) => runtime.blockThread(tid, reason, blockOn),
     unblockThread: (tid) => runtime.unblockThread(tid),
     signalCondVar: (condPtr) => signalCondVar(condPtr),
+    signalVsync: (fd) => signalVsync(fd),
     getCurrentThread: () => runtime.getCurrentThread(),
     getThreads: () => runtime.getThreads(),
     getReadyQueue: () => runtime.getReadyQueue(),
