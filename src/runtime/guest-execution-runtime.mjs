@@ -749,27 +749,28 @@ export function createGuestExecutionRuntime({
     return { totalDispatches, threadsRemaining: readyQueue.length + blockedThreads.size };
   }
 
-  async function callGuestFunction(address, args = []) {
+  async function callGuestFunction(address, args = [], targetThreadId = null) {
     assertOpen();
     if (!Array.isArray(args) || args.length > 8) {
       throw new RangeError("Guest call accepts at most eight integer arguments (x0-x7)");
     }
-    // Always snapshot/restore the current thread's register state so that
-    // host-driven guest calls (e.g. EGL init) never clobber or terminate a
-    // suspended guest thread (such as thread 1 blocked in pthread_cond_wait).
+    // Use the current thread's state area (not the stale closure statePointer)
+    // so host-driven guest calls never clobber a suspended thread's registers.
+    const targetCtx = targetThreadId != null ? threads.get(targetThreadId) : currentThread;
+    const targetSP = targetCtx?.statePointer ?? statePointer;
     const pc = asUint64(address, "Guest entrypoint");
-    const state = new Uint8Array(memory.buffer, statePointer, STATE_BYTES);
+    const dv = new DataView(memory.buffer);
+    const state = new Uint8Array(memory.buffer, targetSP, STATE_BYTES);
     const snapshot = state.slice();
     try {
-      const registers = view();
-      for (let index = 0; index < 9; index++) registers.setBigUint64(statePointer + index * 8, 0n, true);
-      for (let index = 0; index < args.length; index++) writeRegister(index, args[index]);
-      registers.setBigUint64(statePointer + PC_OFFSET, pc, true);
-      registers.setBigUint64(statePointer + 30 * 8, 0xfffffffffffffff0n, true);
-      registers.setBigUint64(statePointer + CALL_STATUS_OFFSET, 0n, true);
-      registers.setBigUint64(statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
-      registers.setBigUint64(statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
-      const result = await dispatcher.run(statePointer, {
+      for (let index = 0; index < 9; index++) dv.setBigUint64(targetSP + index * 8, 0n, true);
+      for (let index = 0; index < args.length; index++) dv.setBigUint64(targetSP + index * 8, BigInt.asUintN(64, args[index]), true);
+      dv.setBigUint64(targetSP + PC_OFFSET, pc, true);
+      dv.setBigUint64(targetSP + 30 * 8, 0xfffffffffffffff0n, true);
+      dv.setBigUint64(targetSP + CALL_STATUS_OFFSET, 0n, true);
+      dv.setBigUint64(targetSP + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
+      dv.setBigUint64(targetSP + EXCLUSIVE_SIZE_OFFSET, 0n, true);
+      const result = await dispatcher.run(targetSP, {
         imports,
         createGuestContext,
         maxDispatches: maxGuestDispatches,
@@ -785,8 +786,8 @@ export function createGuestExecutionRuntime({
           + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + probe + ")");
       }
       return Object.freeze({
-        x0: readRegister(0),
-        x1: readRegister(1),
+        x0: dv.getBigUint64(targetSP + 0 * 8, true),
+        x1: dv.getBigUint64(targetSP + 1 * 8, true),
         pc: result.nextPc,
         entrypoint: pc,
         batch: result.batch ?? null,

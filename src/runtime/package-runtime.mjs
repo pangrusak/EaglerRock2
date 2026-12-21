@@ -632,23 +632,50 @@ export async function createPackagedGuestRuntime({
   // Hand a freed mutex to the next live waiter; skip threads that died while
   // queued so a lock can never end up owned by a thread that will not run.
   function __grantMutex(m) {
+    m.waitSince = null;
     while (m.waiters.size) {
       const next = m.waiters.values().next().value;
       m.waiters.delete(next);
       if (__isDeadThread(next)) continue;
+      const prevOwner = m.owner;
       m.owner = next;
       m.recursion = 0;
+      if (prevOwner !== next) m.ownerSince = Date.now();
       runtime.unblockThread(next);
       return true;
     }
     m.owner = null;
     m.recursion = 0;
+    m.ownerSince = null;
     return false;
   }
   function __isDeadThread(tid) {
     const tc = runtime.getThreads().get(tid);
     return !tc || tc.status === "terminated";
   }
+  // Deadlock watchdog: a mutex held by a thread that is *running* (spinning, never
+  // blocking) while live threads wait on it for a long time means the owner is
+  // wedged in a loop and will never release. After a generous grace period,
+  // hand the mutex to a waiter so the game can make progress. Loudly logged.
+  let __deadwatchStarted = false;
+  function __deadlockWatchOnce() {
+    if (__deadwatchStarted) return; __deadwatchStarted = true;
+    setInterval(() => {
+      const now = Date.now();
+      for (const [ptr, m] of mutexes) {
+        if (!m || m.waiters.size === 0) continue;
+        if (m.waitSince == null) { m.waitSince = now; }
+        const held = m.ownerSince != null ? now - m.ownerSince : now - m.waitSince;
+        if (held < 6000) continue;
+        const ownerTc = runtime.getThreads().get(m.owner);
+        if (!ownerTc) continue;
+        if (ownerTc.status === "terminated" || ownerTc.status === "blocked") continue;
+        logFileOutput(4, "[DEADLOCK-BREAK] mutex=0x" + ptr.toString(16) + " owner=" + m.owner + "(" + ownerTc.status + ") waiters=" + m.waiters.size + " held=" + held + "ms -> grant to waiter");
+        __grantMutex(m);
+      }
+    }, 1000);
+  }
+  __deadlockWatchOnce();
   function __releaseThreadResources(threadId) {
     if (LC_ENV.LC_MUTEX_DEBUG) logFileOutput(4, "[THEXIT] tid=" + threadId + " condMutex=" + (condWaitMutex.has(threadId) ? "0x" + condWaitMutex.get(threadId).toString(16) : "none"));
     for (const m of mutexes.values()) {
@@ -691,17 +718,21 @@ export async function createPackagedGuestRuntime({
   function __reacquireCondMutex(tid) {
     const mutexPtr = condWaitMutex.get(tid);
     if (mutexPtr === undefined) return true;
-    condWaitMutex.delete(tid);
     const m = mutexes.get(mutexPtr);
-    if (!m) return true;
+    if (!m) { condWaitMutex.delete(tid); return true; }
     if (LC_ENV.LC_MUTEX_DEBUG) {
       const tc = runtime.getThreads().get(tid);
       logFileOutput(4, "[REACQ] tid=" + tid + " ptr=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " status=" + (tc?.status));
     }
     const tc = runtime.getThreads().get(tid);
-    if (!tc || tc.status === "terminated") return false; // a dead thread must not take the mutex
-    if (m.owner === null || m.owner === tid) { m.owner = tid; m.recursion = 0; return true; }
-    // Another thread still owns it; __grantMutex unblocks us once handed over.
+    if (!tc || tc.status === "terminated") { condWaitMutex.delete(tid); return false; } // a dead thread must not take the mutex
+    if (m.owner === null || m.owner === tid) { condWaitMutex.delete(tid); m.owner = tid; m.recursion = 0; m.ownerSince = Date.now(); return true; }
+    // Another thread still owns it; keep the condWaitMutex mapping so we can
+    // retry reacquisition on the next signal. __grantMutex unblocks us once
+    // the mutex is handed over.
+    const ownerTc = runtime.getThreads().get(m.owner);
+    logFileOutput(4, "[REACQ-FAIL] tid=" + tid + " mutex=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " ownerStatus=" + (ownerTc ? ownerTc.status : "gone") + " ownerBlock=" + (ownerTc ? (ownerTc.blockReason || "-") + ":" + (ownerTc.blockOn ? ownerTc.blockOn.toString(16) : "-") : "-"));
+    if (m.waiters.size === 0) m.waitSince = Date.now();
     m.waiters.add(tid);
     return false;
   }
@@ -722,6 +753,10 @@ export async function createPackagedGuestRuntime({
     runtime.blockThread(tid, 'cond-wait', condPtr);
     runtime.requestYield();
     ctx.setX(0, 0n);
+    // Save the return address (LR) as the PC to resume at after cond_wait
+    // returns, so we continue past the cond_wait call instead of re-entering
+    // the cond_wait stub on resume (which would re-block forever).
+    ctx.setPc(ctx.getX(30));
   };
   // A timed waiter must actually block until its deadline or a signal: libc++'s
   // condition_variable treats 0 and ETIMEDOUT alike and retries, so returning
@@ -809,7 +844,6 @@ export async function createPackagedGuestRuntime({
         } else {
           console.log("[signalCondVar] reacquire-mutex failed tid=" + tid);
         }
-        break;
       }
     }
     if (!woke) {
@@ -1334,7 +1368,7 @@ export async function createPackagedGuestRuntime({
       // Single-thread harness: try to drive worker to process window/init commands for first frame.
       if (__gameActivityThreadStruct && emulateWriteCmd) {
         try {
-          const cmds = [10,11,1,6,3]; // START,RESUME,INIT_WINDOW,GAINED_FOCUS,WINDOW_RESIZED (guess)
+          const cmds = [10,11,1,6,3,2,4,8,5,13,12,7,9]; // broad sweep: START,RESUME,INIT_WINDOW,GAINED_FOCUS,WINDOW_RESIZED plus standard native_app_glue numbers
           for (const cmd of cmds) {
             try {
               const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, cmd, true);

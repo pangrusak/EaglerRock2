@@ -5,3 +5,4 @@ web/artifacts/*.pak
 *.apk
 *.aab
 *.so
+*.log
