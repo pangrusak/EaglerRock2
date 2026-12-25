@@ -1,3 +1,5 @@
+import { createReservationWindow } from "./reservation-window.mjs";
+
 const PAGE_SIZE = 65536;
 const MAX_GUEST_BYTES = 0x7fffffff;
 
@@ -37,7 +39,8 @@ export function createGuestMemoryMapper({
   maximumBytes = 1024 * 1024 * 1024,
   shared = true,
   linearBaseGuestAddress = null,
-  reservedGuestRanges = []
+  reservedGuestRanges = [],
+  reservationWindow = false
 } = {}) {
   if (!(memory instanceof WebAssembly.Memory)) throw new TypeError("A WebAssembly.Memory is required");
   if (shared && !(memory.buffer instanceof SharedArrayBuffer)) {
@@ -65,6 +68,7 @@ export function createGuestMemoryMapper({
     if (reserved[index].start < reserved[index - 1].end) throw new RangeError("Reserved guest ranges overlap");
   }
   const mappings = [];
+  let windowMapping = null;
   const runtimeFree = [];
   let cursor = 0;
   let runtimeCursor = 0;
@@ -82,13 +86,28 @@ export function createGuestMemoryMapper({
     if (memory.buffer.byteLength < end) throw new RangeError("WebAssembly memory growth did not provide the requested range");
   };
 
+  // Mappings are sorted and disjoint. The first region ending after start
+  // is both the only possible container and the first possible overlap.
+  function mappingIndex(start) {
+    let lo = 0, hi = mappings.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (mappings[mid].guestEnd <= start) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
   const findMapping = (address, size) => {
     const start = asAddress(address, "Guest");
+    if (windowMapping?.contains(start)) {
+      return { mapping: { permissions: "rw" }, offset: windowMapping.translate(start, size) };
+    }
     const length = BigInt(size);
     const end = start + length;
     if (end > 0x10000000000000000n) throw new RangeError("Guest memory access wraps uint64");
-    const mapping = mappings.find(item => start >= item.guestStart && end <= item.guestEnd);
-    if (!mapping) throw new RangeError("Guest address range is not mapped: 0x" + start.toString(16) + " + " + size);
+    const mapping = mappings[mappingIndex(start)];
+    if (!mapping || start < mapping.guestStart || end > mapping.guestEnd) throw new RangeError("Guest address range is not mapped: 0x" + start.toString(16) + " + " + size);
     return { mapping, offset: mapping.hostOffset + Number(start - mapping.guestStart) };
   };
 
@@ -100,10 +119,10 @@ export function createGuestMemoryMapper({
     const access = normalizePermissions(permissions);
     if (bytes !== null && !(bytes instanceof Uint8Array)) throw new TypeError(name + " initial bytes must be Uint8Array");
     if (bytes && bytes.byteLength > length) throw new RangeError(name + " initial bytes exceed mapping size");
-    for (const current of mappings) {
-      if (guestStart < current.guestEnd && guestEnd > current.guestStart) {
-        throw new RangeError(name + " overlaps mapped region " + current.name);
-      }
+    const index = mappingIndex(guestStart);
+    const current = mappings[index];
+    if (current && guestEnd > current.guestStart) {
+      throw new RangeError(name + " overlaps mapped region " + current.name);
     }
     if (reserved.some(range => guestStart < range.end && guestEnd > range.start)) {
       throw new RangeError(name + " overlaps a reserved guest-address range");
@@ -115,12 +134,16 @@ export function createGuestMemoryMapper({
       throw new RangeError(name + " is outside or misaligned in the configured linear guest window");
     }
     const hostEnd = hostOffset + length;
+    const existingEnd = memory.buffer.byteLength;
     ensureCapacity(hostEnd);
-    if (zeroFill) new Uint8Array(memory.buffer, hostOffset, length).fill(0);
+    // WebAssembly.grow already supplies zeroed pages. Touching the full
+    // stack here would commit even the pages the guest never uses.
+    if (zeroFill && existingEnd > hostOffset) {
+      new Uint8Array(memory.buffer, hostOffset, Math.min(length, existingEnd - hostOffset)).fill(0);
+    }
     if (bytes?.byteLength) new Uint8Array(memory.buffer, hostOffset, bytes.byteLength).set(bytes);
     const mapping = Object.freeze({ name, guestStart, guestEnd, hostOffset, size: length, permissions: access, allocSite });
-    mappings.push(mapping);
-    mappings.sort((a, b) => a.guestStart < b.guestStart ? -1 : a.guestStart > b.guestStart ? 1 : 0);
+    mappings.splice(index, 0, mapping);
     cursor = Math.max(cursor, hostEnd);
     return mapping;
   }
@@ -141,8 +164,9 @@ export function createGuestMemoryMapper({
       : linearBase + BigInt(hostOffset);
     for (;;) {
       const guestEnd = guestAddress + BigInt(length);
-      const conflict = mappings.find(mapping => guestAddress < mapping.guestEnd && guestEnd > mapping.guestStart)
-        || reserved.find(range => guestAddress < range.end && guestEnd > range.start);
+      const next = mappings[mappingIndex(guestAddress)];
+      const conflict = next && guestEnd > next.guestStart ? next
+        : reserved.find(range => guestAddress < range.end && guestEnd > range.start);
       if (!conflict) break;
       const conflictEnd = conflict.guestEnd ?? conflict.end;
       if (linearBase !== null) {
@@ -152,7 +176,6 @@ export function createGuestMemoryMapper({
         guestAddress = (conflictEnd + BigInt(alignment - 1)) & ~BigInt(alignment - 1);
       }
     }
-    ensureCapacity(hostOffset + length);
     const allocSite = (globalThis.__LC_ALLOC_SITES && name === "runtime") ? (new Error().stack ?? null) : null;
     const mapping = mapRegion({ guestAddress, size: length, permissions: "rw", zeroFill: true, alignment, name, allocSite });
     runtimeCursor = Math.max(runtimeCursor, hostOffset + length);
@@ -178,8 +201,8 @@ export function createGuestMemoryMapper({
 
   function freeRuntime(guestAddress) {
     const address = asAddress(guestAddress, "Runtime allocation");
-    const index = mappings.findIndex(mapping => mapping.guestStart === address);
-    if (index < 0) return false;
+    const index = mappingIndex(address);
+    if (mappings[index]?.guestStart !== address) return false;
     const [mapping] = mappings.splice(index, 1);
     const owner = runtimeAllocOwner.get(address);
     if (owner) {
@@ -228,13 +251,11 @@ export function createGuestMemoryMapper({
     const first = Math.min(...elf.loadSegments.map(segment => segment.virtualAddress));
     const last = Math.max(...elf.loadSegments.map(segment => segment.virtualAddress + segment.memorySize));
     if (!Number.isSafeInteger(last) || last <= first) throw new RangeError("ELF PT_LOAD address span is invalid");
-    const image = new Uint8Array(last - first);
     const segmentPermissions = [];
     for (const segment of elf.loadSegments) {
       const start = segment.virtualAddress - first;
       const fileEnd = segment.fileOffset + segment.fileSize;
       if (fileEnd > fileBytes.byteLength) throw new RangeError("ELF PT_LOAD bytes exceed the source file");
-      image.set(fileBytes.subarray(segment.fileOffset, fileEnd), start);
       segmentPermissions.push({ start, end: start + segment.memorySize, flags: segment.flags });
     }
     // The image is mapped with the union of PT_LOAD permissions. Segment-specific
@@ -242,9 +263,14 @@ export function createGuestMemoryMapper({
     const flags = elf.loadSegments.reduce((value, segment) => value | segment.flags, 0);
     const permissions = (flags & 4 ? "r" : "") + (flags & 2 ? "w" : "") + (flags & 1 ? "x" : "");
     const mapping = mapRegion({
-      guestAddress: bias + BigInt(first), size: image.byteLength,
-      permissions: permissions || "r", bytes: image, zeroFill: true, name
+      guestAddress: bias + BigInt(first), size: last - first,
+      permissions: permissions || "r", zeroFill: true, name
     });
+    const image = new Uint8Array(memory.buffer, mapping.hostOffset, mapping.size);
+    for (const segment of elf.loadSegments) {
+      image.set(fileBytes.subarray(segment.fileOffset, segment.fileOffset + segment.fileSize),
+        segment.virtualAddress - first);
+    }
     return Object.freeze({ ...mapping, loadBias: bias, virtualStart: BigInt(first), virtualEnd: BigInt(last), segments: Object.freeze(segmentPermissions) });
   }
 
@@ -253,8 +279,9 @@ export function createGuestMemoryMapper({
     runtimeCursor = 0;
   }
 
-  return Object.freeze({
+  const mapper = Object.freeze({
     memory,
+    get reservationWindow() { return windowMapping; },
     mapRegion,
     mapElfImage,
     allocateRuntime,
@@ -277,4 +304,6 @@ export function createGuestMemoryMapper({
     },
     get capacityBytes() { return memory.buffer.byteLength }
   });
+  if (reservationWindow) windowMapping = createReservationWindow(mapper);
+  return mapper;
 }

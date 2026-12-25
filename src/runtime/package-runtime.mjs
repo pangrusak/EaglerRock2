@@ -110,6 +110,7 @@ export async function createPackagedGuestRuntime({
     maximumBytes: maximumMemoryPages * 65536,
     shared: true,
     linearBaseGuestAddress: BigInt(runtimeManifest.guestMemoryBase),
+    reservationWindow: runtimeManifest.reservationWindow === true,
     reservedGuestRanges: importStubMemoryRange ? [] : reservedGuestRanges
   });
   if (importStubMemoryRange) {
@@ -316,7 +317,7 @@ export async function createPackagedGuestRuntime({
     }
   }
   const bionicMemoryImports = registerBionicMemoryImports(runtime, importStubs);
-  const bionicLibcImports = registerBionicLibcImports(runtime, importStubs, { librarySet });
+  const bionicLibcImports = registerBionicLibcImports(runtime, importStubs, { librarySet, logFileOutput });
   const bionicPthreadImports = registerBionicPthreadImports(runtime, importStubs);
   const bionicCxxAbiImports = registerBionicCxxAbiImports(runtime, importStubs);
   try {
@@ -502,7 +503,7 @@ export async function createPackagedGuestRuntime({
   const __vsyncReadyFds = new Set();
   let __looperWaiters = []; // Promise resolvers for threads blocked in ALooper_pollAll(-1)
   function signalVsync(fd) {
-    __vsyncReadyFds.add(fd);
+    if (fd != null) __vsyncReadyFds.add(fd);
     const resolvers = __looperWaiters;
     if (resolvers) {
       __looperWaiters = null;
@@ -586,8 +587,7 @@ export async function createPackagedGuestRuntime({
       // Re-check fds after wakeup
       const afterWake = await tryDeliver();
       if (afterWake) return afterWake;
-      ctx.setX(0, 0); // ALOOPER_POLL_WAKE
-      return { timeout: false, ident: 0n };
+      return { timeout: false, ident: -1n }; // ALOOPER_POLL_WAKE
     }
     return { timeout: true };
   }

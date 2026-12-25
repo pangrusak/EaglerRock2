@@ -133,10 +133,26 @@ export function registerBionicSystemImports(runtime, importStubs, {
     if (entry.priority >= minimumLogPriority) onLog(entry);
     return entry.message.length;
   };
-  function formatLog(guest, formatPointer) {
+  function formatLog(guest, formatPointer, vaList = 0n) {
     const format = readCString(guest, formatPointer, 65536);
     let argument = 3;
+    let stack, grTop, grOffs;
+    if (vaList) {
+      // AAPCS64 va_list has separate integer and vector register save areas.
+      const bytes = guest.readGuest(vaList, 32);
+      const va = new DataView(bytes.buffer, bytes.byteOffset, 32);
+      stack = va.getBigUint64(0, true);
+      grTop = va.getBigUint64(8, true);
+      grOffs = va.getInt32(24, true);
+    }
     const nextArgument = () => {
+      if (vaList) {
+        const address = grOffs < 0 ? grTop + BigInt(grOffs) : stack;
+        if (grOffs < 0) grOffs += 8;
+        else stack += 8n;
+        const bytes = guest.readGuest(address, 8);
+        return new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true);
+      }
       if (argument <= 7) return guest.getX(argument++);
       const stackPointer = guest.getSp?.();
       if (stackPointer == null) throw new RangeError("Variadic Android log arguments exceed available registers");
@@ -206,7 +222,12 @@ export function registerBionicSystemImports(runtime, importStubs, {
       catch (error) { fail(guest, error instanceof RangeError ? EINVAL : EFAULT); }
     },
     __android_log_vprint(guest) {
-      try { guest.setX(0, BigInt(emitLog(guest.getX(0), readCString(guest, guest.getX(1)), readCString(guest, guest.getX(2), 65536)))); }
+      try {
+        let message;
+        try { message = formatLog(guest, guest.getX(2), guest.getX(3)); }
+        catch { message = readCString(guest, guest.getX(2), 65536); }
+        guest.setX(0, BigInt(emitLog(guest.getX(0), readCString(guest, guest.getX(1)), message)));
+      }
       catch (error) { fail(guest, error instanceof RangeError ? EINVAL : EFAULT); }
     },
     __android_log_assert(guest) {

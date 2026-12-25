@@ -80,6 +80,9 @@ test("Context exposes explicit package metadata and a bounded PackageManager pro
     internalDataPath:"/data/user/0/com.test.game/files"});
   const get=(owner,name,signature)=>methods.get([owner,name,signature,false].join("|"));
   const context=nextObject++;
+  const loader = get("android/content/Context","getClassLoader","()Ljava/lang/ClassLoader;")();
+  assert.equal(classes.get(loader), "java/lang/ClassLoader");
+  assert.equal(get("com/mojang/minecraftpe/MainActivity","getClassLoader","()Ljava/lang/ClassLoader;")(), loader);
   const manager=get("android/content/Context","getPackageManager","()Landroid/content/pm/PackageManager;")({receiver:context});
   const app=get("android/content/Context","getApplicationInfo","()Landroid/content/pm/ApplicationInfo;")({receiver:context});
   assert.equal(classes.get(manager),"android/content/pm/PackageManager");

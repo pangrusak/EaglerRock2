@@ -53,7 +53,7 @@ async function copyOptionalTree(source, destination) {
   }
 }
 
-async function bundleFunctions(translated, code, functions) {
+async function bundleFunctions(translated, code, functions, reservationWindow) {
   if (functions.sharedMemory !== true) {
     throw new TypeError("APK translation must emit shared-memory WASM modules for the browser runtime");
   }
@@ -99,7 +99,7 @@ async function bundleFunctions(translated, code, functions) {
         end: entry.end
       });
     }
-    const combined = combineWasmFunctionModules(modules);
+    const combined = combineWasmFunctionModules(modules, { reservationWindow });
     const file = "wasm/wasm-batches/batch-" + String(batchIndex).padStart(6, "0") + ".wasm";
     const target = path.join(code, ...file.split("/"));
     await writeFile(target, combined, { flag: "wx", mode: 0o600 });
@@ -147,7 +147,8 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     throw new TypeError("Translator emitted an unsupported APK link plan");
   }
 
-  const dispatch = await bundleFunctions(translated, code, functions);
+  const reservationWindow = BigInt(plan.guestMemoryBase ?? 0) === 0x6ffff00000n;
+  const dispatch = await bundleFunctions(translated, code, functions, reservationWindow);
 
   let copiedLibraries = 0;
   const seenLibraries = new Set();
@@ -287,6 +288,7 @@ export async function assembleHarnessPayload(translatedDirectory, extractedDirec
     androidResourcesRoot: copiedAndroidResources ? "assets/android-resources/" : null,
     root: plan.root,
     guestMemoryBase: plan.guestMemoryBase,
+    reservationWindow,
     sharedMemory: true,
     libraries: runtimeLibraries,
     dispatchManifest: "eaglerrock-dispatch-manifest.json",

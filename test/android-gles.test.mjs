@@ -419,16 +419,18 @@ test("rejects reversed GLES glDrawRangeElements bounds",()=>{
   const gl={drawElements:(...args)=>calls.push(args)};
   host.androidEglRuntime={currentContext:1n,contexts:new Map([[1n,{gl}]])};
   const addresses=new Map([["glDrawRangeElements",0xda00n],["glGetError",0xda08n]]);
-  registerAndroidGlesImports(host,addresses);
+  const {runtime}=registerAndroidGlesImports(host,addresses);
   const invoke=(name,args)=>{
     args.forEach((value,index)=>host.setX(index,value));
     host.imports.get(addresses.get(name))(host);
     return host.getX(0);
   };
   invoke("glDrawRangeElements",[4,10,9,3,0x1403,0]);
+  assert.equal(runtime.drawCalls,0);
   assert.equal(calls.length,0);
   assert.equal(invoke("glGetError",[]),0x0501n);
   invoke("glDrawRangeElements",[4,9,10,3,0x1403,0]);
+  assert.equal(runtime.drawCalls,1);
   assert.deepEqual(calls,[[4,3,0x1403,0]]);
 });
 
@@ -473,6 +475,7 @@ test("supports GLES 3 vertex arrays, instanced draws, vector uniforms, and frame
   const view=new DataView(host.memory.buffer);
   view.setUint32(Number(drawBuffers),0x8ce0,true);view.setUint32(Number(drawBuffers)+4,0x8ce1,true);
   invoke("glDrawBuffers",[2,drawBuffers]);
+  assert.equal(runtime.drawCalls,2);
   const extensionPointer=invoke("glGetStringi",[0x1f03,0]);
   assert.equal(new TextDecoder().decode(host.readGuest(extensionPointer,26)),"GL_EXT_color_buffer_float\0");
   assert.ok(calls.some(call=>call[0]==="drawArraysInstanced"&&call[4]===3));

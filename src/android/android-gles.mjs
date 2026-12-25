@@ -604,7 +604,6 @@ export class AndroidGlesRuntime {
             __glesTrace(name, detail);
           }
           fn(guest);
-          if (name.startsWith("glDraw") && name !== "glDrawBuffers" && this.gl) this.drawCalls++;
         }catch{this.fail(GL.INVALID_VALUE);setReturn(guest,0n);}finally{this.saveContextState();}};
     };
     const arg=(g,n)=>g.getX(n);
@@ -768,8 +767,15 @@ export class AndroidGlesRuntime {
     add("glEnableVertexAttribArray",g=>this.requireGl()?.enableVertexAttribArray(u32(arg(g,0))));
     add("glDisableVertexAttribArray",g=>this.requireGl()?.disableVertexAttribArray(u32(arg(g,0))));
     add("glVertexAttribPointer",g=>this.requireGl()?.vertexAttribPointer(u32(arg(g,0)),i32(arg(g,1)),u32(arg(g,2)),!!arg(g,3),i32(arg(g,4)),safeGuestOffset(arg(g,5))));
-    add("glDrawArrays",g=>this.requireGl()?.drawArrays(u32(arg(g,0)),i32(arg(g,1)),i32(arg(g,2))));
-    add("glDrawElements",g=>this.requireGl()?.drawElements(u32(arg(g,0)),i32(arg(g,1)),u32(arg(g,2)),safeGuestOffset(arg(g,3))));
+    const draw = (method, ...args) => {
+      const gl = this.requireGl();
+      if (!gl) return;
+      gl[method](...args);
+      const count = method.startsWith("drawArrays") ? args[2] : args[1];
+      if (count > 0 && (!method.endsWith("Instanced") || args.at(-1) > 0)) this.drawCalls++;
+    };
+    add("glDrawArrays",g=>draw("drawArrays",u32(arg(g,0)),i32(arg(g,1)),i32(arg(g,2))));
+    add("glDrawElements",g=>draw("drawElements",u32(arg(g,0)),i32(arg(g,1)),u32(arg(g,2)),safeGuestOffset(arg(g,3))));
     add("glGenTextures",g=>{const n=i32(arg(g,0));if(n<0||n>65536)throw new RangeError("invalid texture count");const gl=this.requireGl();if(!gl)return;for(let i=0;i<n;i++){const object=gl.createTexture();if(!object){this.fail(GL.OUT_OF_MEMORY);return;}const id=this.id();this.textures.set(id,object);writeI32(this.host,arg(g,1)+BigInt(i*4),id);}});
     add("glBindTexture",g=>{const gl=this.requireGl(),id=u32(arg(g,1));if(!gl)return;if(id!==0&&!this.textures.has(id)){this.fail();return;}gl.bindTexture(u32(arg(g,0)),id===0?null:this.textures.get(id));});
     add("glDeleteTextures",g=>{const n=i32(arg(g,0));if(n<0||n>65536)throw new RangeError("invalid texture count");const gl=this.requireGl();if(!gl)return;for(let i=0;i<n;i++){const id=u32(new DataView(this.host.readGuest(arg(g,1)+BigInt(i*4),4).buffer).getUint32(0,true));const object=this.textures.get(id);if(object){gl.deleteTexture(object);this.textures.delete(id);}}});
@@ -987,14 +993,14 @@ export class AndroidGlesRuntime {
     });
     add("glIsVertexArray",g=>{const gl=this.requireGl(),id=u32(arg(g,0));ret(g,gl&&id!==0&&this.vertexArrays.has(id)&&gl.isVertexArray(this.vertexArrays.get(id))?1:0);});
     add("glVertexAttribDivisor",g=>this.requireGl()?.vertexAttribDivisor(u32(arg(g,0)),u32(arg(g,1))));
-    add("glDrawArraysInstanced",g=>this.requireGl()?.drawArraysInstanced(
+    add("glDrawArraysInstanced",g=>draw("drawArraysInstanced",
       u32(arg(g,0)),i32(arg(g,1)),i32(arg(g,2)),i32(arg(g,3))));
-    add("glDrawElementsInstanced",g=>this.requireGl()?.drawElementsInstanced(
+    add("glDrawElementsInstanced",g=>draw("drawElementsInstanced",
       u32(arg(g,0)),i32(arg(g,1)),u32(arg(g,2)),safeGuestOffset(arg(g,3)),i32(arg(g,4))));
     add("glDrawRangeElements",g=>{
       const start=u32(arg(g,1)),end=u32(arg(g,2));
       if(end<start){this.fail(GL.INVALID_VALUE);return;}
-      this.requireGl()?.drawElements(
+      draw("drawElements",
         u32(arg(g,0)),i32(arg(g,3)),u32(arg(g,4)),safeGuestOffset(arg(g,5)));
     });
     add("glUniform2fv",g=>this.uniform(i32(arg(g,0)),"uniform2fv",

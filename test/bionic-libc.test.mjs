@@ -2,6 +2,59 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { registerBionicLibcImports } from "../src/android/bionic-libc.mjs";
 
+function libcFixture() {
+  const handlers = {};
+  const runtime = { registerImport(address, handler, name) { handlers[name] = handler; } };
+  registerBionicLibcImports(runtime, ["atoi", "strtof", "ldiv", "socket"].map((name, i) =>
+    ({ name, address: 0x1000 + 4 * i })));
+  const regs = [0x2000n, 0x3000n];
+  const writes = new Map();
+  const guest = {
+    getX: index => regs[index],
+    setX(index, value) { regs[index] = value; },
+    setV(index, value) {
+      assert.equal(index, 0);
+      const bits = new DataView(new ArrayBuffer(4));
+      bits.setUint32(0, Number(value), true);
+      this.f = bits.getFloat32(0, true);
+    },
+    getTpidrEl0: () => 0x4000n,
+    readCString() { return this.input; },
+    writeGuest(addr, data) { writes.set(addr, new DataView(Uint8Array.from(data).buffer)); }
+  };
+  return { handlers, guest, regs, writes };
+}
+
+test("strtof returns a float in S0 and reports the end of the parsed prefix", () => {
+  const { handlers, guest, writes } = libcFixture();
+  for (const [input, expected, length] of [
+    [" -1.25e2px", -125, 8], ["+0x1.8p+1!", 3, 9], [" .5", 0.5, 3], [" ??", 0, 0]
+  ]) {
+    guest.input = input;
+    handlers.strtof(guest);
+    assert.equal(guest.f, expected);
+    assert.equal(writes.get(0x3000n).getBigUint64(0, true), 0x2000n + BigInt(length));
+  }
+});
+
+test("atoi and ldiv preserve signed values and use the AArch64 return registers", () => {
+  const { handlers, guest, regs } = libcFixture();
+  guest.input = " -17px";
+  handlers.atoi(guest);
+  assert.equal(BigInt.asIntN(32, regs[0]), -17n);
+  regs[0] = BigInt.asUintN(64, -17n);
+  regs[1] = 5n;
+  handlers.ldiv(guest);
+  assert.deepEqual(regs.map(v => BigInt.asIntN(64, v)), [-3n, -2n]);
+});
+
+test("unavailable sockets fail with ENOSYS instead of returning fd zero", () => {
+  const { handlers, guest, regs, writes } = libcFixture();
+  handlers.socket(guest);
+  assert.equal(BigInt.asIntN(32, regs[0]), -1n);
+  assert.equal(writes.get(0x4100n).getInt32(0, true), 38);
+});
+
 function createPhdr(overrides) {
   return { type: 1, flags: 5, fileOffset: 0, virtualAddress: 0, fileSize: 0, memorySize: 0, alignment: 0x1000, ...overrides };
 }

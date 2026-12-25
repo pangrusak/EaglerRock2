@@ -249,6 +249,9 @@ export function loadElfLibrarySet({
   }
 
   const initializationOrder = scope.initializationOrder.map(name => loaded.get(name));
+  // Packaged images need no live symbol resolver. Keeping the scope in a
+  // closure would retain every source ELF and the full linker symbol index.
+  const resolve = relocationsAlreadyApplied ? null : scope.resolve;
   const finalizationOrder = initializationOrder.slice().reverse();
   let initializersState = "not-started";
   let finalizersStarted = false;
@@ -265,7 +268,7 @@ export function loadElfLibrarySet({
     relocationReports: Object.freeze(relocationReports),
     resolveSymbol(name, requester = null) {
       if (relocationsAlreadyApplied) throw new Error("Symbol lookup is not exposed for pre-relocated ELF images");
-      const resolved = scope.resolve(name, requester);
+      const resolved = resolve(name, requester);
       return resolved ? resolved.address : null;
     },
     runInitializers(invokeGuest) {

@@ -156,6 +156,48 @@ export function registerBionicLibcImports(runtime, importStubs, options = {}) {
   }
 
   const handlers = {
+    ldiv(guest) {
+      const n = BigInt.asIntN(64, guest.getX(0));
+      const d = BigInt.asIntN(64, guest.getX(1));
+      // AArch64 returns both long fields of ldiv_t in general registers.
+      const quotient = d === 0n ? 0n : n / d;
+      guest.setX(0, BigInt.asUintN(64, quotient));
+      guest.setX(1, BigInt.asUintN(64, n - quotient * d));
+    },
+    socket(guest) {
+      // No browser transport for POSIX sockets. A zero result would give
+      // callers a valid-looking descriptor referring to stdin.
+      setErrno(guest, ENOSYS);
+      guest.setX(0, 0xffffffffn);
+    },
+    atoi(guest) {
+      const prefix = /^[\t-\r ]*([+-]?\d+)/.exec(guest.readCString(guest.getX(0)));
+      guest.setX(0, BigInt.asUintN(32, BigInt(prefix?.[1] ?? 0)));
+    },
+    strtof(guest) {
+      const start = guest.getX(0), end = guest.getX(1);
+      const match = /^[\t-\r ]*([+-]?)(inf(?:inity)?|nan(?:\(\w*\))?|0x(?:[\da-f]+\.?[\da-f]*|\.[\da-f]+)(?:p[+-]?\d+)?|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)/i.exec(guest.readCString(start));
+      if (end !== 0n) {
+        const pointer = new DataView(new ArrayBuffer(8));
+        pointer.setBigUint64(0, start + BigInt(match?.[0].length ?? 0), true);
+        guest.writeGuest(end, new Uint8Array(pointer.buffer));
+      }
+      if (!match) return retF32(guest, 0);
+      const token = match[2].toLowerCase();
+      let value;
+      if (token.startsWith("inf")) value = Infinity;
+      else if (token.startsWith("nan")) value = NaN;
+      else if (token.startsWith("0x")) {
+        const [digits, exponent = "0"] = token.slice(2).split("p");
+        const fraction = digits.includes(".") ? digits.length - digits.indexOf(".") - 1 : 0;
+        value = parseInt(digits.replace(".", ""), 16) * 2 ** (Number(exponent) - 4 * fraction);
+      } else value = Number(token);
+      const result = Math.fround(match[1] === "-" ? -value : value);
+      if (!/^(inf|nan)/.test(token) && (!Number.isFinite(result) || (result === 0 && value !== 0))) {
+        setErrno(guest, 34);
+      }
+      retF32(guest, result);
+    },
     strerror(guest) {
       const thread = guest.getTpidrEl0?.() ?? 0n;
       if (!errorBuffers.has(thread)) {
@@ -176,6 +218,27 @@ export function registerBionicLibcImports(runtime, importStubs, options = {}) {
       const flags = Number(guest.getX(3));
       const fd = BigInt.asIntN(64, guest.getX(4));
       const offset = guest.getX(5);
+      const window = runtime.guestMemory?.reservationWindow;
+      if (length >= 64 * 1024 * 1024) {
+        options.logFileOutput?.(4, "[mmap] length=" + length + " hint=0x" + guest.getX(0).toString(16)
+          + " prot=" + guest.getX(2) + " flags=0x" + flags.toString(16)
+          + " used=" + runtime.guestMemory?.usedBytes + " lr=0x" + guest.getX(30).toString(16));
+      }
+      if (window && (flags & 0x20) && (flags & 0x10) && window.contains(guest.getX(0))) {
+        try {
+          if (guest.getX(2) === 0n || window.commit(guest.getX(0), length)) return;
+        } catch (error) { options.logFileOutput?.(5, "[mmap] " + error.message); }
+        setErrno(guest, ENOMEM);
+        guest.setX(0, MAP_FAILED);
+        return;
+      }
+      if (window && (flags & 0x20) && !(flags & 0x10) && guest.getX(2) === 0n && length > MAX_MMAP_BYTES) {
+        const address = window.reserve(length);
+        if (address !== null) {
+          guest.setX(0, address);
+          return;
+        }
+      }
       if (!Number.isSafeInteger(length) || length <= 0 || length > MAX_MMAP_BYTES
           || (fd !== -1n && (flags & 0x20) === 0) || ((flags & 0x20) === 0 && offset !== 0n)) {
         setErrno(guest, EINVAL);
@@ -191,7 +254,8 @@ export function registerBionicLibcImports(runtime, importStubs, options = {}) {
           return;
         }
         guest.setX(0, BigInt(allocated));
-      } catch {
+      } catch (error) {
+        options.logFileOutput?.(5, "[mmap] failed length=" + length + " " + error.message);
         setErrno(guest, ENOMEM);
         guest.setX(0, MAP_FAILED);
       }
@@ -200,6 +264,17 @@ export function registerBionicLibcImports(runtime, importStubs, options = {}) {
       guest.setX(0, 0n);
     },
     mprotect(guest) {
+      const window = runtime.guestMemory?.reservationWindow;
+      if (window?.contains(guest.getX(0)) && guest.getX(2) !== 0n) {
+        try {
+          if (!window.commit(guest.getX(0), Number(guest.getX(1)))) throw new RangeError("Invalid guest commit");
+        } catch (error) {
+          options.logFileOutput?.(5, "[mprotect] " + error.message);
+          setErrno(guest, ENOMEM);
+          guest.setX(0, 0xffffffffn);
+          return;
+        }
+      }
       guest.setX(0, 0n);
     },
     madvise(guest) {

@@ -288,7 +288,10 @@ export function registerAndroidJavaFramework(host, {
     "com/google/androidgamesdk/GameActivity",
     "com/mojang/minecraftpe/MainActivity"
   ];
+  let applicationClassLoader;
   for (const context of contextClasses) {
+    register(host, context, "getClassLoader", "()Ljava/lang/ClassLoader;",
+      () => applicationClassLoader ??= host.jniRuntime.createJavaObject("java/lang/ClassLoader"), false);
     register(host, context, "getPackageName", "()Ljava/lang/String;",
       () => host.jniRuntime.createJavaString(packageName), false);
     register(host, context, "getPackageManager", "()Landroid/content/pm/PackageManager;",

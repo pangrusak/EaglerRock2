@@ -1,4 +1,5 @@
 import { chromium } from "playwright";
+import { writeFile } from "node:fs/promises";
 
 const port = Number(process.env.PORT ?? 8080);
 const timeout = Number(process.env.VERIFY_TIMEOUT_MS ?? 1200000);
@@ -7,11 +8,43 @@ if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new RangeError("Invali
 const browser = await chromium.launch({ headless: true, args: ["--enable-unsafe-swiftshader"] });
 const page = await browser.newPage();
 
+if (process.env.VERIFY_THREADS === "1") {
+  await page.addInitScript(() => {
+    // Sample from a separate worker so a long synchronous WASM call is visible.
+    const worker = new Worker(URL.createObjectURL(new Blob([`
+      let state;
+      onmessage = event => { state = event.data; };
+      setInterval(() => {
+        if (!state) return;
+        const view = new DataView(state.memory.buffer);
+        const hex = (ptr, offset) => view.getBigUint64(ptr + offset, true).toString(16);
+        console.log("[web] sample age=" + (Date.now()-state.at) + "ms draws=" + state.draws +
+          " threads=" + state.total + " " + state.threads.map(([id,ptr,status,stack]) =>
+            id + ":" + status + " pc=" + hex(ptr,256) + " lr=" + hex(ptr,240) +
+            " x0=" + hex(ptr,0) + " stack=" + stack).join(" | "));
+      }, 10000);
+    `], { type: "text/javascript" })));
+    setInterval(() => {
+      const rt = globalThis.__runtime;
+      if (!rt) return;
+      const threads = [...rt.getThreads()];
+      worker.postMessage({
+        memory: rt.runtime.memory, at: Date.now(), draws: rt.androidGlesRuntime?.drawCalls,
+        total: threads.length,
+        threads: threads.filter(([id,t]) => id === 2 || !t.blockReason && t.status !== "exited")
+          .map(([id,t]) => [id, Number(t.statePointer), t.blockReason ?? t.status,
+            t.callStack?.slice(-4).map(frame => frame.returnSite?.toString(16)).join("/")])
+      });
+    }, 1000);
+  });
+}
+
 const logs = [];
 page.on("console", (msg) => {
   const text = msg.text();
   logs.push({ type: msg.type(), text });
-  if (text.startsWith("[guest]") || text.startsWith("[web]") || text.startsWith("[warning]") || text.startsWith("[error]")) {
+  if (/^\[(guest|web|warning|error|scheduler|dispatcher|skipped-function|GLES-TRACE)\]/.test(text)
+      || text.startsWith("Fatal")) {
     console.log(`[PAGE][${msg.type()}] ${text}`);
   }
 });
@@ -22,7 +55,7 @@ page.on("pageerror", (err) => {
 
 try {
   console.log(`[browser-verify] Navigating to http://localhost:${port}/`);
-  const response = await page.goto(`http://localhost:${port}/`, { waitUntil: "domcontentloaded", timeout: 30000 });
+  const response = await page.goto(`http://localhost:${port}/?gles&capture`, { waitUntil: "domcontentloaded", timeout: 30000 });
   console.log(`[browser-verify] Main response status: ${response?.status()}`);
 
   const sabAvailable = await page.evaluate(() => typeof SharedArrayBuffer !== "undefined");
@@ -37,7 +70,14 @@ try {
       return false;
     }, null, { timeout });
     verified = await outcome.jsonValue() === "drawn";
-    if (verified) await page.locator("#game").screenshot({ path: "build/android/guest-frame.png" });
+    if (verified) {
+      const frames = await page.evaluate(() => globalThis.__guestFrames);
+      if (frames?.length !== 3) throw new Error("Missing consecutive canvas captures");
+      for (const [index, url] of frames.entries()) {
+        await writeFile(`build/android/guest-frame-${index + 1}.png`, Buffer.from(url.split(",")[1], "base64"));
+      }
+      await page.locator("#game").screenshot({ path: "build/android/guest-frame.png" });
+    }
   } catch (e) {
     if (e.name !== "TimeoutError") throw e;
     verified = false;

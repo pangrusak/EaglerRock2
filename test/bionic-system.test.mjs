@@ -18,6 +18,7 @@ test("reports deterministic process, page, and uname information",async()=>{
   mapper.setTpidrEl0(base);
   const stubs=[["getpid",0x7000003000n],["getpagesize",0x7000003004n],["uname",0x7000003008n],["gethostname",0x700000300cn],["sysconf",0x7000003010n],["__android_log_write",0x7000003020n],["__android_log_print",0x7000003024n],["__android_log_buf_write",0x7000003028n],["__android_log_is_loggable",0x700000302cn],["__android_log_set_minimum_priority",0x7000003030n],["__android_log_get_minimum_priority",0x7000003034n]]
     .map(([name,address])=>({name,address:"0x"+address.toString(16)}));
+  stubs.push({name:"__android_log_vprint",address:"0x7000003038"});
   const logs=[];
   const report=registerBionicSystemImports(runtime,stubs,{hostname:"er2-test",monotonicNow:()=>1234.5,realtimeNow:()=>1700000000123,onLog:entry=>logs.push(entry)});
   assert.equal(report.registered.length,stubs.length);
@@ -40,6 +41,16 @@ test("reports deterministic process, page, and uname information",async()=>{
   assert.deepEqual(logs.map(entry=>[entry.priority,entry.tag,entry.message]),[
     [4,"Game","ready"],[5,"Game","Bedrock:42/1234"],[6,"Game","ready"]
   ]);
+  const va = new DataView(new ArrayBuffer(56));
+  va.setBigUint64(0, base + 800n + 48n, true);
+  va.setBigUint64(8, base + 800n + 48n, true);
+  va.setInt32(24, -16, true);
+  va.setBigUint64(32, word, true);
+  va.setBigUint64(40, 42n, true);
+  va.setBigUint64(48, 0x1234n, true);
+  mapper.writeGuest(base + 800n, new Uint8Array(va.buffer));
+  await runtime.invokeGuest(0x7000003038n,{args:[5n,tag,format,base+800n]});
+  assert.equal(logs.at(-1).message,"Bedrock:42/1234");
   assert.equal((await runtime.invokeGuest(0x700000302cn,{args:[5n,tag,0n]})).x0,1n);
   assert.equal((await runtime.invokeGuest(0x7000003030n,{args:[6n]})).x0,2n);
   assert.equal((await runtime.invokeGuest(0x7000003034n)).x0,6n);

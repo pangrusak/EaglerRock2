@@ -14,6 +14,7 @@
     "build:harness-pak": "node scripts/build-harness-pak.mjs",
     "build:pak": "node scripts/build-pak.mjs",
     "serve:web": "node scripts/serve-web.mjs",
+    "serve:translated": "node --max-old-space-size=192 scripts/serve-web.mjs --translated",
     "serve:harness": "python harness/eaglerrock/server.py",
     "refresh:runtime": "node scripts/refresh-runtime.mjs"
   },

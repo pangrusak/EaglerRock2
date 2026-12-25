@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { combineWasmFunctionModules } from "../src/wasm/function-module-bundler.mjs";
+import { createGuestMemoryMapper } from "../src/runtime/guest-memory.mjs";
+import { registerBionicLibcImports } from "../src/android/bionic-libc.mjs";
 
 function uleb(value) {
   const bytes = [];
@@ -36,7 +38,7 @@ function section(id, payload) {
   return [id, ...uleb(payload.length), ...payload];
 }
 
-function singleFunctionModule(value, sharedMemory = false, entryAddress = 0x7000001000n) {
+function singleFunctionModule(value, sharedMemory = false, entryAddress = 0x7000001000n, customBody = null) {
   const module = [0, 97, 115, 109, 1, 0, 0, 0];
   module.push(...section(1, [1, 0x60, 1, 0x7f, 0]));
   const imports = [
@@ -48,7 +50,7 @@ function singleFunctionModule(value, sharedMemory = false, entryAddress = 0x7000
   module.push(...section(7, [
     2, ...name("memory"), 2, 0, ...name("run"), 0, 0
   ]));
-  const body = [
+  const body = customBody ?? [
     0, // no locals
     0x20, 0, 0x41, ...sleb(256), 0x6a, 0x29, 3, 0, // load PC
     0x50, 0x04, 0x40, // if PC == 0
@@ -64,6 +66,42 @@ function singleFunctionModule(value, sharedMemory = false, entryAddress = 0x7000
   module.push(...section(10, [1, ...uleb(body.length), ...body]));
   return Uint8Array.from(module);
 }
+
+test("AArch64 loads and host accesses agree on sparse and linear guest pages", async () => {
+  const memory = new WebAssembly.Memory({ initial: 16, maximum: 64, shared: true });
+  const base = 0x6ffff00000n;
+  const guestMemory = createGuestMemoryMapper({memory, maximumBytes: 64*65536,
+    linearBaseGuestAddress: base, reservationWindow: true});
+  const handlers = {};
+  const runtime = { guestMemory, registerImport(addr, fn, name) { handlers[name] = fn; } };
+  registerBionicLibcImports(runtime, [{name:"mmap",address:4},{name:"mprotect",address:8}]);
+  const regs = [0n,0x1fffff000n,0n,0x22n,-1n,0n];
+  const guest = {getX: i => regs[i], setX(i,v) { regs[i] = v; }};
+  handlers.mmap(guest);
+  assert.equal(regs[0],0x7100000000n);
+  assert.equal(memory.buffer.byteLength,16*65536);
+  const high = regs[0]+0xfffe0000n;
+  const low = guestMemory.allocateRuntime(4096);
+  regs.splice(0,3,high,4096n,3n);
+  handlers.mprotect(guest);
+  assert.equal(regs[0],0n);
+  const body = [1,3,0x7e, 0x20,0, 0x20,0,0x29,3,0,
+    0x21,3,0x20,3,0x20,0,0x41,...sleb(272),0x6a,0x29,3,0,0x7d,0xa7,
+    0x2d,0,0,0x36,2,8,0x0b];
+  const bytes = singleFunctionModule(0,true,0n,body);
+  const combined = combineWasmFunctionModules([{bytes,start:4n,end:8n}],{reservationWindow:true});
+  const {instance} = await WebAssembly.instantiate(combined,{env:{memory}});
+  const view = new DataView(memory.buffer);
+  view.setBigUint64(272,base,true);
+  for (const [address,value] of [[low+8n,7],[high+8n,92]]) {
+    guestMemory.writeGuest(address,Uint8Array.of(value));
+    view.setBigUint64(0,address,true);
+    instance.exports.run(0);
+    assert.equal(view.getUint32(8,true),value);
+  }
+  view.setBigUint64(0,high-65536n,true);
+  assert.throws(()=>instance.exports.run(0),WebAssembly.RuntimeError);
+});
 
 test("combines function modules and dispatches by guest PC", async () => {
   const combined = combineWasmFunctionModules([

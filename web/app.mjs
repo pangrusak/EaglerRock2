@@ -29,7 +29,22 @@ function hashCanvasPixels(glCtx) {
   const h = glCtx.drawingBufferHeight;
   if (w === 0 || h === 0) return null;
   const pixels = new Uint8Array(w * h * 4);
-  glCtx.readPixels(0, 0, w, h, glCtx.RGBA, glCtx.UNSIGNED_BYTE, pixels);
+  // A guest may leave a texture framebuffer or a pack buffer bound at swap.
+  // Only the default framebuffer is actually presented to the canvas.
+  const fbo = glCtx.getParameter(glCtx.READ_FRAMEBUFFER_BINDING);
+  const pack = glCtx.getParameter(glCtx.PIXEL_PACK_BUFFER_BINDING);
+  const params = [glCtx.PACK_ALIGNMENT, glCtx.PACK_ROW_LENGTH, glCtx.PACK_SKIP_PIXELS, glCtx.PACK_SKIP_ROWS];
+  const saved = params.map(param => glCtx.getParameter(param));
+  try {
+    glCtx.bindFramebuffer(glCtx.READ_FRAMEBUFFER, null);
+    glCtx.bindBuffer(glCtx.PIXEL_PACK_BUFFER, null);
+    params.forEach((param, i) => glCtx.pixelStorei(param, i === 0 ? 1 : 0));
+    glCtx.readPixels(0, 0, w, h, glCtx.RGBA, glCtx.UNSIGNED_BYTE, pixels);
+  } finally {
+    params.forEach((param, i) => glCtx.pixelStorei(param, saved[i]));
+    glCtx.bindBuffer(glCtx.PIXEL_PACK_BUFFER, pack);
+    glCtx.bindFramebuffer(glCtx.READ_FRAMEBUFFER, fbo);
+  }
   const colors = new Uint32Array(pixels.buffer);
   let hash = 2166136261, varied = false;
   for (const color of colors) {
@@ -78,10 +93,15 @@ async function main() {
     surfaceHeight: 540,
     logFileOutput: (level, message) => console.log("[guest]", message),
     maxGuestDispatches: 10000000,
-    maximumCachedBatches: 256,
+    maximumCachedBatches: 192,
+    maximumMemoryPages: 20480,
   });
 
   const egl = runtime.androidEglRuntime;
+  // One guest frame may span many browser paints while loading WASM batches.
+  egl.webglAttributes.preserveDrawingBuffer = true;
+  const capture = new URLSearchParams(location.search).has("capture");
+  if (capture) globalThis.__guestFrames = [];
   let lastDrawCount = 0, consecutive = 0, presents = 0;
   egl.onPresent = () => {
     const draws = runtime.androidGlesRuntime.drawCalls;
@@ -93,6 +113,10 @@ async function main() {
       log("FIRST_FRAME_PRESENTED guest swap #" + presents + " hash=" + hash);
     }
     canvas.dataset.consecutiveDraws = String(consecutive);
+    if (capture && !canvas.dataset.threeDrawnFrames) {
+      if (hash) globalThis.__guestFrames.push(canvas.toDataURL("image/png"));
+      else globalThis.__guestFrames.length = 0;
+    }
     if (consecutive === 3) canvas.dataset.threeDrawnFrames = "true";
     if (presents <= 10 || presents % 60 === 0 || consecutive === 3) {
       log("Guest swap #" + presents + " draws=" + (draws - lastDrawCount) + " hash=" + hash
@@ -102,7 +126,8 @@ async function main() {
   };
 
   globalThis.__runtime = runtime;
-  globalThis.__glesTrace = new URLSearchParams(location.search).has("trace");
+  const query = new URLSearchParams(location.search);
+  globalThis.__glesTrace = query.has("gles") || query.has("trace");
   log("Runtime created. stats: " + JSON.stringify(runtime.stats()));
   if (new URLSearchParams(globalThis.location?.search ?? "").has("trace")) {
     const G3 = 0x70141798e8n;
@@ -133,7 +158,8 @@ async function main() {
   log("Launching GameActivity...");
   // Keep delivering vsync while an asynchronous looper poll is suspended.
   function tick() {
-    runtime.signalVsync(7n);
+    // Wake a sleeping looper without marking the GameActivity pipe readable.
+    runtime.signalVsync();
     requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);

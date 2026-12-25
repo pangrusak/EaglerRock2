@@ -70,6 +70,8 @@ export function createWasmFunctionDispatcher({
       + " lr=0x" + lr.toString(16) + " " + fn.failure);
   }
   const cache = new Map();
+  let cachedSourceBytes = 0;
+  const maxSourceBytes = 16 * 1024 * 1024;
   const inflight = new Map();
   const functionOverrides = new Map();
   let cacheHits = 0;
@@ -88,11 +90,11 @@ export function createWasmFunctionDispatcher({
 
   const getInstance = async batch => {
     if (cache.has(batch.index)) {
-      const instance = cache.get(batch.index);
+      const entry = cache.get(batch.index);
       cache.delete(batch.index);
-      cache.set(batch.index, instance);
+      cache.set(batch.index, entry);
       cacheHits++;
-      return instance;
+      return entry.instance;
     }
     if (inflight.has(batch.index)) return inflight.get(batch.index);
 
@@ -111,9 +113,14 @@ export function createWasmFunctionDispatcher({
       if (instance.exports.memory !== memory || typeof instance.exports.run !== "function") {
         throw new TypeError("WASM batch has an incompatible EaglerRock runtime ABI: " + batch.file);
       }
-      cache.set(batch.index, instance);
+      cache.set(batch.index, { instance, bytes: bytes.byteLength });
+      cachedSourceBytes += bytes.byteLength;
       loads++;
-      while (cache.size > maxCachedBatches) cache.delete(cache.keys().next().value);
+      while (cache.size > maxCachedBatches || (cache.size > 1 && cachedSourceBytes > maxSourceBytes)) {
+        const oldest = cache.keys().next().value;
+        cachedSourceBytes -= cache.get(oldest).bytes;
+        cache.delete(oldest);
+      }
       return instance;
     })();
     inflight.set(batch.index, pending);
@@ -871,7 +878,7 @@ export function createWasmFunctionDispatcher({
   return Object.freeze({
     run,
     registerFunctionOverride,
-    clear() { cache.clear(); },
+    clear() { cache.clear(); cachedSourceBytes = 0; },
     stats() { return { cachedBatches: cache.size, loadingBatches: inflight.size, cacheHits, loads, functionOverrides: functionOverrides.size, trapRecoveries, stalledSyntheticTotal }; },
     batchCount: batches.length
   });

@@ -40,8 +40,10 @@ createServer(async (request, response) => {
       response.writeHead(403).end("Forbidden");
       return;
     }
-    const bytes = live && pathname.startsWith("/payload/")
-      ? await live(pathname.slice("/payload/".length)) : null;
+    const key = live && pathname.startsWith("/payload/") ? pathname.slice("/payload/".length) : null;
+    const local = key && live.localFile(key);
+    if (local) filename = local;
+    const bytes = key && !local ? await live(key) : null;
     const metadata = bytes ? { size: bytes.length, isFile: () => true } : await stat(filename);
     if (!metadata.isFile()) throw Object.assign(new Error("Not found"), { code: "ENOENT" });
     response.writeHead(200, {

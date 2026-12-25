@@ -10,6 +10,8 @@
  * while removing hundreds of thousands of WebAssembly.Instance objects.
  */
 
+import { TABLE_OFFSET, WINDOW_START } from "../runtime/reservation-window.mjs";
+
 function readUleb(bytes, cursor) {
   let value = 0;
   let shift = 0;
@@ -153,7 +155,7 @@ function parseFunctionModule(input) {
     if (end > bytes.length) throw new RangeError("Truncated WASM section");
     if (id !== 0) {
       if (sections.has(id)) throw new TypeError("Duplicate WASM section " + id);
-      sections.set(id, bytes.slice(cursor.offset, end));
+      sections.set(id, bytes.subarray(cursor.offset, end));
     }
     cursor.offset = end;
   }
@@ -225,7 +227,7 @@ function parseFunctionModule(input) {
     const bodySize = readUleb(code, codeCursor);
     const bodyEnd = codeCursor.offset + bodySize;
     if (bodyEnd > code.length) throw new RangeError("Truncated WASM function body");
-    bodies.push(code.slice(codeCursor.offset, bodyEnd));
+    bodies.push(code.subarray(codeCursor.offset, bodyEnd));
     codeCursor.offset = bodyEnd;
   }
   if (codeCursor.offset !== code.length) throw new RangeError("Trailing bytes in WASM code section");
@@ -289,7 +291,7 @@ function makeDispatcherBody(ranges) {
  * Combine compatible one-function EaglerRock modules.
  * @param {{bytes: Uint8Array, start: bigint|string|number, end: bigint|string|number}[]} modules
  */
-export function combineWasmFunctionModules(modules) {
+export function combineWasmFunctionModules(modules, { reservationWindow = false } = {}) {
   if (!Array.isArray(modules) || modules.length === 0) {
     throw new TypeError("At least one WASM function module is required");
   }
@@ -362,16 +364,62 @@ export function combineWasmFunctionModules(modules) {
   writeUleb(exportSection, totalFunctions);
   section(output, 7, exportSection);
 
-  const codeSection = [];
-  writeUleb(codeSection, totalFunctions + 1);
-  for (const body of [...runBodies, ...helperBodies]) {
-    writeUleb(codeSection, body.length);
-    appendBytes(codeSection, body);
+  // Keep large bodies in byte buffers. Building two intermediate JS arrays
+  // of numbers can exhaust the heap on a single multi-megabyte translation.
+  const count = [];
+  writeUleb(count, totalFunctions + 1);
+  const chunks = [count];
+  let codeLength = count.length;
+  for (const original of [...runBodies, ...helperBodies, makeDispatcherBody(ranges)]) {
+    const body = reservationWindow && original instanceof Uint8Array ? relocateAddressLoads(original) : original;
+    const length = [];
+    writeUleb(length, body.length);
+    chunks.push(length, body);
+    codeLength += length.length + body.length;
   }
-  const dispatcher = makeDispatcherBody(ranges);
-  writeUleb(codeSection, dispatcher.length);
-  appendBytes(codeSection, dispatcher);
-  section(output, 10, codeSection);
+  output.push(10);
+  writeUleb(output, codeLength);
+  const bytes = new Uint8Array(output.length + codeLength);
+  bytes.set(output);
+  let cursor = output.length;
+  for (const chunk of chunks) {
+    bytes.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+  return bytes;
+}
 
-  return Uint8Array.from(output);
+// Relocate the exact wrapAddress sequence emitted by Aarch64WasmEmitter.
+// This lets existing translated modules use a second virtual address range
+// without changing the ABI or regenerating their AArch64 instruction bodies.
+const wrap = Uint8Array.of(0x21,3, 0x20,3, 0x20,0, 0x41,0x90,2, 0x6a, 0x29,3,0, 0x7d,0xa7);
+const relocated = [0x21,3, 0x20,3, 0x42,32, 0x88, 0x42]; // address >> 32
+writeSleb(relocated, WINDOW_START >> 32n);
+relocated.push(0x51, 0x04,0x7f, // i64.eq, if result i32
+  0x20,3, 0xa7, 0x41,16, 0x76, 0x41,2, 0x74, // page index * 4
+  0x28,2);
+writeUleb(relocated, TABLE_OFFSET);
+relocated.push(0x20,3, 0xa7, 0x41);
+writeSleb(relocated, 65535);
+relocated.push(0x71, 0x6a, 0x05, ...wrap.slice(2), 0x0b); // add in-page offset, else normal translation
+
+function relocateAddressLoads(body) {
+  const sites = [];
+  for (let i = body.indexOf(wrap[0]); i !== -1; i = body.indexOf(wrap[0], i + 1)) {
+    if (body[i + 1] !== 3 || !wrap.every((b, j) => body[i + j] === b)) continue;
+    sites.push(i);
+    i += wrap.length - 1;
+  }
+  if (!sites.length) return body;
+  const out = new Uint8Array(body.length + sites.length * (relocated.length - wrap.length));
+  let start = 0, pos = 0;
+  for (const i of sites) {
+    out.set(body.subarray(start, i), pos);
+    pos += i - start;
+    out.set(relocated, pos);
+    pos += relocated.length;
+    start = i + wrap.length;
+  }
+  out.set(body.subarray(start), pos);
+  return out;
 }
