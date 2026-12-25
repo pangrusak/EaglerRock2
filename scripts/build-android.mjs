@@ -9,6 +9,7 @@ import { buildHarnessPackages } from "../src/artifact/harness-pak-format.mjs";
 const args = process.argv.slice(2);
 const cacheFlag = args.indexOf("--cache-from");
 let cacheFromArg = null;
+let libraryArg = null;
 let argumentError = null;
 if (cacheFlag !== -1) {
   if (args.indexOf("--cache-from", cacheFlag + 1) !== -1 || !args[cacheFlag + 1]
@@ -19,8 +20,18 @@ if (cacheFlag !== -1) {
     args.splice(cacheFlag, 2);
   }
 }
+const libraryFlag = args.indexOf("--library");
+if (libraryFlag !== -1) {
+  if (args.indexOf("--library", libraryFlag + 1) !== -1 || !args[libraryFlag + 1]
+      || args[libraryFlag + 1].startsWith("--")) {
+    argumentError = "--library requires exactly one APK entry";
+  } else {
+    libraryArg = args[libraryFlag + 1];
+    args.splice(libraryFlag, 2);
+  }
+}
 const [apkArg, rootEntry, firstAddress, gapBytes, stubBase, stubStride, workArg] = args;
-const usage = "Usage: npm run build:android -- <game.apk> <root-arm64-entry> <first-address> <gap-bytes> <stub-base> <stub-stride> [work-directory] [--cache-from <previous-export-dir>]";
+const usage = "Usage: npm run build:android -- <game.apk> <root-arm64-entry> <first-address> <gap-bytes> <stub-base> <stub-stride> [work-directory] [--cache-from <previous-export-dir>] [--library <apk-entry>]";
 if (argumentError || args.length < 6 || args.length > 7
     || !apkArg || !rootEntry || !firstAddress || !gapBytes || !stubBase || !stubStride) {
   process.stderr.write((argumentError ?? usage) + "\n");
@@ -131,6 +142,7 @@ if (argumentError || args.length < 6 || args.length > 7
     const translatorArgs = ["-Xmx8g", "-jar", jar, "emit-wasm-apk-all-shared", apk, rootEntry,
       output, firstAddress, gapBytes, stubBase, stubStride];
     if (cacheSource) translatorArgs.push("--cache-from", cacheSource);
+    if (libraryArg) translatorArgs.push("--library", libraryArg);
     await run("java", translatorArgs, process.cwd());
 
     const manifest = JSON.parse(await readFile(path.join(output, "wasm-functions-manifest.json"), "utf8"));
