@@ -5,6 +5,9 @@ import path from "node:path";
 
 const root = process.cwd();
 const port = Number(process.env.PORT ?? 8080);
+const live = process.argv.includes("--translated")
+  ? await (await import("./translated-payload.mjs")).openTranslatedPayload()
+  : null;
 const types = new Map([
   [".html", "text/html; charset=utf-8"], [".mjs", "text/javascript; charset=utf-8"],
   [".js", "text/javascript; charset=utf-8"], [".css", "text/css; charset=utf-8"],
@@ -37,7 +40,9 @@ createServer(async (request, response) => {
       response.writeHead(403).end("Forbidden");
       return;
     }
-    const metadata = await stat(filename);
+    const bytes = live && pathname.startsWith("/payload/")
+      ? await live(pathname.slice("/payload/".length)) : null;
+    const metadata = bytes ? { size: bytes.length, isFile: () => true } : await stat(filename);
     if (!metadata.isFile()) throw Object.assign(new Error("Not found"), { code: "ENOENT" });
     response.writeHead(200, {
       "Content-Type": types.get(path.extname(filename).toLowerCase()) ?? "application/octet-stream",
@@ -51,10 +56,12 @@ createServer(async (request, response) => {
         ? { "Service-Worker-Allowed": "/" } : {})
     });
     if (request.method === "HEAD") response.end();
+    else if (bytes) response.end(bytes);
     else createReadStream(filename).pipe(response);
   } catch (error) {
+    if (error.code !== "ENOENT") console.error(error);
     response.writeHead(error.code === "ENOENT" ? 404 : 400).end("Not found");
   }
-}).listen(port, "0.0.0.0", () => {
+}).listen(port, live ? "127.0.0.1" : "0.0.0.0", () => {
   process.stdout.write("EaglerRock 2 web launcher: http://localhost:" + port + "\n");
 });

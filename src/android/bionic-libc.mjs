@@ -133,8 +133,41 @@ export function registerBionicLibcImports(runtime, importStubs, options = {}) {
   }
   if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
   const librarySet = options?.librarySet ?? null;
+  const errorBuffers = new Map();
+  const errorMessages = new Map([
+    [0, "Success"], [1, "Operation not permitted"], [2, "No such file or directory"],
+    [4, "Interrupted system call"], [5, "Input/output error"], [9, "Bad file descriptor"],
+    [11, "Resource temporarily unavailable"], [12, "Cannot allocate memory"],
+    [13, "Permission denied"], [14, "Bad address"], [17, "File exists"],
+    [20, "Not a directory"], [21, "Is a directory"], [22, "Invalid argument"],
+    [28, "No space left on device"], [32, "Broken pipe"], [34, "Numerical result out of range"],
+    [38, "Function not implemented"], [110, "Connection timed out"]
+  ]);
+  function writeError(guest, dest, capacity) {
+    const number = Number(BigInt.asIntN(32, guest.getX(0)));
+    const text = errorMessages.get(number) ?? "Unknown error " + number;
+    const bytes = new TextEncoder().encode(text + "\0");
+    const size = Math.min(bytes.length, Number(capacity));
+    if (size > 0) {
+      bytes[size - 1] = 0;
+      guest.writeGuest(dest, bytes.subarray(0, size));
+    }
+    return size < bytes.length ? 34 : errorMessages.has(number) ? 0 : EINVAL;
+  }
 
   const handlers = {
+    strerror(guest) {
+      const thread = guest.getTpidrEl0?.() ?? 0n;
+      if (!errorBuffers.has(thread)) {
+        errorBuffers.set(thread, runtime.guestMemory.allocateRuntime(128, 8, "strerror"));
+      }
+      const dest = errorBuffers.get(thread);
+      writeError(guest, dest, 128);
+      guest.setX(0, dest);
+    },
+    strerror_r(guest) {
+      guest.setX(0, BigInt(writeError(guest, guest.getX(1), guest.getX(2))));
+    },
     // Linux mmap(addr, length, prot, flags, fd, offset). The runtime allocator
     // already hands out zero-filled RW pages, so anonymous mappings need no
     // separate permission tracking; munmap/mprotect/madvise are no-ops.

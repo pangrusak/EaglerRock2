@@ -141,8 +141,10 @@ if (argumentError || args.length < 6 || args.length > 7
     }
     const translatorArgs = ["-Xmx8g", "-jar", jar, "emit-wasm-apk-all-shared", apk, rootEntry,
       output, firstAddress, gapBytes, stubBase, stubStride];
-    if (cacheSource) translatorArgs.push("--cache-from", cacheSource);
     if (libraryArg) translatorArgs.push("--library", libraryArg);
+    // The Java CLI accepts the combined option form only when --library
+    // precedes --cache-from.
+    if (cacheSource) translatorArgs.push("--cache-from", cacheSource);
     await run("java", translatorArgs, process.cwd());
 
     const manifest = JSON.parse(await readFile(path.join(output, "wasm-functions-manifest.json"), "utf8"));

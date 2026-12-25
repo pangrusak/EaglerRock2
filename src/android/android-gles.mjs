@@ -254,6 +254,7 @@ export class AndroidGlesRuntime {
     if (!host || typeof host.readGuest !== "function" || typeof host.writeGuest !== "function"
         || typeof host.registerImport !== "function") throw new TypeError("An initialized EaglerRockHost is required");
     this.host = host;
+    this.drawCalls = 0;
     this.eglRuntime = eglRuntime;
     this.contextStates = new WeakMap();
     this.activeContext = null;
@@ -570,6 +571,7 @@ export class AndroidGlesRuntime {
         try{
           this.activateContext();
           if (__glesTraceEnabled() && traced.includes(name)) {
+            const g = guest;
             let detail = "";
             try {
               switch(name) {
@@ -602,6 +604,7 @@ export class AndroidGlesRuntime {
             __glesTrace(name, detail);
           }
           fn(guest);
+          if (name.startsWith("glDraw") && name !== "glDrawBuffers" && this.gl) this.drawCalls++;
         }catch{this.fail(GL.INVALID_VALUE);setReturn(guest,0n);}finally{this.saveContextState();}};
     };
     const arg=(g,n)=>g.getX(n);

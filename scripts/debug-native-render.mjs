@@ -8,7 +8,7 @@ globalThis.OffscreenCanvas=OffscreenCanvas; globalThis.window=globalThis; global
 
 const root=process.cwd();
 const { createPackagedGuestRuntime } = await import(pathToFileURL(path.join(root,"src/runtime/package-runtime.mjs")).href);
-const payloadRoot=path.join(root,"build/android/payload");
+const payloadRoot=path.resolve(process.env.EAGLERROCK_PAYLOAD ?? path.join(root,"build/android/payload"));
 const readPkg=async (p)=>{const direct=path.join(payloadRoot,p); try{return new Uint8Array(await readFile(direct));}catch(e){ if(e?.code==="ENOENT"&&!p.startsWith("code/")) return new Uint8Array(await readFile(path.join(payloadRoot,"code",p))); throw e;}};
 const listFiles = async (prefix) => { const { readdir } = await import("node:fs/promises"); const out=[]; async function walk(dir,rel){ let ents; try{ents=await readdir(dir,{withFileTypes:true});}catch{return;} for(const e of ents){ const r=rel?rel+"/"+e.name:e.name; if(e.isDirectory()) await walk(path.join(dir,e.name),r); else out.push(r);} } await walk(payloadRoot,""); return out.filter(p=>p.startsWith(prefix)); };
 const runtime=await createPackagedGuestRuntime({ readFile: readPkg, listFiles, logFileOutput: ()=>{}, maxGuestDispatches: 10000000, surfaceWidth:960, surfaceHeight:540 });
@@ -71,33 +71,6 @@ runtime.runtime.registerFunctionOverride(0x7015660ee0n, async (ctx) => {
   try { runtime.blockThread?.(runtime.getCurrentThread?.()?.threadId ?? 2, "terminate", 0n); } catch {}
   return { continue: false, yielded: true };
 });
-
-// Register override for sub_11e0c (malloc redirect function that failed translation)
-try {
-  runtime.runtime.registerFunctionOverride(0x70147e5e0cn, async (ctx) => {
-    console.log("[FUNC-OVERRIDE] sub_11e0c called lr=0x" + ctx.getX(30).toString(16));
-    // Return a reasonable default: the input pointer cast to size_t, or 0x1000
-    const inVal = ctx.getX(0);
-    // For malloc_usable_size-like behavior, return a small default
-    await writeFile('/tmp/override-hit.txt', 'override-hit\n'); await writeFile('/tmp/override-log.txt', 'override-called\n'+JSON.stringify({pc: pc.toString(16), x0: ctx.getX(0).toString(16)})+'\n'); ctx.setX(0, BigInt(0x1000));
-    return { continue: false, value: BigInt(0x1000) };
-  });
-  console.log("[FUNC-OVERRIDE] registered at 0x70147e5e0c");
-  // Test if override is findable
-  const testOverride = runtime.runtime.functionOverrides?.get ? runtime.runtime.functionOverrides.get(0x70147e5e0cn) : (typeof functionOverrides !== "undefined" ? functionOverrides.get(0x70147e5e0cn) : "N/A");
-  console.log("[FUNC-OVERRIDE] test find: " + (testOverride !== undefined ? "yes, type=" + typeof testOverride : "no"));
-} catch (e) { console.log("[FUNC-OVERRIDE] fail: " + (e?.message ?? e)); }
-
-// Probe stalled synthetic-return address
-try {
-  let shits=0;
-  runtime.runtime.registerFunctionOverride(0x70147e5e0cn, async (ctx) => {
-    shits++;
-    if (shits <= 10) console.log("[STALL-PROBE] hit #" + shits + " lr=0x" + ctx.getX(30).toString(16) + " x0=0x" + ctx.getX(0).toString(16) + " x1=0x" + ctx.getX(1).toString(16));
-    return { continue: false, value: 0n };
-  });
-  console.log("[STALL-PROBE] registered");
-} catch (e) { console.log("[STALL-PROBE] fail: " + (e?.message ?? e)); }
 
 // __next_prime overflow guard
 try {

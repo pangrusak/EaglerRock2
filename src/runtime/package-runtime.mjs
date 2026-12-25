@@ -1,7 +1,7 @@
 ﻿import { createGuestMemoryMapper } from "./guest-memory.mjs";
 import { createGuestExecutionRuntime } from "./guest-execution-runtime.mjs";
 import { loadPackagedElfLibrarySet } from "../elf/package-loader.mjs";
-import { registerBionicMemoryImports } from "../android/bionic-memory.mjs";
+import { readCString, registerBionicMemoryImports } from "../android/bionic-memory.mjs";
 import { registerBionicLibcImports } from "../android/bionic-libc.mjs";
 import { createBionicHeap, registerBionicHeapImports } from "../android/bionic-heap.mjs";
 import { initializeBionicTlsModules, registerBionicTlsImports } from "../android/bionic-tls.mjs";
@@ -425,11 +425,29 @@ export async function createPackagedGuestRuntime({
     // A JNI entry can arrive while a guest thread is suspended mid-call; without
     // an explicit id the call would run in that thread's register state and
     // destroy its saved pc/lr, so callers give their own dedicated id.
-    const result = await runtime.invokeGuest(method.address, {
+    let result = await runtime.invokeGuest(method.address, {
       args: [jniRuntime.jniEnvPointer, BigInt(receiver), ...args],
       ...(threadId == null ? {} : { threadId }),
       noTerminateOnReturn: true
     });
+    // A blocked callback has not yet returned to Java. Let the worker
+    // process its pipe before entering the next native callback.
+    if (result.yielded && options?.emulateAppCommands === false) {
+      const id = Number(threadId);
+      const thread = runtime.getThreads().get(id);
+      let dispatches = result.dispatches;
+      while (thread.status !== "idle") {
+        if (thread.status === "terminated") throw new Error(methodName + " failed in the scheduler");
+        if (gameActivityWorker?.status === "terminated") {
+          throw new Error("GameActivity worker exited during " + methodName);
+        }
+        const slice = await runtime.runScheduler({ timeSlice: 10000, maxTotalDispatches: 30000, stepEvents: false });
+        dispatches += slice.totalDispatches;
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      result = { ...result, dispatches, yielded: false, reason: "guest-return", x0: runtime.readThreadRegister(id, 0),
+        pc: runtime.readThreadRegister(id, "pc") };
+    }
     return Object.freeze({ value: result.x0, dispatches: result.dispatches, result });
   };
   const readAsset = async (path) => {
@@ -447,6 +465,23 @@ export async function createPackagedGuestRuntime({
     freeRuntime: guestMemory.freeRuntime
   });
   const bionicAssetImports = assetManager.register(runtime, importStubs);
+  // Resolve allocator names through dlsym. Hardcoded PLT offsets can refer
+  // to unrelated imports (including pthread_getspecific) in a different APK.
+  const allocator = librarySet.libraries.get("libMallocRedirect.so");
+  if (allocator) {
+    const names = new Set(["malloc", "free", "realloc", "calloc", "malloc_usable_size",
+      "memalign", "strdup", "posix_memalign"]);
+    const addresses = new Map(allocator.exports.filter(entry => names.has(entry.name) && entry.type === 2)
+      .map(entry => [entry.name, allocator.loadBias + BigInt(entry.value)]));
+    for (const stub of importStubs) {
+      if (stub.name !== "dlsym" || runtime.imports.has(BigInt(stub.address))) continue;
+      runtime.registerImport(BigInt(stub.address), guest => {
+        const name = readCString(guest, guest.getX(1), 256);
+        const symbol = name.terminated ? new TextDecoder().decode(name.bytes) : "";
+        guest.setX(0, addresses.get(symbol) ?? 0n);
+      }, stub.name);
+    }
+  }
   const fallbackImportLog = new Set();
 
   const fallbackImports = runtime.registerFallbackImports((stub, guestAddress, context) => {
@@ -479,7 +514,6 @@ export async function createPackagedGuestRuntime({
   // APP_CMD_INIT_WINDOW / redraw commands unprocessed forever.
   async function __looperPoll(ctx, timeout) {
     const deliver = async (entry, events) => {
-      const call = jniHost.callGuestFunctionAsync;
       // ALooper_pollOnce/pollAll(timeout, int* outFd, int* outEvents, void** outData)
       const outFd = ctx.getX(1);
       const outEvents = ctx.getX(2);
@@ -492,6 +526,7 @@ export async function createPackagedGuestRuntime({
     // AOSP Looper invokes callback-bearing fds itself and does not hand them
     // back from pollOnce; only callback-less fds are reported via outData.
     const invokeCallback = async (entry) => {
+      const call = jniHost.callGuestFunctionAsync;
       try {
         if (typeof call === "function" && entry.callback !== 0n) {
           await call(entry.callback, [entry.fd, 1n, entry.data], { maxDispatches: 200000 });
@@ -523,8 +558,8 @@ export async function createPackagedGuestRuntime({
     }
     if (Number(timeout) > 0) {
       await new Promise(resolve => setTimeout(resolve, Math.min(Number(timeout), 5)));
-    } else if (Number(timeout) <= 0) {
-      // ALooper_pollAll(0/-1): block until a vsync signal or an fd becomes ready.
+    } else if (Number(timeout) < 0) {
+      // Only a negative timeout waits indefinitely.
       // Returning an immediate -3 timeout causes android_main to treat it as a
       // fatal error and exit its main loop, terminating thread 1 and leaving
       // worker threads stranded on condition variables with no signaler.
@@ -574,7 +609,7 @@ export async function createPackagedGuestRuntime({
       runtime.imports.set(addr, async (ctx) => {
         globalThis.__pollCount = (globalThis.__pollCount||0)+1;
         if (globalThis.__pollCount <= 8) logFileOutput(4, "[looper] poll#"+globalThis.__pollCount+" timeout="+ctx.getX(0).toString()+" fds="+__looperFds.length);
-        const timeout = name === "ALooper_pollOnce" ? ctx.getX(0) : ctx.getX(3);
+        const timeout = BigInt.asIntN(32, ctx.getX(0));
         const outcome = await __looperPoll(ctx, timeout);
         if (globalThis.__pollCount <= 12) {
           const counts = __looperFds.map(e => e.fd + ":" + (bionicFileSystem?.readableBytes?.(e.fd) ?? -1)).join(",");
@@ -622,6 +657,7 @@ export async function createPackagedGuestRuntime({
   // No real guest threads in this harness. Capture worker struct and keep readiness flags set;
   // running the real worker cooperatively blocks on its pipe read loop.
   let __gameActivityThreadStruct = 0n;
+  let gameActivityWorker;
   let __nextGuestTid = 0x77001002n;
   const __gameActivityWorkerStart = 0x7000000000n + 0x74b5a48n;
   const __condWaitCounts = new Map();
@@ -650,6 +686,7 @@ export async function createPackagedGuestRuntime({
       m.owner = next;
       m.recursion = 0;
       if (prevOwner !== next) m.ownerSince = Date.now();
+      condWaitMutex.delete(next);
       runtime.unblockThread(next);
       return true;
     }
@@ -662,29 +699,6 @@ export async function createPackagedGuestRuntime({
     const tc = runtime.getThreads().get(tid);
     return !tc || tc.status === "terminated";
   }
-  // Deadlock watchdog: a mutex held by a thread that is *running* (spinning, never
-  // blocking) while live threads wait on it for a long time means the owner is
-  // wedged in a loop and will never release. After a generous grace period,
-  // hand the mutex to a waiter so the game can make progress. Loudly logged.
-  let __deadwatchStarted = false;
-  function __deadlockWatchOnce() {
-    if (__deadwatchStarted) return; __deadwatchStarted = true;
-    setInterval(() => {
-      const now = Date.now();
-      for (const [ptr, m] of mutexes) {
-        if (!m || m.waiters.size === 0) continue;
-        if (m.waitSince == null) { m.waitSince = now; }
-        const held = m.ownerSince != null ? now - m.ownerSince : now - m.waitSince;
-        if (held < 6000) continue;
-        const ownerTc = runtime.getThreads().get(m.owner);
-        if (!ownerTc) continue;
-        if (ownerTc.status === "terminated" || ownerTc.status === "blocked") continue;
-        logFileOutput(4, "[DEADLOCK-BREAK] mutex=0x" + ptr.toString(16) + " owner=" + m.owner + "(" + ownerTc.status + ") waiters=" + m.waiters.size + " held=" + held + "ms -> grant to waiter");
-        __grantMutex(m);
-      }
-    }, 1000);
-  }
-  __deadlockWatchOnce();
   function __releaseThreadResources(threadId) {
     if (LC_ENV.LC_MUTEX_DEBUG) logFileOutput(4, "[THEXIT] tid=" + threadId + " condMutex=" + (condWaitMutex.has(threadId) ? "0x" + condWaitMutex.get(threadId).toString(16) : "none"));
     for (const m of mutexes.values()) {
@@ -736,20 +750,6 @@ export async function createPackagedGuestRuntime({
     const tc = runtime.getThreads().get(tid);
     if (!tc || tc.status === "terminated") { condWaitMutex.delete(tid); return false; }
     if (m.owner === null || m.owner === tid) { condWaitMutex.delete(tid); m.owner = tid; m.recursion = 0; m.ownerSince = Date.now(); return true; }
-    const ownerTc = runtime.getThreads().get(m.owner);
-    // Recovery: if owner is itself blocked on cond-wait (not holding mutex in practice), allow waiter to proceed.
-    if (ownerTc && ownerTc.status === "blocked" && ownerTc.blockReason === "cond-wait") {
-      console.log("[REACQ-STEAL] tid=" + tid + " mutex=0x" + mutexPtr.toString(16) + " from owner=" + m.owner);
-      condWaitMutex.delete(tid); m.owner = tid; m.recursion = 0; m.ownerSince = Date.now(); return false;
-    }
-    // Recovery: owner reported running but hasn't released the mutex for too long -> steal.
-    if (ownerTc && ownerTc.status === "running" && (Date.now() - (m.ownerSince || 0)) > 2000) {
-      console.log("[REACQ-STEAL-TIMEOUT] tid=" + tid + " mutex=0x" + mutexPtr.toString(16) + " from owner=" + m.owner);
-      condWaitMutex.delete(tid); m.owner = tid; m.recursion = 0; m.ownerSince = Date.now(); return false;
-    }
-    console.log("[REACQ-FAIL] tid=" + tid + " mutex=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " ownerStatus=" + (ownerTc ? ownerTc.status : "gone") + " ownerBlock=" + (ownerTc ? (ownerTc.blockReason || "-") + ":" + (ownerTc.blockOn ? ("0x"+ownerTc.blockOn.toString(16)) : "-") : "-") + " ownerPc=" + (ownerTc ? ("0x"+BigInt(ownerTc.pc||0).toString(16)) : "-"));
-    logFileOutput(4, "[REACQ-FAIL] tid=" + tid + " mutex=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " ownerStatus=" + (ownerTc ? ownerTc.status : "gone") + " ownerBlock=" + (ownerTc ? (ownerTc.blockReason || "-") + ":" + (ownerTc.blockOn ? ownerTc.blockOn.toString(16) : "-") : "-"));
-    if (m.waiters.size === 0) m.waitSince = Date.now();
     m.waiters.add(tid);
     return false;
   }
@@ -921,7 +921,7 @@ export async function createPackagedGuestRuntime({
           // Spawn the GameActivity worker as a scheduler thread too
           try {
             const tid = runtime.spawnThread(start, arg);
-            try { runtime.markThreadPersistent?.(tid); } catch {}
+            gameActivityWorker = runtime.getThreads().get(tid);
             logFileOutput(4, "[pthread_create] spawned GameActivity worker tid=" + tid + " start=0x" + start.toString(16));
             yieldAfterSpawn();
           } catch (e) {
@@ -1004,14 +1004,7 @@ export async function createPackagedGuestRuntime({
         const m = mutexes.get(mutexPtr);
         if (!m || m.owner !== tid) { ctx.setX(0, 1n); return; }
         if (m.recursion > 0) { m.recursion--; ctx.setX(0, 0n); return; }
-        m.owner = null;
-        m.recursion = 0;
-        const waiter = m.waiters.values().next().value;
-        if (waiter !== undefined) {
-          m.waiters.delete(waiter);
-          m.owner = waiter;
-          runtime.unblockThread(waiter);
-        }
+        __grantMutex(m);
         ctx.setX(0, 0n);
       });
     }
@@ -1186,39 +1179,6 @@ export async function createPackagedGuestRuntime({
       }
     }
 
-    // Guest dynamic-linker stubs used by libMallocRedirect init to resolve the real
-    // allocators. No libc.so is loaded in this harness, so route dlsym/dlfcn to the
-    // same bionic-heap-backed redirectors. dlsym(handle, name) reads the symbol name
-    // from guest memory and returns the override address, or 0 if unknown.
-    const dlsymMap = new Map(routes.map(r => [r.name, base + r.va]));
-    for (const [name, addr] of [["dlsym", base + 0x1bd30n], ["dlopen", base + 0x1bce0n],
-      ["dlclose", base + 0x1b9e8n], ["dlerror", base + 0x175e4n]]) {
-      try {
-        runtime.registerFunctionOverride(addr, (ctx) => {
-          if (name === "dlsym") {
-            const symAddr = ctx.getX(1);
-            let symbol = null;
-            try {
-              const bytes = ctx.readCString ? ctx.readCString(symAddr, 256) : null;
-              if (bytes && bytes.terminated) {
-                symbol = new TextDecoder().decode(bytes.bytes);
-              }
-            } catch {}
-            const resolved = dlsymMap.get(symbol ?? "") ?? null;
-            ctx.setX(0, resolved ?? 0n);
-          } else if (name === "dlopen") {
-            ctx.setX(0, 1n); // success pseudo-handle
-          } else if (name === "dlclose") {
-            ctx.setX(0, 0n);
-          } else {
-            ctx.setX(0, 0n); // dlerror: no error
-          }
-        });
-        logFileOutput(4, "[patch:" + stage + "] mallocRedirect." + name + " @0x" + addr.toString(16) + " -> host stub");
-      } catch (e) {
-        logFileOutput(4, "[patch:" + stage + "] failed mallocRedirect." + name + ": " + (e?.message || e));
-      }
-    }
   }
 
   function findGameActivityInitializer() {

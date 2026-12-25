@@ -313,9 +313,10 @@ export function createGuestExecutionRuntime({
     const start = mapper.allocateRuntime(total, 16, "aarch64-guest-stack");
     const top = start + BigInt(slack + stackBytes);
     stack = Object.freeze({
-      start,
-      end: start + BigInt(total),
-      size: total,
+      // Report the usable stack separately from the surrounding allocation.
+      start: start + BigInt(slack),
+      end: top,
+      size: stackBytes,
       top
     });
     return stack;
@@ -422,7 +423,8 @@ export function createGuestExecutionRuntime({
     createGuestContext: createGuestContextOverride = null,
     threadId = null,
     yieldOnBudget = false,
-    noTerminateOnReturn = false
+    // Calls from the host share the main thread across constructors and JNI.
+    noTerminateOnReturn = threadId == null
   } = {}) {
     assertOpen();
     if (invocationActive) throw new Error("Reentrant guest invocation is not supported yet");
@@ -470,7 +472,11 @@ export function createGuestExecutionRuntime({
     }
 
     const pc = asUint64(address, "Guest entrypoint");
-    if (ctx) ctx.reentryAddress = pc;
+    if (ctx) {
+      ctx.reentryAddress = pc;
+      ctx.returnToHost = noTerminateOnReturn;
+      if (!isResuming) ctx.callStack = [];
+    }
     const sp = stackPointer === null ? ensureStack().top : asUint64(stackPointer, "Guest stack pointer");
     invocationActive = true;
     try {
@@ -509,6 +515,7 @@ export function createGuestExecutionRuntime({
         threadId: ctx?.threadId ?? 0
       });
 
+      if (ctx && Array.isArray(result.callStack)) ctx.callStack = result.callStack;
       if (result.reason === "thread-yield") {
         if (ctx && ctx.status === THREAD_RUNNING) {
           ctx.status = THREAD_READY;
@@ -541,8 +548,8 @@ export function createGuestExecutionRuntime({
       // must stay alive after returning to Java).
       if (ctx && ctx.status !== THREAD_TERMINATED) {
         if (noTerminateOnReturn) {
-          ctx.status = THREAD_READY;
-          if (!readyQueue.includes(ctx.threadId)) readyQueue.push(ctx.threadId);
+          ctx.status = "idle";
+          ctx.started = false;
         } else {
           if (typeof onThreadExit === "function") { try { onThreadExit(ctx.threadId); } catch {} }
           ctx.status = THREAD_TERMINATED;
@@ -587,9 +594,9 @@ export function createGuestExecutionRuntime({
         const threadId = readyQueue.shift();
         if (LC_ENV.LC_SCHED_TRACE && (++__schedIters & 0x3f) === 0) console.warn("[sched-iter] " + __schedIters + " ready=" + readyQueue.length + " tid=" + threadId);
         const ctx = threads.get(threadId);
-        if (!ctx || ctx.status === THREAD_TERMINATED) continue;
+        if (!ctx || ctx.status !== THREAD_READY) continue;
+        statePointer = ctx.statePointer;
 
-        const wasReady = ctx.status === THREAD_READY;
         ctx.status = THREAD_RUNNING;
         currentThread = ctx;
         clearYield();
@@ -602,22 +609,7 @@ export function createGuestExecutionRuntime({
           mapper.setTpidrEl0(own !== 0n ? own : BigInt(ctx.tp ?? 0n));
         }
         try {
-          if (wasReady && (ctx.initialized || !ctx.entryPoint)) {
-            // Main thread already initialized via invokeGuest, or a spawned thread
-            // that already ran and was requeued after its time slice: its state
-            // area holds the live PC, so re-priming it from entryPoint would
-            // restart the thread from the top on every slice.
-            result = await dispatcher.run(ctx.statePointer, {
-              imports,
-              createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
-              maxDispatches: maxTimeSlice,
-              guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
-              onDispatch,
-              stepEvents,
-              shouldYield: () => { dispatchesSinceYield++; if (dispatchesSinceYield >= YIELD_INTERVAL) { dispatchesSinceYield = 0; return true; } return yieldRequested; },
-              initialCallStack: ctx.callStack
-            });
-          } else if (wasReady) {
+          if (!ctx.initialized && ctx.entryPoint) {
             // First run of a spawned thread - initialize state
             const regs = view();
             new Uint8Array(memory.buffer, ctx.statePointer, STATE_BYTES).fill(0);
@@ -634,30 +626,25 @@ export function createGuestExecutionRuntime({
             regs.setBigUint64(ctx.statePointer + EXCLUSIVE_ADDRESS_OFFSET, 0n, true);
             regs.setBigUint64(ctx.statePointer + EXCLUSIVE_SIZE_OFFSET, 0n, true);
             ctx.initialized = true;
-            statePointer = ctx.statePointer;
-            result = await dispatcher.run(ctx.statePointer, {
-              imports,
-              createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
-              maxDispatches: maxTimeSlice,
-              guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
-              onDispatch,
-              stepEvents,
-              shouldYield: () => { dispatchesSinceYield++; if (dispatchesSinceYield >= YIELD_INTERVAL) { dispatchesSinceYield = 0; return true; } return yieldRequested; }
-            });
-          } else {
-            // Resuming a blocked/yielded thread - state is already in memory
-            statePointer = ctx.statePointer;
-            result = await dispatcher.run(ctx.statePointer, {
-              imports,
-              createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
-              maxDispatches: maxTimeSlice,
-              guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
-              onDispatch,
-              stepEvents,
-              shouldYield: () => { dispatchesSinceYield++; if (dispatchesSinceYield >= YIELD_INTERVAL) { dispatchesSinceYield = 0; return true; } return yieldRequested; },
-              initialCallStack: ctx.callStack
-            });
           }
+          result = await dispatcher.run(ctx.statePointer, {
+            imports,
+            threadId: ctx.threadId,
+            createGuestContext: () => createGuestContext({ threadId: ctx.threadId, statePointer: ctx.statePointer }),
+            maxDispatches: maxTimeSlice,
+            yieldOnTimeSlice: true,
+            guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size),
+            onDispatch,
+            stepEvents,
+            shouldYield: () => {
+              if (++dispatchesSinceYield >= YIELD_INTERVAL) {
+                dispatchesSinceYield = 0;
+                return true;
+              }
+              return yieldRequested;
+            },
+            initialCallStack: ctx.callStack
+          });
         } catch (error) {
           // A faulting guest thread must not abort the whole scheduler.
           console.warn("[scheduler] thread " + ctx.threadId + " faulted at pc=0x"
@@ -695,7 +682,7 @@ export function createGuestExecutionRuntime({
         if (LC_ENV.LC_SCHED_TRACE) console.warn("[sched] tid=" + ctx.threadId + " reason=" + result.reason + " returned=" + result.returned + " disp=" + result.dispatches + " pc=0x" + BigInt(result.pc ?? 0n).toString(16));
         if (Array.isArray(result.callStack)) ctx.callStack = result.callStack;
         totalDispatches += result.dispatches;
-        if (maxTotalDispatches !== undefined && totalDispatches >= maxTotalDispatches) {
+        if (!result.returned && maxTotalDispatches !== undefined && totalDispatches >= maxTotalDispatches) {
           // Put current thread back and stop
           if (ctx.status === THREAD_RUNNING) {
             ctx.status = THREAD_READY;
@@ -721,7 +708,13 @@ export function createGuestExecutionRuntime({
           readyQueue.push(threadId);
         } else if (result.returned) {
           // Thread finished
-          if (persistentThreads.has(ctx.threadId)) {
+          if (ctx.returnToHost) {
+            ctx.status = "idle";
+            ctx.started = false;
+            ctx.callStack = [];
+            currentThread = null;
+            break;
+          } else if (persistentThreads.has(ctx.threadId)) {
             // Persistent thread (e.g. main thread running JNI callbacks):
             // re-enter at the entry point instead of terminating.
             const entryPC = ctx.reentryAddress ?? ctx.entryPoint ?? 0n;

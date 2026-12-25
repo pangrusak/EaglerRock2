@@ -22,3 +22,6 @@
 
 \- Check which shell is in use before writing commands. Use PowerShell syntax in PowerShell and bash syntax in Git Bash. Don't mix them.
 
+\## Work Ethic
+\- Keep working without stopping at all. NO STOPPING! You don't need my approval, I don't need updates. So keep going without updating me, or asking for approval
+

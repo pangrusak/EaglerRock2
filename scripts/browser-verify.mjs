@@ -1,8 +1,10 @@
 import { chromium } from "playwright";
 
-const port = 8080;
+const port = Number(process.env.PORT ?? 8080);
+const timeout = Number(process.env.VERIFY_TIMEOUT_MS ?? 1200000);
+if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new RangeError("Invalid VERIFY_TIMEOUT_MS");
 
-const browser = await chromium.launch({ headless: true, args: ["--no-sandbox", "--disable-gpu"] });
+const browser = await chromium.launch({ headless: true, args: ["--enable-unsafe-swiftshader"] });
 const page = await browser.newPage();
 
 const logs = [];
@@ -26,40 +28,34 @@ try {
   const sabAvailable = await page.evaluate(() => typeof SharedArrayBuffer !== "undefined");
   console.log(`[browser-verify] SharedArrayBuffer available: ${sabAvailable}`);
 
-  // Wait up to 10 minutes for boot - constructors can be very slow
-  console.log("[browser-verify] Waiting for boot (timeout: 600s)...");
+  console.log(`[browser-verify] Waiting up to ${timeout / 1000}s for three guest-drawn frames`);
+  let verified = false;
   try {
-    await page.waitForFunction(() => {
-      const el = document.querySelector("#state");
-      return el && el.textContent && (
-        el.textContent.includes("FIRST_FRAME_PRESENTED") ||
-        el.textContent.includes("SUCCESS") ||
-        el.textContent.includes("Fatal") ||
-        el.textContent.includes("not reached") ||
-        el.textContent.includes("Library constructors done") ||
-        el.textContent.includes("JNI_OnLoad done") ||
-        el.textContent.includes("GameActivity initialized") ||
-        el.textContent.includes("GameActivity launched") ||
-        el.textContent.includes("android_main returned")
-      );
-    }, { timeout: 600000 });
-    console.log("[browser-verify] Boot milestone reached");
+    const outcome = await page.waitForFunction(() => {
+      if (document.querySelector("#state")?.textContent.startsWith("Fatal")) return "fatal";
+      if (document.querySelector("#game")?.dataset.threeDrawnFrames === "true") return "drawn";
+      return false;
+    }, null, { timeout });
+    verified = await outcome.jsonValue() === "drawn";
+    if (verified) await page.locator("#game").screenshot({ path: "build/android/guest-frame.png" });
   } catch (e) {
-    console.log("[browser-verify] Timeout waiting for boot completion");
+    if (e.name !== "TimeoutError") throw e;
+    verified = false;
+    console.error("[browser-verify]", e.message);
   }
-
-  await new Promise((r) => setTimeout(r, 5000));
 
   console.log(`\n=== Full Boot Log (${logs.length} entries) ===`);
   for (const entry of logs) {
     console.log(`[${entry.type}] ${entry.text}`);
   }
 
-  const ffp = logs.some(l => l.text.includes("FIRST_FRAME_PRESENTED"));
+  const ffp = logs.some(l => l.text.startsWith("[web] FIRST_FRAME_PRESENTED guest swap #"));
+  const consecutive = logs.some(l => l.text.startsWith("[web] Guest swap #")
+    && l.text.endsWith("consecutive drawn frames=3"));
   const worker = logs.some(l => l.text.includes("worker") || l.text.includes("0x70074b5a48") || l.text.includes("GameActivity worker"));
   const choreographer = logs.some(l => l.text.includes("Choreographer") || l.text.includes("0x70074d87f4"));
-  const swapBuffers = logs.some(l => l.text.includes("eglSwapBuffers"));
-  const constructorsDone = logs.some(l => l.text.includes("Library constructors done"));
+  const swapBuffers = logs.some(l => l.text.startsWith("[web] Guest swap #"));
+  const constructorsDone = logs.some(l => l.text.includes("Constructor pass finished"));
   const jniDone = logs.some(l => l.text.includes("JNI_OnLoad done"));
   const gaInit = logs.some(l => l.text.includes("GameActivity initialized"));
   const gaLaunch = logs.some(l => l.text.includes("GameActivity launched"));
@@ -75,6 +71,8 @@ try {
   console.log(`Choreographer callback: ${choreographer}`);
   console.log(`eglSwapBuffers: ${swapBuffers}`);
   console.log(`FIRST_FRAME_PRESENTED: ${ffp}`);
+  console.log(`Three consecutive drawn frames: ${consecutive}`);
+  if (!verified || !ffp || !consecutive) process.exitCode = 1;
 } finally {
   await browser.close();
   console.log("[browser-verify] Done");

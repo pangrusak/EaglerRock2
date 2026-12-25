@@ -221,9 +221,11 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
       const object = guest.getX(0);
       const info = cxaExceptions.get(object);
       if (!info || info.typeInfo === 0n) {
-        return { unwind: true, frames: 1 };
+        throw new Error("_Unwind_RaiseException: unknown or uninitialized exception");
       }
-      return { unwind: true, frames: 1 };
+      // An import cannot resume the caller as though the unwind succeeded.
+      throw new Error("C++ unwind exception at 0x" + object.toString(16)
+        + " type_info=0x" + info.typeInfo.toString(16));
     },
 
     _ZSt9terminatev(guest) {

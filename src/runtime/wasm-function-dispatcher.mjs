@@ -52,6 +52,23 @@ export function createWasmFunctionDispatcher({
   }
 
   const batches = validateManifest(manifest);
+  const skipped = (manifest.skippedRanges ?? []).map(fn => ({
+    ...fn, start: BigInt(fn.start), end: BigInt(fn.end)
+  })).sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
+  const encounteredSkips = new Set();
+  function reportSkip(pc, lr) {
+    let lo = 0, hi = skipped.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (skipped[mid].start <= pc) lo = mid + 1;
+      else hi = mid;
+    }
+    const fn = skipped[lo - 1];
+    if (!fn || pc >= fn.end || encounteredSkips.has(fn.start)) return;
+    encounteredSkips.add(fn.start);
+    console.warn("[skipped-function] " + fn.name + " pc=0x" + pc.toString(16)
+      + " lr=0x" + lr.toString(16) + " " + fn.failure);
+  }
   const cache = new Map();
   const inflight = new Map();
   const functionOverrides = new Map();
@@ -124,6 +141,7 @@ export function createWasmFunctionDispatcher({
     guestToOffset = null,
     onDispatch = null,
     stepEvents = true,
+    yieldOnTimeSlice = false,
     shouldYield = () => false,
     initialCallStack = null,
     threadId = 0
@@ -433,6 +451,7 @@ export function createWasmFunctionDispatcher({
       if (!batch) {
         let importHandler = imports.get(pc);
         if (!importHandler) {
+          if (skipped.length) reportSkip(pc, getX(30));
           const plt = resolvePltImport(pc);
           if (plt) {
             setX(16, plt.gotSlot);
@@ -626,6 +645,14 @@ export function createWasmFunctionDispatcher({
       const nextPc = getPc();
       t7("POST startPc=0x" + BigInt(pc).toString(16) + " handoff=" + handoff + " nextPc=0x" + BigInt(nextPc).toString(16) + " lr=0x" + BigInt(getX(30)).toString(16));
 
+      if (handoff === 3n) {
+        // A tight loop can exhaust its instruction budget at its starting PC.
+        // Preserve the shadow stack and resume there even if the PC is unchanged.
+        setStatus(0);
+        if (!yieldOnTimeSlice) continue;
+        return { executed, returned: false, reason: "thread-yield", pc: nextPc,
+          dispatches, callDepth: callStack.length, callStack, batch: lastBatch, lastPc };
+      }
       if (handoff === 1n) {
         // Save caller's LR; the batch already set x30=returnSite and pc=callee.
         tr23("handoff1 startPc=0x" + BigInt(pc).toString(16) + " nextPc=0x" + BigInt(nextPc).toString(16) + " rs=0x" + BigInt(getX(30)).toString(16), getX(30));
@@ -708,6 +735,7 @@ export function createWasmFunctionDispatcher({
           setPc(plt.target);
           continue;
         }
+        if (skipped.length) reportSkip(pc, getX(30));
         // Some translated batches contain untranslated thunk bodies (e.g. `b` trampolines).
         // Decode simple unconditional branches before falling back to synthetic return-0.
         const ins0 = readU32(pc);

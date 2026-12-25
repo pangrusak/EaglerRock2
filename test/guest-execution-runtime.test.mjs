@@ -249,6 +249,27 @@ function yieldingRunModule() {
   return Uint8Array.from(bytes);
 }
 
+test("a suspended host callback returns once and leaves the main thread available for the next callback", async () => {
+  const runtime = createGuestExecutionRuntime({
+    initialMemoryPages: 16, maximumMemoryPages: 16, stackBytes: 4096,
+    guestMemoryBase: 0x7000000000n,
+    dispatchManifest: resumeManifest, loadBytes: async () => yieldingRunModule()
+  });
+  const result = await runtime.invokeGuest(0x7000001000n, {
+    threadId: 1, maxDispatches: 1, yieldOnBudget: true, noTerminateOnReturn: true
+  });
+  assert.equal(result.yielded, true);
+  await runtime.runScheduler({ timeSlice: 1, maxTotalDispatches: 8 });
+  assert.equal(runtime.getThreads().get(1).status, "idle");
+  assert.deepEqual(runtime.getReadyQueue(), []);
+  const next = await runtime.invokeGuest(0x7000001004n, {
+    threadId: 1, args: [42n], noTerminateOnReturn: true
+  });
+  assert.equal(next.x0, 42n);
+  assert.deepEqual(runtime.getReadyQueue(), []);
+  runtime.close();
+});
+
 test("resumes a spawned thread from its yielded pc instead of re-running its entry point", async () => {
   const runtime = createGuestExecutionRuntime({
     initialMemoryPages: 16,

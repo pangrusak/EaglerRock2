@@ -172,7 +172,13 @@ export function registerBionicMemoryImports(runtime, importStubs) {
     },
     memset(guest) {
       const dst = guest.getX(0), value = byteArgument(guest.getX(1));
-      const length = lengthArgument(guest.getX(2));
+      const count = guest.getX(2);
+      if (count > MAX_MEMORY_OPERATION) {
+        throw new RangeError("memset length exceeds the Bionic memory-operation limit"
+          + " length=0x" + count.toString(16) + " dst=0x" + dst.toString(16)
+          + " lr=0x" + guest.getX(30).toString(16));
+      }
+      const length = lengthArgument(count);
       if (length) writeBytes(guest, dst, new Uint8Array(length).fill(value));
       returnValue(guest, dst);
     },

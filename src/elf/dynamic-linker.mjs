@@ -90,6 +90,9 @@ export function parseElfDynamic(bytes, elf, { metadataOnly = false } = {}) {
     if (values.length > 1) throw new ElfFormatError("PT_DYNAMIC repeats singleton tag " + tag);
   }
   if (tags.has(DT.SYMBOLIC)) throw new ElfFormatError("DT_SYMBOLIC lookup semantics are not yet supported");
+  if (tags.has(DT.VERSYM) && !tags.has(DT.SYMTAB)) {
+    throw new ElfFormatError("ELF symbol version metadata requires a dynamic symbol table");
+  }
   const one = (tag, required = false) => {
     const values = tags.get(tag);
     if (!values?.length) {
