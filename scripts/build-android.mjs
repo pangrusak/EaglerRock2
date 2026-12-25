@@ -128,7 +128,7 @@ if (argumentError || args.length < 6 || args.length > 7
     } else {
       process.stdout.write("No prior WASM cache found; this is a cold translation. Future builds will reuse its cache.\n");
     }
-    const translatorArgs = ["-jar", jar, "emit-wasm-apk-all-shared", apk, rootEntry,
+    const translatorArgs = ["-Xmx8g", "-jar", jar, "emit-wasm-apk-all-shared", apk, rootEntry,
       output, firstAddress, gapBytes, stubBase, stubStride];
     if (cacheSource) translatorArgs.push("--cache-from", cacheSource);
     await run("java", translatorArgs, process.cwd());
