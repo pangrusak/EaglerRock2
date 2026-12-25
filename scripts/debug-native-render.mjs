@@ -32,17 +32,11 @@ egl.onPresent = (frame, surface) => {
   }
 };
 
-// Register C++ exception overrides (including the crash site at 0x7015660ad8)
-if (runtime.bionicCxxAbiImports) {
-  console.log("[CXX] Registering C++ exception overrides...");
-  runtime.bionicCxxAbiImports.registerCxxExceptionOverrides({
-    "__cxa_throw": "0x701566c088",
-    // Crash site at 0x7015660ad8 - likely __cxa_begin_catch or similar
-    "0x7015660ad8": "0x7015660ad8",
-  });
-}
 
-// Also register directly on runtime
+
+// NOTE: do not install JS-throwing __cxa_throw override; it breaks dispatcher.
+// We log throws below and let real unwind attempt.
+
 const crashAddr = 0x7015660ad8n;
 let crashHits = 0;
 runtime.runtime.registerFunctionOverride(crashAddr, async (ctx) => {
@@ -50,52 +44,93 @@ runtime.runtime.registerFunctionOverride(crashAddr, async (ctx) => {
   if (crashHits <= 5) {
     console.log("[CRASH_OVERRIDE] Hit at 0x" + crashAddr.toString(16) + " lr=0x" + ctx.getX(30).toString(16) + " sp=0x" + ctx.getSp().toString(16) + " x0=0x" + ctx.getX(0).toString(16) + " x1=0x" + ctx.getX(1).toString(16));
   }
-  // Return 0 to continue
   ctx.setX(0, 0n);
   return { continue: false };
 });
 console.log("[CRASH_OVERRIDE] Registered at 0x" + crashAddr.toString(16));
 
-console.log("[LAUNCH] Launching GameActivity...");
-await runtime.launchGameActivity({ width: 960, height: 540, format: 1, focused: true, options: { emulateAppCommands: false } });
-console.log("[LAUNCH] GameActivity launched.");
+// Init-bypass disabled by default; enable with ENABLE_INIT_BYPASS=1.
+if (process.env.ENABLE_INIT_BYPASS === "1") {
+  for (const addr of [0x70133ec6f0n, 0x70133ec6e0n, 0x70133ec458n]) {
+    try {
+      runtime.runtime.registerFunctionOverride(addr, async (ctx) => {
+        ctx.setX(0, 0n);
+        console.log("[init-bypass] hit 0x" + addr.toString(16) + " lr=0x" + ctx.getX(30).toString(16));
+        return { continue: false, value: 0n };
+      });
+      console.log("[init-bypass] registered 0x" + addr.toString(16));
+    } catch (e) {
+      console.log("[init-bypass] failed 0x" + addr.toString(16) + ": " + (e?.message ?? e));
+    }
+  }
+}
 
-// GameActivity's worker thread runs android_main itself; drive it through the scheduler
-console.log("[SCHEDULER] Running android_main in GameActivity worker via scheduler...");
-let pump = 0;
-while (!firstFramePresented && pump < 100) {
-  const sched = await runtime.runScheduler({ 
-    timeSlice: 5000, 
-    maxTotalDispatches: 250000, 
-    stepEvents: false,
-    onDispatch: (ev) => {
-      if (ev.type === "bad-pc-resync" || ev.type === "unmapped-pc") {
-        let where = "?";
-        try {
-          const pc = BigInt(ev.pc);
-          const m = runtime.guestMemory.mappings.find(x => pc >= x.guestStart && pc < x.guestEnd);
-          where = m ? m.name + " [" + "0x" + m.guestStart.toString(16) + "+0x" + m.size.toString(16) + "]" : "none";
-        } catch (e) { where = "err " + e.message; }
-        if (!globalThis.__badPcLogged) globalThis.__badPcLogged = new Set();
-        const key = ev.type + ":" + String(ev.pc);
-        if (!globalThis.__badPcLogged.has(key)) {
-          globalThis.__badPcLogged.add(key);
-          console.log("[DISPATCH] " + ev.type + " pc=0x" + BigInt(ev.pc).toString(16) + " map=" + where
-            + " x0=0x" + BigInt(ev.x0 ?? 0n).toString(16) + " x1=0x" + BigInt(ev.x1 ?? 0n).toString(16)
-            + " x2=0x" + BigInt(ev.x2 ?? 0n).toString(16) + " x19=0x" + BigInt(ev.x19 ?? 0n).toString(16)
-            + " lr=0x" + BigInt(ev.lr ?? 0n).toString(16) + " sp=0x" + BigInt(ev.sp ?? 0n).toString(16));
-        }
-      }
-    } 
+// cxa_throw handled by runtime C++ ABI overrides.
+runtime.runtime.registerFunctionOverride(0x7015660ee0n, async (ctx) => {
+  console.log("[terminate] lr=0x" + ctx.getX(30).toString(16) + " (blocked)");
+  try { runtime.blockThread?.(runtime.getCurrentThread?.()?.threadId ?? 2, "terminate", 0n); } catch {}
+  return { continue: false, yielded: true };
+});
+
+// Register override for sub_11e0c (malloc redirect function that failed translation)
+try {
+  runtime.runtime.registerFunctionOverride(0x70147e5e0cn, async (ctx) => {
+    console.log("[FUNC-OVERRIDE] sub_11e0c called lr=0x" + ctx.getX(30).toString(16));
+    // Return a reasonable default: the input pointer cast to size_t, or 0x1000
+    const inVal = ctx.getX(0);
+    // For malloc_usable_size-like behavior, return a small default
+    await writeFile('/tmp/override-hit.txt', 'override-hit\n'); await writeFile('/tmp/override-log.txt', 'override-called\n'+JSON.stringify({pc: pc.toString(16), x0: ctx.getX(0).toString(16)})+'\n'); ctx.setX(0, BigInt(0x1000));
+    return { continue: false, value: BigInt(0x1000) };
   });
-  pump++;
-  if (pump <= 20 || pump % 10 === 0) console.log("[SCHEDULER] #" + pump + ": totalDispatches=" + sched.totalDispatches + " threadsRemaining=" + sched.threadsRemaining + " frames=" + presentCount);
-  if (sched.totalDispatches === 0 && sched.threadsRemaining === 0) break;
-  await new Promise(r => setTimeout(r, 0));
+  console.log("[FUNC-OVERRIDE] registered at 0x70147e5e0c");
+  // Test if override is findable
+  const testOverride = runtime.runtime.functionOverrides?.get ? runtime.runtime.functionOverrides.get(0x70147e5e0cn) : (typeof functionOverrides !== "undefined" ? functionOverrides.get(0x70147e5e0cn) : "N/A");
+  console.log("[FUNC-OVERRIDE] test find: " + (testOverride !== undefined ? "yes, type=" + typeof testOverride : "no"));
+} catch (e) { console.log("[FUNC-OVERRIDE] fail: " + (e?.message ?? e)); }
+
+// Probe stalled synthetic-return address
+try {
+  let shits=0;
+  runtime.runtime.registerFunctionOverride(0x70147e5e0cn, async (ctx) => {
+    shits++;
+    if (shits <= 10) console.log("[STALL-PROBE] hit #" + shits + " lr=0x" + ctx.getX(30).toString(16) + " x0=0x" + ctx.getX(0).toString(16) + " x1=0x" + ctx.getX(1).toString(16));
+    return { continue: false, value: 0n };
+  });
+  console.log("[STALL-PROBE] registered");
+} catch (e) { console.log("[STALL-PROBE] fail: " + (e?.message ?? e)); }
+
+// __next_prime overflow guard
+try {
+  const __isPrime = (n) => { if (n < 2n) return false; if (n === 2n) return true; if ((n & 1n) === 0n) return false; for (let d = 3n; d * d <= n; d += 2n) if (n % d === 0n) return false; return true; };
+  const __nextPrime = (n) => { n = BigInt(n); if (n <= 2n) return 2n; if ((n & 1n) === 0n) n++; let tries = 0; while (!__isPrime(n) && tries < 100000) { n += 2n; tries++; } return n; };
+  runtime.runtime.registerFunctionOverride(0x701568fae8n, async (ctx) => {
+    const inVal = ctx.getX(0);
+    let out = inVal;
+    try { out = (inVal === 0xffffffffffffffffn || inVal > 0x7fffffffn) ? 2n : __nextPrime(inVal); } catch { out = 1048573n; }
+    console.log("[next-prime] in=" + inVal.toString() + " out=" + out.toString() + " lr=0x" + ctx.getX(30).toString(16));
+    ctx.setX(0, out);
+    return { continue: false, value: out };
+  });
+} catch {}
+
+// overflow_error throw site observed in logs; suppress.
+try {
+  runtime.runtime.registerFunctionOverride(0x7015690248n, async (ctx) => {
+    console.log("[overflow-throw-site] lr=0x" + ctx.getX(30).toString(16) + " suppressed");
+    ctx.setX(0, 0n);
+    return { continue: false, value: 0n };
+  });
+} catch {}
+
+// Suppress abort to keep guest alive (block thread).
+for (const [name, addr] of [["abort", 0x70202b5950n], ["__android_log_assert", 0x70203f46e0n]]) {
+  try {
+    runtime.runtime.registerFunctionOverride(addr, async (ctx) => {
+      console.log("[" + name + " called] lr=0x" + ctx.getX(30).toString(16) + " (blocking thread)");
+      const tid = runtime.getCurrentThread?.()?.threadId ?? 2;
+      try { runtime.blockThread?.(tid, name, BigInt(addr)); } catch {}
+      return { continue: false, yielded: true };
+    });
+  } catch {}
 }
 
-if (firstFramePresented) {
-  console.log("SUCCESS: Native FIRST_FRAME_PRESENTED achieved from game render loop");
-} else {
-  console.log("FIRST_FRAME_PRESENTED not reached (threads exhausted after " + pump + " scheduler slices)");
-}

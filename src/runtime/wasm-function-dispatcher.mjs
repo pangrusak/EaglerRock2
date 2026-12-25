@@ -768,11 +768,31 @@ export function createWasmFunctionDispatcher({
               + " total=" + stalledSyntheticTotal
               + " dispatches=" + dispatches + " callDepth=" + callStack.length);
           }
-          setX(0, 0n);
-          setPc(lr);
-          executed = true;
-          dispatches++;
-          veneerSteps = 0;
+          // If there's a registered function override for this PC, call it instead of synthetic return-0.
+          const override = functionOverrides.get(pc);
+          if (override !== undefined) {
+            const result = await override(runtime.getCurrentThread ? runtime.getCurrentThread() : null, {
+              getX: (n) => getX(n),
+              setX: (n, v) => setX(n, v),
+              getPc: () => getPc(),
+              setPc: (v) => setPc(v),
+              getSp: () => getSp(),
+              getLR: () => getLR(),
+            });
+            if (result?.continue === false) {
+              setX(0n, result?.value ?? 0n);
+              setPc(result?.nextPc ?? lr);
+            }
+            executed = true;
+            dispatches++;
+            veneerSteps = 0;
+          } else {
+            setX(0, 0n);
+            setPc(lr);
+            executed = true;
+            dispatches++;
+            veneerSteps = 0;
+          }
           if (topLevel) {
             return { executed: true, returned: true, reason: "stalled-fallback-return", pc: lr, nextPc: lr, dispatches, callDepth: 0, batch: batch.index };
           }

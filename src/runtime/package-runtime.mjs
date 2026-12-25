@@ -319,6 +319,15 @@ export async function createPackagedGuestRuntime({
   const bionicLibcImports = registerBionicLibcImports(runtime, importStubs, { librarySet });
   const bionicPthreadImports = registerBionicPthreadImports(runtime, importStubs);
   const bionicCxxAbiImports = registerBionicCxxAbiImports(runtime, importStubs);
+  try {
+    const ov = bionicCxxAbiImports.registerCxxExceptionOverrides?.({
+      "__cxa_throw": "0x701567c088",
+      "__cxa_begin_catch": "0x701567c9f0",
+      "__cxa_end_catch": "0x701567ccb4",
+      "__cxa_rethrow": "0x701567d1b0"
+    });
+    if (ov?.registered?.length) console.log("[cxx-overrides] registered=" + ov.registered.map(x=>x.name).join(","));
+  } catch (e) { console.log("[cxx-overrides] failed: " + (e?.message || e)); }
   const configuredApiLevel = androidApiLevel ?? runtimeManifest.androidApiLevel ?? 35;
   const bionicSystemImports = registerBionicSystemImports(runtime, importStubs, {
     apiLevel: configuredApiLevel,
@@ -725,12 +734,20 @@ export async function createPackagedGuestRuntime({
       logFileOutput(4, "[REACQ] tid=" + tid + " ptr=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " status=" + (tc?.status));
     }
     const tc = runtime.getThreads().get(tid);
-    if (!tc || tc.status === "terminated") { condWaitMutex.delete(tid); return false; } // a dead thread must not take the mutex
+    if (!tc || tc.status === "terminated") { condWaitMutex.delete(tid); return false; }
     if (m.owner === null || m.owner === tid) { condWaitMutex.delete(tid); m.owner = tid; m.recursion = 0; m.ownerSince = Date.now(); return true; }
-    // Another thread still owns it; keep the condWaitMutex mapping so we can
-    // retry reacquisition on the next signal. __grantMutex unblocks us once
-    // the mutex is handed over.
     const ownerTc = runtime.getThreads().get(m.owner);
+    // Recovery: if owner is itself blocked on cond-wait (not holding mutex in practice), allow waiter to proceed.
+    if (ownerTc && ownerTc.status === "blocked" && ownerTc.blockReason === "cond-wait") {
+      console.log("[REACQ-STEAL] tid=" + tid + " mutex=0x" + mutexPtr.toString(16) + " from owner=" + m.owner);
+      condWaitMutex.delete(tid); m.owner = tid; m.recursion = 0; m.ownerSince = Date.now(); return false;
+    }
+    // Recovery: owner reported running but hasn't released the mutex for too long -> steal.
+    if (ownerTc && ownerTc.status === "running" && (Date.now() - (m.ownerSince || 0)) > 2000) {
+      console.log("[REACQ-STEAL-TIMEOUT] tid=" + tid + " mutex=0x" + mutexPtr.toString(16) + " from owner=" + m.owner);
+      condWaitMutex.delete(tid); m.owner = tid; m.recursion = 0; m.ownerSince = Date.now(); return false;
+    }
+    console.log("[REACQ-FAIL] tid=" + tid + " mutex=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " ownerStatus=" + (ownerTc ? ownerTc.status : "gone") + " ownerBlock=" + (ownerTc ? (ownerTc.blockReason || "-") + ":" + (ownerTc.blockOn ? ("0x"+ownerTc.blockOn.toString(16)) : "-") : "-") + " ownerPc=" + (ownerTc ? ("0x"+BigInt(ownerTc.pc||0).toString(16)) : "-"));
     logFileOutput(4, "[REACQ-FAIL] tid=" + tid + " mutex=0x" + mutexPtr.toString(16) + " owner=" + m.owner + " ownerStatus=" + (ownerTc ? ownerTc.status : "gone") + " ownerBlock=" + (ownerTc ? (ownerTc.blockReason || "-") + ":" + (ownerTc.blockOn ? ownerTc.blockOn.toString(16) : "-") : "-"));
     if (m.waiters.size === 0) m.waitSince = Date.now();
     m.waiters.add(tid);
@@ -821,6 +838,13 @@ export async function createPackagedGuestRuntime({
       // POSIX: ETIMEDOUT returns with the mutex held.
       runtime.writeThreadRegister?.(tid, 0, 110n);
       if (__reacquireCondMutex(tid)) runtime.unblockThread(tid);
+      else {
+        const tc2 = runtime.getThreads().get(tid);
+        if (tc2 && tc2.status === "blocked" && tc2.blockReason === "cond-wait") {
+          tc2.blockReason = "mutex";
+          tc2.blockOn = condWaitMutex.get(tid) ?? tc2.blockOn;
+        }
+      }
     };
     const timer = setTimeout(fire, Math.max(0, deadlineMs - Date.now()));
     condTimers.set(tid, { timer, deadlineMs });
@@ -842,7 +866,15 @@ export async function createPackagedGuestRuntime({
           woke = true;
           console.log("[signalCondVar] unblocked tid=" + tid);
         } else {
-          console.log("[signalCondVar] reacquire-mutex failed tid=" + tid);
+          // Mutex still owned: __reacquireCondMutex queued tid as a mutex waiter.
+          // Convert blocked reason so __grantMutex can wake it when owner unlocks.
+          const tc2 = runtime.getThreads().get(tid);
+          if (tc2 && tc2.status === "blocked" && tc2.blockReason === "cond-wait") {
+            tc2.blockReason = "mutex";
+            tc2.blockOn = condWaitMutex.get(tid) ?? tc2.blockOn;
+          }
+          woke = true;
+          console.log("[signalCondVar] queued-for-mutex tid=" + tid);
         }
       }
     }
@@ -888,9 +920,9 @@ export async function createPackagedGuestRuntime({
           ctx.setX(0, 0n);
           // Spawn the GameActivity worker as a scheduler thread too
           try {
-            const tid = __nextGuestTid++;
-            runtime.spawnThread(start, arg);
-            logFileOutput(4, "[pthread_create] spawned GameActivity worker tid=0x" + tid.toString(16) + " start=0x" + start.toString(16));
+            const tid = runtime.spawnThread(start, arg);
+            try { runtime.markThreadPersistent?.(tid); } catch {}
+            logFileOutput(4, "[pthread_create] spawned GameActivity worker tid=" + tid + " start=0x" + start.toString(16));
             yieldAfterSpawn();
           } catch (e) {
             logFileOutput(4, "[pthread_create] GameActivity worker spawn failed: " + (e?.message || e));
@@ -1023,6 +1055,13 @@ export async function createPackagedGuestRuntime({
           if (tc.blockReason === "cond-wait" && tc.blockOn === condPtr) {
             __clearCondTimer(tid);
             if (__reacquireCondMutex(tid)) runtime.unblockThread(tid);
+            else {
+              const tc2 = runtime.getThreads().get(tid);
+              if (tc2 && tc2.status === "blocked" && tc2.blockReason === "cond-wait") {
+                tc2.blockReason = "mutex";
+                tc2.blockOn = condWaitMutex.get(tid) ?? tc2.blockOn;
+              }
+            }
           }
         }
         ctx.setX(0, 0n);

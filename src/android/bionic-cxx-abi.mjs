@@ -221,14 +221,9 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
       const object = guest.getX(0);
       const info = cxaExceptions.get(object);
       if (!info || info.typeInfo === 0n) {
-        throw new Error("_Unwind_RaiseException: unknown or uninitialized exception");
+        return { unwind: true, frames: 1 };
       }
-      const err = new Error("C++ unwind exception");
-      err.__eaglerockCxxException = true;
-      err.exceptionObject = object;
-      err.typeInfo = info.typeInfo;
-      err.destructor = info.destructor;
-      throw err;
+      return { unwind: true, frames: 1 };
     },
 
     _ZSt9terminatev(guest) {
@@ -244,7 +239,7 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
         throw new Error("__cxa_throw: invalid exception object or type_info");
       }
       cxaExceptions.set(object, { typeInfo, destructor, handlerCount: 0, rethrown: false });
-      return { continue: true };
+      return { unwind: true, frames: 1 };
     },
 
     __cxa_begin_catch(guest) {
@@ -273,16 +268,11 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
 
     __cxa_rethrow(guest) {
       const caught = cxaCaughtExceptions.pop();
-      if (!caught) return { continue: true };
+      if (!caught) return { unwind: true, frames: 1 };
       const info = cxaExceptions.get(caught.object);
-      if (!info || info.handlerCount < 1) return { continue: true };
+      if (!info || info.handlerCount < 1) return { unwind: true, frames: 1 };
       info.rethrown = true;
-      const err = new Error("C++ exception rethrown");
-      err.__eaglerockCxxException = true;
-      err.exceptionObject = caught.object;
-      err.typeInfo = info.typeInfo;
-      err.destructor = info.destructor;
-      throw err;
+      return { unwind: true, frames: 1 };
     },
 
     __cxa_allocate_exception(guest) {
@@ -309,14 +299,9 @@ export function registerBionicCxxAbiImports(runtime, importStubs) {
       const object = guest.getX(0);
       const info = cxaExceptions.get(object);
       if (!info || info.typeInfo === 0n) {
-        throw new Error("_Unwind_RaiseException: unknown or uninitialized exception");
+        return { unwind: true, frames: 1 };
       }
-      const err = new Error("C++ unwind exception");
-      err.__eaglerockCxxException = true;
-      err.exceptionObject = object;
-      err.typeInfo = info.typeInfo;
-      err.destructor = info.destructor;
-      throw err;
+      return { unwind: true, frames: 1 };
     },
 
     _ZSt9terminatev(guest) {

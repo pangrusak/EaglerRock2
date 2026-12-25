@@ -239,6 +239,11 @@ export function createGuestExecutionRuntime({
     yieldRequested = false;
   }
 
+  function markThreadPersistent(threadId) {
+    if (!threads.has(threadId)) throw new RangeError("No thread " + threadId + " to mark persistent");
+    persistentThreads.add(threadId);
+  }
+
   function blockThread(threadId, reason, blockOn = null) {
     const ctx = threads.get(threadId);
     if (!ctx || ctx.status !== THREAD_RUNNING) {
@@ -935,6 +940,7 @@ export function createGuestExecutionRuntime({
       });
     },
     spawnThread,
+    markThreadPersistent,
     runScheduler,
     isSchedulerRunning: () => schedulerRunning,
     requestYield,

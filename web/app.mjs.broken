@@ -1,0 +1,178 @@
+import { createPackagedGuestRuntime } from "/src/runtime/package-runtime.mjs";
+
+const state = document.querySelector("#state");
+const canvas = document.querySelector("#game");
+const base = 0x7000000000n;
+
+let firstFramePresented = false;
+
+// Genuine-rendering instrumentation
+const hostInitiatedSwapCount = { value: 0 };
+const guestOriginatedSwapCount = { value: 0 };
+const presentationTimes = [];
+const presentationIntervals = [];
+const guestRenderTimes = [];
+const wasmDispatchTimes = [];
+let lastPresentTime = null;
+let framePixelHashes = [];
+const BLUE_FRAME_HASH = "0x3399ff"; // host clearColor(0.0, 0.5, 1.0, 1.0)
+
+function log(msg) {
+  console.log("[web]", msg);
+  state.textContent = msg;
+}
+
+// Diagnostic: dump full state of all scheduler threads
+function dumpThreadState(pkgRuntime, label) {
+  const runtime = pkgRuntime.runtime;
+  const threadMap = pkgRuntime.getThreads();
+  const readyQueue = pkgRuntime.getReadyQueue ? pkgRuntime.getReadyQueue() : [];
+  const stats = pkgRuntime.stats ? pkgRuntime.stats() : {};
+  console.log("[THREAD-DUMP] " + label + " threads=" + threadMap.size + " readyQueue=" + JSON.stringify(readyQueue) + " stats=" + JSON.stringify(stats));
+  for (const [tid, ctx] of threadMap) {
+    const pc = runtime.readThreadRegister(tid, "pc");
+    const sp = runtime.readThreadRegister(tid, "sp");
+    const x0 = runtime.readThreadRegister(tid, 0);
+    const lr = runtime.readThreadRegister(tid, 30);
+    console.log("[THREAD-DUMP] tid=" + tid + " status=" + (ctx.status ?? "?") + " blockReason=" + (ctx.blockReason ?? "-") + " blockOn=" + (ctx.blockOn != null ? "0x" + ctx.blockOn.toString(16) : "-") + " started=" + ctx.started + " initialized=" + ctx.initialized + " pc=" + (pc != null ? "0x" + pc.toString(16) : "null") + " sp=" + (sp != null ? "0x" + sp.toString(16) : "null") + " x0=0x" + (x0 != null ? x0.toString(16) : "null") + " lr=0x" + (lr != null ? lr.toString(16) : "null") + " callStackDepth=" + (ctx.callStack ? ctx.callStack.length : 0));
+  }
+}
+
+function hashCanvasPixels(source) {
+  try {
+    if (!source) return "0x0";
+    let glCtx = source;
+    let canvasEl = null;
+    if (typeof source.getContext === "function") {
+      canvasEl = source;
+      glCtx = source.getContext("webgl2") || source.getContext("webgl");
+    }
+    if (!glCtx || typeof glCtx.readPixels !== "function") {
+      if (canvasEl) {
+        const w = 64, h = 64;
+        const c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        const ctx2d = c.getContext("2d");
+        if (!ctx2d) return "0x0";
+        ctx2d.drawImage(canvasEl, 0, 0, w, h);
+        const data = ctx2d.getImageData(0, 0, w, h).data;
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < data.length; i++) { hash ^= data[i]; hash = Math.imul(hash, 0x01000193) >>> 0; }
+        return "0x" + hash.toString(16).padStart(8, "0");
+      }
+      return "0x0";
+    }
+    const w = Math.min(64, glCtx.drawingBufferWidth || 64);
+    const h = Math.min(64, glCtx.drawingBufferHeight || 64);
+    if (w === 0 || h === 0) return "0x0";
+    const pixels = new Uint8Array(w * h * 4);
+    glCtx.readPixels(0, 0, w, h, glCtx.RGBA, glCtx.UNSIGNED_BYTE, pixels);
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < pixels.length; i++) { hash ^= pixels[i]; hash = Math.imul(hash, 0x01000193) >>> 0; }
+    return "0x" + hash.toString(16).padStart(8, "0");
+  } catch {
+    return "0x0";
+  }
+}
+
+async function readPkg(p) {
+  let url = "/payload/" + p;
+  let response = await fetch(url);
+  if (!response.ok && !p.startsWith("code/")) {
+    const fallback = "/payload/code/" + p;
+    const r2 = await fetch(fallback);
+    if (r2.ok) { response = r2; url = fallback; }
+  }
+  if (!response.ok) {
+    const err = new Error("Fetch failed: " + url + " HTTP " + response.status);
+    if (response.status === 404) err.code = "ENOENT";
+    throw err;
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+const listFiles = async () => [];
+
+async function main() {
+  log("Creating guest runtime…");
+  const runtime = await createPackagedGuestRuntime({
+    readFile: readPkg,
+    listFiles,
+    canvas,
+    surfaceWidth: 960,
+    surfaceHeight: 540,
+    logFileOutput: (level, message) => console.log("[guest]", message),
+    maxGuestDispatches: 10000000,
+    maximumCachedBatches: 16,
+  });
+
+  // Hook EGL onPresent to detect FIRST_FRAME_PRESENTED from the game's render loop.
+  const egl = runtime.androidEglRuntime;
+  egl.onPresent = (frame, surface) => {
+    const now = performance.now();
+    if (lastPresentTime !== null) {
+      presentationIntervals.push(now - lastPresentTime);
+    }
+    lastPresentTime = now;
+    presentationTimes.push(now);
+    const pixelHash = hashCanvasPixels(egl.contexts.get(egl.currentContext)?.gl ?? null);
+    if (pixelHash) {
+      framePixelHashes.push(pixelHash);
+      if (framePixelHashes.length > 60) framePixelHashes.shift();
+    }
+    if (!firstFramePresented) {
+      firstFramePresented = true;
+      log("FIRST_FRAME_PRESENTED (present #1) pixelHash=" + pixelHash + " intervalMs=" + (presentationIntervals.length ? presentationIntervals[presentationIntervals.length - 1].toFixed(2) : "n/a"));
+    } else if (presentationTimes.length <= 10 || presentationTimes.length % 60 === 0) {
+      log("onPresent #" + presentationTimes.length + " pixelHash=" + pixelHash + " intervalMs=" + (presentationIntervals.length ? presentationIntervals[presentationIntervals.length - 1].toFixed(2) : "n/a") + " hostSwaps=" + hostInitiatedSwapCount.value + " guestSwaps=" + guestOriginatedSwapCount.value);
+    }
+  };
+
+  globalThis.__runtime = runtime;
+  globalThis.__glesTrace = true; // Enable GLES command tracing for genuine-rendering verification
+  log("Runtime created. stats: " + JSON.stringify(runtime.stats()));
+  if (new URLSearchParams(globalThis.location?.search ?? "").has("trace")) {
+    const G3 = 0x70141798e8n;
+    const Q = (ctx, a) => { try { const b = ctx.readGuest(a, 8); return "0x" + new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0, true).toString(16); } catch (e) { return "?"; } };
+    let helperHits = 0;
+    const watch = (addr, label, cond) => runtime.runtime.registerFunctionOverride(BigInt(addr), (ctx) => {
+      if (!cond || cond(ctx)) log("[watch " + label + "] x0=0x" + ctx.getX(0).toString(16) + " x1=0x" + ctx.getX(1).toString(16) + " x2=0x" + ctx.getX(2).toString(16) + " lr=0x" + ctx.getX(30).toString(16) + " sp=0x" + ctx.getSp().toString(16) + " g1=" + Q(ctx, 0x70141798d8n) + " d8=" + Q(ctx, 0x70141798d8n) + " e8=" + Q(ctx, G3));
+      return { continue: true };
+    });
+    watch(0x700b520bb8n, "ctor", () => true);
+    watch(0x700b520cf0n, "setter", () => true);
+    watch(0x700c72fbe0n, "helper", (ctx) => ctx.getX(0) === 0n || (helperHits++ < 5));
+    watch(0x7008cba530n, "frag530", () => true);
+    watch(0x7008cba558n, "frag558", () => true);
+  }
+  log("Running library constructors…");
+  await runtime.initialize({ maxDispatchesPerInit: 500000, yieldOnInitBudget: true, maxConstructors: 500, tolerateErrors: true });
+  log("Library constructors done.");
+
+  let throwLogs = 0, termLogs = 0;
+  // libc++_shared.so is loaded at 0x70155c4000; __cxa_throw is at +0xb8088.
+  // It lives inside a translated batch, so intercept it as a function override.
+  // cxa_throw handled by runtime C++ ABI overrides.
+  for (const [name, addr] of [["abort", 0x70202b5950n], ["__android_log_assert", 0x70203f46e0n]]) {
+    try {
+      runtime.runtime.registerFunctionOverride(addr, async (ctx) => {
+        log("[" + name + " called] lr=0x" + ctx.getX(30).toString(16) + " (blocking)");
+        try { runtime.blockThread?.(runtime.getCurrentThread?.()?.threadId ?? 2, name, BigInt(addr)); } catch {}
+        return { continue: false, yielded: true };
+      });
+    } catch {}
+  }
+
+  runtime.runtime.registerFunctionOverride(0x7015660ee0n, async (ctx) => {
+    if (termLogs++ < 10) log("[std::terminate] lr=0x" + ctx.getX(30).toString(16) + " (blocked)");
+    try { runtime.blockThread?.(runtime.getCurrentThread?.()?.threadId ?? 2, "terminate", 0n); } catch {}
+    return { continue: false, yielded: true };
+  });
+
+  // Targeted OOB/trap PCs observed to kill thread 2 during init.
+  // trap overrides disabled
+
+main().catch((error) => {
+  console.error("Fatal:", error);
+  state.textContent = "Fatal error: " + (error?.message ?? error);
+});

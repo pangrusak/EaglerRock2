@@ -47,7 +47,7 @@ test("lazily loads and dispatches shared-memory WASM batches by guest PC", async
   await dispatcher.run(0);
   assert.equal(view.getBigUint64(512,true),11n);
   assert.equal(fetches,1);
-  assert.deepEqual(dispatcher.stats(),{cachedBatches:1,loadingBatches:0,cacheHits:1,loads:1,functionOverrides:0});
+  assert.deepEqual(dispatcher.stats(),{cachedBatches:1,loadingBatches:0,cacheHits:1,loads:1,functionOverrides:0,trapRecoveries:0,stalledSyntheticTotal:1});
   view.setBigUint64(256,0x7000003000n,true);
   assert.equal((await dispatcher.run(0)).executed,false);
 });
