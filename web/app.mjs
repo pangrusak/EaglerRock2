@@ -97,6 +97,7 @@ async function main() {
     logFileOutput: (level, message) => console.log("[guest]", message),
     maxGuestDispatches: 10000000,
     maximumCachedBatches: 192,
+    maxCachedSourceBytes: 6 * 1024 * 1024,
     maximumMemoryPages: 20480,
   });
 
@@ -136,7 +137,8 @@ async function main() {
       totalBytes: performance.memory.totalJSHeapSize,
       limitBytes: performance.memory.jsHeapSizeLimit
     } : null;
-    log("Runtime heartbeat: " + JSON.stringify({ runtime: runtime.stats(), heap }));
+    log("Runtime heartbeat: " + JSON.stringify({ runtime: runtime.stats(), heap,
+      wasmMemoryBytes: runtime.runtime.memory.buffer.byteLength }));
   }, 30000);
   const query = new URLSearchParams(location.search);
   globalThis.__glesTrace = query.has("gles") || query.has("trace");
@@ -170,8 +172,9 @@ async function main() {
   log("Launching GameActivity...");
   // Keep delivering vsync while an asynchronous looper poll is suspended.
   function tick() {
-    // Wake a sleeping looper without marking the GameActivity pipe readable.
-    runtime.signalVsync();
+    // The guest registered its Choreographer callback on ALooper fd 7.
+    // Signal that descriptor so pollOnce invokes the guest callback each frame.
+    runtime.signalVsync(7n);
     requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);

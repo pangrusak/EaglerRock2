@@ -36,10 +36,12 @@ export function createGuestExecutionRuntime({
   initialMemoryPages = 256,
   maximumMemoryPages = 32767,
   maximumCachedBatches = 16,
+  maxCachedSourceBytes = 8 * 1024 * 1024,
   guestMemoryBase,
   importStubs = [],
   maxGuestDispatches = 1_000_000,
   stackBytes = 8 * 1024 * 1024,
+  threadStackBytes = 2 * 1024 * 1024,
   dispatchManifest,
   loadBytes,
   guestMemory = null,
@@ -73,6 +75,9 @@ export function createGuestExecutionRuntime({
   if (!Array.isArray(importStubs)) throw new TypeError("importStubs must be an array");
   if (!Number.isSafeInteger(stackBytes) || stackBytes < 4096 || stackBytes > 256 * 1024 * 1024) {
     throw new RangeError("stackBytes must be between 4 KiB and 256 MiB");
+  }
+  if (!Number.isSafeInteger(threadStackBytes) || threadStackBytes < 64 * 1024 || threadStackBytes > 256 * 1024 * 1024) {
+    throw new RangeError("threadStackBytes must be between 64 KiB and 256 MiB");
   }
   if (!Number.isSafeInteger(maxGuestDispatches) || maxGuestDispatches < 1 || maxGuestDispatches > 10_000_000) {
     throw new RangeError("maxGuestDispatches must be between 1 and 10000000");
@@ -114,7 +119,8 @@ export function createGuestExecutionRuntime({
     memory,
     manifest: dispatchManifest,
     loadBytes,
-    maxCachedBatches: maximumCachedBatches
+    maxCachedBatches: maximumCachedBatches,
+    maxCachedSourceBytes
   });
 
   let closed = false;
@@ -180,9 +186,9 @@ export function createGuestExecutionRuntime({
 
   function allocateThreadStack() {
     const slack = 64 * 1024;
-    const total = stackBytes + slack * 2;
+    const total = threadStackBytes + slack * 2;
     const start = mapper.allocateRuntime(total, 16, "thread-stack");
-    return start + BigInt(slack + stackBytes);
+    return start + BigInt(slack + threadStackBytes);
   }
 
   function spawnThread(entryPoint, arg, stackPointer = null) {

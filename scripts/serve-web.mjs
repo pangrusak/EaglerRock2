@@ -5,8 +5,10 @@ import path from "node:path";
 
 const root = process.cwd();
 const port = Number(process.env.PORT ?? 8080);
+const androidWork = path.resolve(process.env.EAGLERROCK_ANDROID_WORK ?? "build/android");
+const payloadRoot = path.join(androidWork, "payload");
 const live = process.argv.includes("--translated")
-  ? await (await import("./translated-payload.mjs")).openTranslatedPayload()
+  ? await (await import("./translated-payload.mjs")).openTranslatedPayload(androidWork)
   : null;
 const types = new Map([
   [".html", "text/html; charset=utf-8"], [".mjs", "text/javascript; charset=utf-8"],
@@ -31,11 +33,11 @@ createServer(async (request, response) => {
       if (relativePath.startsWith("wasm/")) {
         relativePath = "code/" + relativePath;
       }
-      filename = path.join(root, "build", "android", "payload", relativePath);
+      filename = path.join(payloadRoot, relativePath);
     }
     else filename = path.join(root, "web", pathname.slice(1));
     filename = path.resolve(filename);
-    const allowed = [path.join(root, "web") + path.sep, path.join(root, "src") + path.sep, path.join(root, "build", "android", "payload") + path.sep];
+    const allowed = [path.join(root, "web") + path.sep, path.join(root, "src") + path.sep, payloadRoot + path.sep];
     if (!allowed.some(prefix => filename.startsWith(prefix))) {
       response.writeHead(403).end("Forbidden");
       return;

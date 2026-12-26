@@ -9,7 +9,7 @@
     "test:elf": "node --test test/elf.test.mjs",
     "test:relay": "npm --prefix harness/eaglerrock/relay test",
     "extract:apk": "node scripts/extract-apk.mjs",
-    "build:android": "node scripts/build-android.mjs",
+    "build:android": "node --expose-gc scripts/build-android.mjs",
     "repackage:android": "node scripts/repackage-android.mjs",
     "build:harness-pak": "node scripts/build-harness-pak.mjs",
     "build:pak": "node scripts/build-pak.mjs",

@@ -41,7 +41,8 @@ export function createWasmFunctionDispatcher({
   memory,
   manifest,
   loadBytes,
-  maxCachedBatches = 64
+  maxCachedBatches = 64,
+  maxCachedSourceBytes = 8 * 1024 * 1024
 }) {
   if (!(memory instanceof WebAssembly.Memory) || !(memory.buffer instanceof SharedArrayBuffer)) {
     throw new TypeError("A shared WebAssembly.Memory is required");
@@ -49,6 +50,9 @@ export function createWasmFunctionDispatcher({
   if (typeof loadBytes !== "function") throw new TypeError("loadBytes must be a function");
   if (!Number.isSafeInteger(maxCachedBatches) || maxCachedBatches < 1 || maxCachedBatches > 1024) {
     throw new RangeError("maxCachedBatches must be an integer from 1 through 1024");
+  }
+  if (!Number.isSafeInteger(maxCachedSourceBytes) || maxCachedSourceBytes < 64 * 1024 || maxCachedSourceBytes > 512 * 1024 * 1024) {
+    throw new RangeError("maxCachedSourceBytes must be between 64 KiB and 512 MiB");
   }
 
   const batches = validateManifest(manifest);
@@ -73,7 +77,7 @@ export function createWasmFunctionDispatcher({
   let cachedSourceBytes = 0;
   // Keep enough source modules hot to avoid recompiling on every scheduler
   // revisit, while placing a firm bound on retained WASM bytes.
-  const maxSourceBytes = 8 * 1024 * 1024;
+  const maxSourceBytes = maxCachedSourceBytes;
   const inflight = new Map();
   const functionOverrides = new Map();
   let cacheHits = 0;

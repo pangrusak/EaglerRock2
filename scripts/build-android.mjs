@@ -113,6 +113,7 @@ if (argumentError || args.length < 6 || args.length > 7
 
   try {
     const staged = await extractAndroidApk(apk, path.join(work, "extracted"));
+    if (typeof globalThis.gc === "function") globalThis.gc();
     process.stdout.write("Validated and staged " + staged.extractedFiles + " APK files ("
       + staged.extractedBytes + " bytes).\n");
 

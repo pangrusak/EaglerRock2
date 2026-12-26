@@ -51,8 +51,10 @@ export async function createPackagedGuestRuntime({
   initialMemoryPages = 256,
   maximumMemoryPages = 32767,
   maximumCachedBatches = 64,
+  maxCachedSourceBytes = 8 * 1024 * 1024,
   maxGuestDispatches = 1_000_000,
   stackBytes = 8 * 1024 * 1024,
+  threadStackBytes = 2 * 1024 * 1024,
   heapOptions = {},
   fileStorage = null,
   logFileOutput = () => {},
@@ -148,8 +150,10 @@ export async function createPackagedGuestRuntime({
     loadBytes: file => readFile(file),
     maximumMemoryPages,
     maximumCachedBatches,
+    maxCachedSourceBytes,
     maxGuestDispatches,
     stackBytes,
+    threadStackBytes,
     // Each guest thread gets a private static-TLS block with the same layout as
     // the main thread's, so `mrs tpidr_el0` resolves to that thread's canary,
     // errno and static TLS variables instead of the main thread's.
