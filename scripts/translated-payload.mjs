@@ -4,8 +4,9 @@ import { createReadStream } from "node:fs";
 import { combineWasmFunctionModules } from "../src/wasm/function-module-bundler.mjs";
 
 // Development reader for a complete export while the offline packager is running.
-export async function openTranslatedPayload(work = "build/android") {
-  const root = path.resolve(work, "translated");
+export async function openTranslatedPayload(work = "build/android", translatedDirectory = null) {
+  const root = translatedDirectory == null
+    ? path.resolve(work, "translated") : path.resolve(translatedDirectory);
   const extracted = path.resolve(work, "extracted");
   const readJson = async name => JSON.parse(await readFile(path.join(root, name), "utf8"));
   const plan = await readJson("apk-link-plan.json");
@@ -35,7 +36,7 @@ export async function openTranslatedPayload(work = "build/android") {
   ]);
   const cache = new Map();
   let cacheBytes = 0;
-  const maxBytes = 24 * 1024 * 1024;
+  const maxBytes = 1024 * 1024;
   let manifestReads = 0;
   async function readTranslated(name) {
     name = name.replace(/^code\//, "");
@@ -60,7 +61,7 @@ export async function openTranslatedPayload(work = "build/android") {
       return { start, end: start + BigInt(fn.size), bytes: await readFile(source) };
     }));
     const bytes = combineWasmFunctionModules(parts, { reservationWindow });
-    if (!cache.has(name) && bytes.length <= maxBytes && manifestReads < 64) {
+    if (!cache.has(name) && bytes.length <= maxBytes) {
       while (cacheBytes + bytes.length > maxBytes) {
         const oldest = cache.keys().next().value;
         cacheBytes -= cache.get(oldest).length;

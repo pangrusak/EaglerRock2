@@ -19,7 +19,9 @@ while ((Get-Process -Id $VerifierId -ErrorAction SilentlyContinue)) {
   } while ($next.Count)
   $browser = Get-Process -Id $ids -ErrorAction SilentlyContinue | Where-Object Id -ne $VerifierId
   $server = Get-Process -Id $ServerId -ErrorAction Stop
-  $other = @(Get-Process -Id $OtherIds -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $ServerId -and $_.Id -ne $VerifierId })
+  $other = if ($OtherIds.Count -gt 0) {
+    @(Get-Process -Id $OtherIds -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $ServerId -and $_.Id -ne $VerifierId })
+  } else { @() }
   $verifier = Get-Process -Id $VerifierId -ErrorAction SilentlyContinue
   if (!$verifier) { break }
   $browserBytes = [long](($browser | Measure-Object WorkingSet64 -Sum).Sum)

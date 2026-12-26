@@ -34,7 +34,7 @@ function asUint64(value, label) {
 export function createGuestExecutionRuntime({
   memory = null,
   initialMemoryPages = 256,
-  maximumMemoryPages = 32767,
+  maximumMemoryPages = 262144,
   maximumCachedBatches = 16,
   maxCachedSourceBytes = 8 * 1024 * 1024,
   guestMemoryBase,
@@ -56,13 +56,14 @@ export function createGuestExecutionRuntime({
   if (memory === null) {
     if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 1
         || !Number.isSafeInteger(maximumMemoryPages)
-        || maximumMemoryPages < initialMemoryPages || maximumMemoryPages > 32767) {
-      throw new RangeError("Shared memory page limits must satisfy 1 <= initial <= maximum <= 32767");
+        || maximumMemoryPages < initialMemoryPages || maximumMemoryPages > 262144) {
+      throw new RangeError("Shared memory64 page limits must satisfy 1 <= initial <= maximum <= 262144");
     }
     memory = new WebAssembly.Memory({
-      initial: initialMemoryPages,
-      maximum: maximumMemoryPages,
-      shared: true
+      initial: BigInt(initialMemoryPages),
+      maximum: BigInt(maximumMemoryPages),
+      shared: true,
+      address: "i64"
     });
   }
   if (guestMemoryBase === undefined || guestMemoryBase === null) {
@@ -103,6 +104,7 @@ export function createGuestExecutionRuntime({
     memory,
     maximumBytes: maximumMemoryPages * 65536,
     shared: true,
+    memory64: true,
     linearBaseGuestAddress: linearBase,
     reservedGuestRanges
   });
@@ -119,6 +121,7 @@ export function createGuestExecutionRuntime({
     memory,
     manifest: dispatchManifest,
     loadBytes,
+    ensureGuestPage: mapper.ensureGuestPage,
     maxCachedBatches: maximumCachedBatches,
     maxCachedSourceBytes
   });
@@ -542,10 +545,15 @@ export function createGuestExecutionRuntime({
         }
         const lastBatch = result.lastBatch ? (result.lastBatch.file || (result.lastBatch.start + "-" + result.lastBatch.end)) : null;
         const lastPc = result.lastPc != null ? "0x" + BigInt(result.lastPc).toString(16) : null;
+        const returnSites = Array.isArray(result.callStack)
+          ? ", returnSites=[" + result.callStack.slice(-16).map(frame =>
+            "0x" + BigInt(frame?.returnSite ?? frame).toString(16)).join(",") + "]"
+          : "";
         throw new RangeError("Guest execution did not return cleanly (reason=" + result.reason
           + ", pc=0x" + BigInt(result.pc).toString(16)
           + ", dispatches=" + result.dispatches + ", callDepth=" + result.callDepth
-          + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + (result.pltProbe ? ", pltProbe=" + JSON.stringify(result.pltProbe) : "") + ")");
+          + ", lastPc=" + lastPc + ", lastBatch=" + lastBatch + returnSites
+          + (result.pltProbe ? ", pltProbe=" + JSON.stringify(result.pltProbe) : "") + ")");
       }
 
       // A clean return means this thread's entry function is done, so it is
@@ -762,6 +770,7 @@ export function createGuestExecutionRuntime({
     // so host-driven guest calls never clobber a suspended thread's registers.
     const targetCtx = targetThreadId != null ? threads.get(targetThreadId) : currentThread;
     const targetSP = targetCtx?.statePointer ?? statePointer;
+    const callThreadId = targetCtx?.threadId ?? (targetThreadId == null ? 1 : Number(targetThreadId));
     const pc = asUint64(address, "Guest entrypoint");
     const dv = new DataView(memory.buffer);
     const state = new Uint8Array(memory.buffer, targetSP, STATE_BYTES);
@@ -776,7 +785,8 @@ export function createGuestExecutionRuntime({
       dv.setBigUint64(targetSP + EXCLUSIVE_SIZE_OFFSET, 0n, true);
       const result = await dispatcher.run(targetSP, {
         imports,
-        createGuestContext,
+        createGuestContext: () => createGuestContext({ statePointer: targetSP, threadId: callThreadId }),
+        threadId: callThreadId,
         maxDispatches: maxGuestDispatches,
         guestToOffset: (addr, size = 1) => mapper.guestToOffset(addr, size)
       });
@@ -810,9 +820,12 @@ export function createGuestExecutionRuntime({
     const tolerateErrors = options?.tolerateErrors !== false;
     const skipInitAddresses = new Set((options?.skipInitAddresses ?? []).map(v => asUint64(v, "skipInitAddress")));
     const maxDispatchesPerInit = options?.maxDispatchesPerInit;
-    const yieldOnInitBudget = options?.yieldOnInitBudget !== false;
+    const yieldOnInitBudget = options?.yieldOnInitBudget === true;
+    const stubFailedInitializers = options?.stubFailedInitializers === true;
+    const logInitDiagnostics = options?.logInitDiagnostics !== false;
     const maxConstructors = options?.maxConstructors;
     let constructorCount = 0;
+    let initArrayCount = 0;
     const errors = [];
     try {
       for (const library of librarySet.initializationOrder) {
@@ -821,11 +834,12 @@ export function createGuestExecutionRuntime({
         const runOne = async (address, kind) => {
           if (maxConstructors !== undefined && constructorCount >= maxConstructors) return;
           constructorCount++;
+          if (kind === "init_array") initArrayCount++;
           const addr = BigInt(address);
           if (skipInitAddresses.has(addr)) {
             const msg = "skipped by option";
             errors.push({ library: library.name || library.path || null, kind, address: "0x" + addr.toString(16), message: msg, skipped: true });
-            if (typeof console !== "undefined" && console.warn) {
+            if (logInitDiagnostics && typeof console !== "undefined" && console.warn) {
               console.warn("[guest-init] skipped " + kind + " for " + (library.name || library.path || "library") + " @0x" + addr.toString(16));
             }
             return;
@@ -835,27 +849,47 @@ export function createGuestExecutionRuntime({
             else await invokeGuest(address, { maxDispatches: maxDispatchesPerInit, yieldOnBudget: yieldOnInitBudget });
           } catch (error) {
             const msg = error?.message || String(error);
-            errors.push({ library: library.name || library.path || null, kind, address: "0x" + BigInt(address).toString(16), message: msg });
             if (!tolerateErrors) throw error;
-            if (typeof console !== "undefined" && console.warn) {
+            let stubbed = false;
+            let stubError = null;
+            if (stubFailedInitializers) {
+              try {
+                dispatcher.registerFunctionOverride(addr, ctx => ctx.setX(0, 0n));
+                await invokeGuest(address, { maxDispatches: 64, yieldOnBudget: false });
+                stubbed = true;
+              } catch (failure) {
+                stubError = failure?.message || String(failure);
+              }
+            }
+            errors.push({ library: library.name || library.path || null, kind,
+              address: "0x" + BigInt(address).toString(16), message: msg,
+              stubbed, ...(stubError ? { stubError } : {}) });
+            if (logInitDiagnostics && stubbed && typeof console !== "undefined" && console.warn) {
+              console.warn("[guest-init] stubbed " + kind + " after failure for "
+                + (library.name || library.path || "library") + " @0x"
+                + BigInt(address).toString(16) + ": " + msg);
+            } else if (logInitDiagnostics && typeof console !== "undefined" && console.warn) {
               console.warn("[guest-init] tolerated " + kind + " failure for " + (library.name || library.path || "library") + " @0x" + BigInt(address).toString(16) + ": " + msg + (LC_ENV.LC_FAULT_STACK ? "\n" + (error?.stack ?? "") : ""));
+              if (stubError) console.warn("[guest-init] failed to install no-op stub for "
+                + (library.name || library.path || "library") + " @0x"
+                + BigInt(address).toString(16) + ": " + stubError);
             }
           }
         };
         if (library.init !== null) {
-          if (typeof console !== "undefined" && console.warn) console.warn("[guest-init] init " + (library.name || library.path || "library") + " @0x" + BigInt(library.init).toString(16));
+          if (logInitDiagnostics && typeof console !== "undefined" && console.warn) console.warn("[guest-init] init " + (library.name || library.path || "library") + " @0x" + BigInt(library.init).toString(16));
           await runOne(library.init, "init");
           if (maxConstructors !== undefined && constructorCount >= maxConstructors) break;
         }
         for (const address of library.initArray) {
-          if (typeof console !== "undefined" && console.warn) console.warn("[guest-init] init_array " + (library.name || library.path || "library") + " @0x" + BigInt(address).toString(16));
+          if (logInitDiagnostics && typeof console !== "undefined" && console.warn) console.warn("[guest-init] init_array " + (library.name || library.path || "library") + " @0x" + BigInt(address).toString(16));
           await runOne(address, "init_array");
           if (maxConstructors !== undefined && constructorCount >= maxConstructors) break;
         }
         if (maxConstructors !== undefined && constructorCount >= maxConstructors) break;
       }
       initialized = true;
-      return { ok: true, errors };
+      return { ok: true, errors, constructorCount, initArrayCount };
     } catch (error) {
       // Constructors are not safely restartable after partial execution.
       initializationFailed = true;

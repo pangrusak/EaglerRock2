@@ -164,12 +164,6 @@ export async function extractAndroidApk(apkPath, outputDirectory) {
           : relative.startsWith("res/") || relative === "resources.arsc" ? "android-resource"
           : "other"
       });
-      // APKs contain several very large native libraries and asset packs.
-      // Drop temporary inflate buffers periodically instead of letting Node
-      // retain every external Buffer until its next memory-pressure cycle.
-      if (manifest.length % 32 === 0 && typeof globalThis.gc === "function") {
-        globalThis.gc();
-      }
     }
     manifest.sort((a, b) => a.path.localeCompare(b.path, "en"));
     const report = {

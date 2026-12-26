@@ -49,7 +49,7 @@ export async function createPackagedGuestRuntime({
   listFiles = async () => [],
   runtimeManifestPath = "eaglerrock-runtime-manifest.json",
   initialMemoryPages = 256,
-  maximumMemoryPages = 32767,
+  maximumMemoryPages = 262144,
   maximumCachedBatches = 64,
   maxCachedSourceBytes = 8 * 1024 * 1024,
   maxGuestDispatches = 1_000_000,
@@ -68,8 +68,8 @@ export async function createPackagedGuestRuntime({
   if (typeof readFile !== "function") throw new TypeError("A verified package readFile(path) callback is required");
   if (!Number.isSafeInteger(initialMemoryPages) || initialMemoryPages < 16
       || !Number.isSafeInteger(maximumMemoryPages)
-      || maximumMemoryPages < initialMemoryPages || maximumMemoryPages > 32767) {
-    throw new RangeError("Shared-memory page limits must satisfy 16 <= initial <= maximum <= 32767");
+      || maximumMemoryPages < initialMemoryPages || maximumMemoryPages > 262144) {
+    throw new RangeError("Shared memory64 page limits must satisfy 16 <= initial <= maximum <= 262144");
   }
 
   const runtimeManifest = parseJsonBytes(
@@ -84,9 +84,10 @@ export async function createPackagedGuestRuntime({
   const dispatchManifest = parseJsonBytes(await readFile(dispatchPath), "dispatch manifest");
 
   const memory = new WebAssembly.Memory({
-    initial: initialMemoryPages,
-    maximum: maximumMemoryPages,
-    shared: true
+    initial: BigInt(initialMemoryPages),
+    maximum: BigInt(maximumMemoryPages),
+    shared: true,
+    address: "i64"
   });
   const importStubs = runtimeManifest.importStubs ?? [];
   if (!Array.isArray(importStubs)) throw new TypeError("Runtime manifest importStubs must be an array");
@@ -111,6 +112,7 @@ export async function createPackagedGuestRuntime({
     memory,
     maximumBytes: maximumMemoryPages * 65536,
     shared: true,
+    memory64: true,
     linearBaseGuestAddress: BigInt(runtimeManifest.guestMemoryBase),
     reservationWindow: runtimeManifest.reservationWindow === true,
     reservedGuestRanges: importStubMemoryRange ? [] : reservedGuestRanges
@@ -1110,9 +1112,53 @@ export async function createPackagedGuestRuntime({
   function applyKnownGuestPatches(stage = "unknown") {
     if (guestPatchesApplied) return;
     guestPatchesApplied = true;
-    // Minimal targeted workaround for libMallocRedirect resolver stubs (uninitialized indirect targets
-    // in this harness -> br x1 jumps to 0 -> C++ terminate). Route to bionic heap. No exception stubbing.
-    const base = 0x70147d4000n;
+    // GameActivity_onCreate waits for the NativeCode worker to set its
+    // activity-ready word at [x20 + 0x148]. In this browser shim android_main
+    // is already running on the guest scheduler, but that guest-side handshake
+    // is never signalled, so onCreate can wait forever before the host sends
+    // start/resume/surface callbacks. Bypass only this exact wait call; keep
+    // every other pthread_cond_wait routed to the normal Bionic handler.
+    const rootLibraryForGameActivity = librarySet.libraries.get(librarySet.root);
+    const rootLoadBias = BigInt(rootLibraryForGameActivity?.loadBias ?? 0n);
+    const gameActivityWaitThunk = rootLoadBias + 0xd9e2690n;
+    const gameActivityWaitReturn = rootLoadBias + 0x74ba6c0n;
+    let pthreadCondWaitHandler = null;
+    for (const [address, name] of runtime.importNames.entries()) {
+      if (name === "pthread_cond_wait") {
+        pthreadCondWaitHandler = runtime.imports.get(address) ?? null;
+        break;
+      }
+    }
+    try {
+      runtime.registerFunctionOverride(gameActivityWaitThunk, async ctx => {
+        if (ctx.getX(30) === gameActivityWaitReturn) {
+          const activityState = ctx.getX(20);
+          try {
+            const readyWord = new Uint8Array(4);
+            new DataView(readyWord.buffer).setUint32(0, 1, true);
+            guestMemory.writeGuest(activityState + 0x148n, readyWord);
+            ctx.setX(0, 0n);
+            logFileOutput(4, "[patch:" + stage + "] released GameActivity_onCreate wait at 0x"
+              + gameActivityWaitReturn.toString(16) + "; state=0x" + activityState.toString(16));
+            return;
+          } catch (error) {
+            logFileOutput(2, "[patch:" + stage + "] GameActivity ready-word write failed: "
+              + (error?.message || error));
+          }
+        }
+        if (pthreadCondWaitHandler) return pthreadCondWaitHandler(ctx);
+        ctx.setX(0, 0n);
+      });
+      logFileOutput(4, "[patch:" + stage + "] GameActivity onCreate cond-wait bypass armed @0x"
+        + gameActivityWaitThunk.toString(16));
+    } catch (error) {
+      logFileOutput(2, "[patch:" + stage + "] GameActivity cond-wait bypass registration failed: "
+        + (error?.message || error));
+    }
+    // Route libMallocRedirect's resolver entries to the bionic heap. The APK
+    // load bias changes with the root library size, so derive it from this
+    // package instead of keeping a build-specific address.
+    const mallocRedirect = librarySet.initializationOrder.find(library => library.name === "libMallocRedirect.so");
     // VAs are the libMallocRedirect internal redirector functions that the
     // exported stubs branch to (verified against its dynsym/PLT):
     // malloc@0x1bbf4->0x1b1a0, free@0x1bbf8->0x1b290, realloc@0x1bbfc->0x1b378,
@@ -1173,13 +1219,37 @@ export async function createPackagedGuestRuntime({
           return BigInt(result.error);
         } }
     ];
-    for (const r of routes) {
-      const addr = base + r.va;
+    if (mallocRedirect?.loadBias !== undefined) {
+      const base = BigInt(mallocRedirect.loadBias);
+      logFileOutput(4, "[patch:" + stage + "] libMallocRedirect loadBias @0x" + base.toString(16));
+      for (const r of routes) {
+        const addr = base + r.va;
+        try {
+          runtime.registerFunctionOverride(addr, (ctx) => { ctx.setX(0, r.fn(ctx)); });
+          logFileOutput(4, "[patch:" + stage + "] mallocRedirect." + r.name + " @0x" + addr.toString(16) + " -> bionic");
+        } catch (e) {
+          logFileOutput(4, "[patch:" + stage + "] failed mallocRedirect." + r.name + ": " + (e?.message || e));
+        }
+      }
+    } else {
+      logFileOutput(2, "[patch:" + stage + "] libMallocRedirect load bias unavailable; bionic allocator routes not installed");
+    }
+
+    // libmaesdk static initializers recursively enter the redirect allocator
+    // until the guest dispatch budget is exhausted. Two consecutive entries
+    // hit the same recursion, so bypass the rest of this SDK
+    // library's init array while keeping every other library native.
+    const maesdk = librarySet.initializationOrder.find(library => library.name === "libmaesdk.so");
+    const maesdkInits = maesdk?.initArray ?? [];
+    for (let index = 2; index < maesdkInits.length; index++) {
+      const maesdkInit = maesdkInits[index];
       try {
-        runtime.registerFunctionOverride(addr, (ctx) => { ctx.setX(0, r.fn(ctx)); });
-        logFileOutput(4, "[patch:" + stage + "] mallocRedirect." + r.name + " @0x" + addr.toString(16) + " -> bionic");
+        runtime.registerFunctionOverride(maesdkInit, ctx => {
+          ctx.setX(0, 0n);
+          logFileOutput(4, "[patch:" + stage + "] stubbed libmaesdk.so init_array[" + index + "] @0x" + BigInt(maesdkInit).toString(16));
+        });
       } catch (e) {
-        logFileOutput(4, "[patch:" + stage + "] failed mallocRedirect." + r.name + ": " + (e?.message || e));
+        logFileOutput(4, "[patch:" + stage + "] failed to stub libmaesdk init_array[" + index + "]: " + (e?.message || e));
       }
     }
 
@@ -1239,7 +1309,8 @@ export async function createPackagedGuestRuntime({
   async function invokeJniOnLoad() {
     if (jniOnLoadState !== "not-started") throw new Error("JNI_OnLoad has already been attempted");
     jniOnLoadState = "running";
-    try { await runLibraryConstructors({ maxDispatchesPerInit: 500000, yieldOnInitBudget: true, maxConstructors: 500, tolerateErrors: true }); } catch (error) { jniOnLoadState = "failed"; throw error; }
+    try { await runLibraryConstructors({ maxDispatchesPerInit: 1000, yieldOnInitBudget: false,
+      stubFailedInitializers: true, tolerateErrors: true }); } catch (error) { jniOnLoadState = "failed"; throw error; }
     const rootLibrary = librarySet.libraries.get(librarySet.root);
     let entry = rootLibrary?.exports?.find(symbol => symbol.name === "JNI_OnLoad" && symbol.type === 2);
     if (!entry) {

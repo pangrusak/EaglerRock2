@@ -41,6 +41,7 @@ export function createWasmFunctionDispatcher({
   memory,
   manifest,
   loadBytes,
+  ensureGuestPage = null,
   maxCachedBatches = 64,
   maxCachedSourceBytes = 8 * 1024 * 1024
 }) {
@@ -116,7 +117,11 @@ export function createWasmFunctionDispatcher({
       let module;
       module = await WebAssembly.compile(bytes);
       if (LC_ENV.LC_SCHED_TRACE) globalThis.__dispStage = "instantiate " + batch.file;
-      const instance = await WebAssembly.instantiate(module, { env: { memory } });
+      const env = { memory };
+      if (typeof ensureGuestPage === "function") {
+        env.ensureGuestPage = address => ensureGuestPage(BigInt(address));
+      }
+      const instance = await WebAssembly.instantiate(module, { env });
       if (instance.exports.memory !== memory || typeof instance.exports.run !== "function") {
         throw new TypeError("WASM batch has an incompatible EaglerRock runtime ABI: " + batch.file);
       }

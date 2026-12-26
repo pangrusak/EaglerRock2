@@ -232,6 +232,20 @@ export function registerBionicLibcImports(runtime, importStubs, options = {}) {
         guest.setX(0, MAP_FAILED);
         return;
       }
+      if (window?.allocate && (flags & 0x20) && !(flags & 0x10) && (flags & 0x4000)
+          && guest.getX(2) !== 0n) {
+        const aligned = Math.ceil(length / 4096) * 4096;
+        const arena = 32 * 1024 * 1024;
+        const hint = guest.getX(0);
+        const alignment = aligned >= arena && hint !== 0n && hint % BigInt(arena) === 0n ? arena : 4096;
+        const allocated = window.allocate(aligned, alignment, false);
+        if (allocated !== null) {
+          guest.setX(0, allocated);
+          options.logFileOutput?.(4, "[mmap] no-reserve arena addr=0x" + allocated.toString(16)
+            + " length=" + aligned + " used=" + runtime.guestMemory?.usedBytes);
+          return;
+        }
+      }
       if (window && (flags & 0x20) && !(flags & 0x10) && guest.getX(2) === 0n && length > MAX_MMAP_BYTES) {
         const address = window.reserve(length);
         if (address !== null) {
@@ -247,7 +261,12 @@ export function registerBionicLibcImports(runtime, importStubs, options = {}) {
       }
       try {
         const aligned = Math.ceil(length / 4096) * 4096;
-        const allocated = runtime.guestMemory?.allocateRuntime(aligned, 4096, "mmap");
+        // Preserve 32 MiB arena alignment when relocating large anonymous hints.
+        const arena = 32 * 1024 * 1024;
+        const hint = guest.getX(0);
+        const alignment = (flags & 0x20) && !(flags & 0x10) && aligned >= arena &&
+          hint !== 0n && hint % BigInt(arena) === 0n ? arena : 4096;
+        const allocated = runtime.guestMemory?.allocateRuntime(aligned, 4096, "mmap", alignment);
         if (allocated === undefined) {
           setErrno(guest, ENOMEM);
           guest.setX(0, MAP_FAILED);
@@ -261,6 +280,23 @@ export function registerBionicLibcImports(runtime, importStubs, options = {}) {
       }
     },
     munmap(guest) {
+      const address = guest.getX(0);
+      const length = Number(guest.getX(1));
+      const releasedLength = Number.isSafeInteger(length) && length > 0
+        ? Math.ceil(length / 4096) * 4096 : 0;
+      const window = runtime.guestMemory?.reservationWindow;
+      const releasedWindow = releasedLength > 0 && (address & 4095n) === 0n
+        && window?.release?.(address, releasedLength) === true;
+      if (!releasedLength || (address & 4095n) !== 0n
+          || (!releasedWindow && !runtime.guestMemory?.freeRuntime(address, releasedLength))) {
+        setErrno(guest, EINVAL);
+        guest.setX(0, 0xffffffffffffffffn);
+        return;
+      }
+      if (releasedLength >= 64 * 1024 * 1024) {
+        options.logFileOutput?.(4, "[munmap] length=" + releasedLength + " addr=0x" + address.toString(16)
+          + " used=" + runtime.guestMemory?.usedBytes);
+      }
       guest.setX(0, 0n);
     },
     mprotect(guest) {

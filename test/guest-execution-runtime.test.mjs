@@ -63,6 +63,17 @@ function emptyRunModule() {
   return Uint8Array.from(bytes);
 }
 
+function redirectPcModule(nextPc) {
+  const bytes = [0,97,115,109,1,0,0,0];
+  bytes.push(...section(1,[1,0x60,1,0x7f,0]));
+  bytes.push(...section(2,[1,...wasmName("env"),...wasmName("memory"),2,3,16,0x80,0x80,4]));
+  bytes.push(...section(3,[1,0]));
+  bytes.push(...section(7,[2,...wasmName("memory"),2,0,...wasmName("run"),0,0]));
+  const body = [0,0x20,0,0x41,...sleb(256),0x6a,0x42,...sleb(nextPc),0x37,0x03,0x00,0x0b];
+  bytes.push(...section(10,[1,body.length,...body]));
+  return Uint8Array.from(bytes);
+}
+
 const manifest = {
   format: "eaglerrock-wasm-dispatch-v1",
   sharedMemory: true,
@@ -103,6 +114,32 @@ test("dispatches one translated guest function with its AArch64 argument state",
   assert.equal(result.entrypoint, 0x7000001000n);
   assert.equal(result.batch, 0);
   assert.equal(runtime.stats().invocations, 1);
+  runtime.close();
+});
+
+test("retries a failed initializer through an explicit no-op override", async () => {
+  const start = 0x7000001000n;
+  const runtime = createGuestExecutionRuntime({
+    memory: new WebAssembly.Memory({ initial: 16, maximum: 16, shared: true }),
+    initialMemoryPages: 16,
+    maximumMemoryPages: 16,
+    stackBytes: 4096,
+    guestMemoryBase: 0x7000000000n,
+    dispatchManifest: {
+      ...manifest,
+      batches: [{ file: "redirect-pc.wasm", start: "0x7000001000", end: "0x7000001004", functions: 1 }]
+    },
+    loadBytes: async () => redirectPcModule(0x7000002000n),
+    librarySet: {
+      initializationOrder: [{ name: "lib-test.so", external: false, init: null, initArray: [start] }]
+    }
+  });
+  const result = await runtime.initialize({ maxDispatchesPerInit: 64,
+    yieldOnInitBudget: false, stubFailedInitializers: true, tolerateErrors: true });
+  assert.equal(result.errors.length, 1);
+  assert.equal(result.errors[0].stubbed, true);
+  assert.match(result.errors[0].message, /reason=unmapped-pc/);
+  assert.equal(runtime.stats().initialized, true);
   runtime.close();
 });
 

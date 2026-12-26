@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { combineWasmFunctionModules } from "../src/wasm/function-module-bundler.mjs";
 import { createGuestMemoryMapper } from "../src/runtime/guest-memory.mjs";
+import { createReservationWindow } from "../src/runtime/reservation-window.mjs";
 import { registerBionicLibcImports } from "../src/android/bionic-libc.mjs";
 
 function uleb(value) {
@@ -67,6 +68,107 @@ function singleFunctionModule(value, sharedMemory = false, entryAddress = 0x7000
   return Uint8Array.from(module);
 }
 
+function memory64FunctionModule(entryAddress, value) {
+  const module = [0, 97, 115, 109, 1, 0, 0, 0];
+  module.push(...section(1, [1, 0x60, 1, 0x7f, 0]));
+  module.push(...section(2, [
+    1, ...name("env"), ...name("memory"), 2, 7, ...uleb(16), ...uleb(262144)
+  ]));
+  module.push(...section(3, [1, 0]));
+  module.push(...section(7, [2, ...name("memory"), 2, 0, ...name("run"), 0, 0]));
+  const wrap = [0x21, 3, 0x20, 3, 0x20, 0, 0xad, 0x42, 0x90, 0x02,
+    0x7c, 0x29, 3, 0, 0x7d];
+  const body = [
+    1, 3, 0x7e,
+    0x20, 0, 0xad, 0x29, 3, 0,
+    ...wrap, 0x42, ...sleb(value), 0x37, 3, 0,
+    0x20, 0, 0xad, 0x29, 3, 0,
+    ...wrap, 0x29, 3, 0, 0x21, 1,
+    0x20, 0, 0xad, 0x42, ...sleb(512), 0x7c, 0x20, 1, 0x37, 3, 0,
+    0x0b
+  ];
+  module.push(...section(10, [1, ...uleb(body.length), ...body]));
+  return Uint8Array.from(module);
+}
+
+test("memory64 batches lazily back high guest mappings through the page-table import", async () => {
+  const base = 0x6ffff00000n;
+  const memory = new WebAssembly.Memory({
+    initial: 16n, maximum: 32768n, shared: true, address: "i64"
+  });
+  const guestMemory = createGuestMemoryMapper({
+    memory, maximumBytes: 32768 * 65536, memory64: true,
+    linearBaseGuestAddress: base, reservationWindow: true
+  });
+  const virtualArena = guestMemory.reservationWindow.allocate(2 * 1024 ** 4, 32 * 1024 * 1024, false);
+  assert.ok(virtualArena + BigInt(2 * 1024 ** 4) > base + 0x10000000000n + 0x4000000000n);
+  const address = guestMemory.reservationWindow.allocate(128 * 1024 * 1024, 32 * 1024 * 1024, false);
+  assert.ok(address > base + 0x10000000000n);
+  assert.equal(memory.buffer.byteLength, 16 * 65536);
+
+  const guestValue = 0x123456789abcdefn;
+  const bytes = memory64FunctionModule(0x7000001000n, guestValue);
+  const combined = combineWasmFunctionModules([
+    { bytes, start: 0x7000001000n, end: 0x7000001004n }
+  ], { reservationWindow: true });
+  const { instance } = await WebAssembly.instantiate(combined, {
+    env: { memory, ensureGuestPage: page => guestMemory.ensureGuestPage(page) }
+  });
+  const view = new DataView(memory.buffer);
+  view.setBigUint64(256, 0x7000001000n, true);
+  view.setBigUint64(272, base, true);
+  view.setBigUint64(0, address + 65535n, true);
+  instance.exports.run(0);
+  assert.equal(new DataView(memory.buffer).getBigUint64(512, true), guestValue);
+  assert.ok(memory.buffer.byteLength < 2 * 1024 * 1024);
+
+  const crossPage = guestMemory.readGuest(address + 65535n, 2);
+  assert.equal(crossPage.length, 2);
+  assert.equal(crossPage[0], Number(guestValue & 0xffn));
+  assert.equal(crossPage[1], Number((guestValue >> 8n) & 0xffn));
+});
+
+test("memory64 sparse page tables preserve backing offsets above 4 GiB", () => {
+  const base = 0x6ffff00000n;
+  const buffer = new ArrayBuffer(1024 * 1024);
+  const hostOffsets = new Map();
+  let nextGuest = 0x100000n;
+  let nextTableOffset = 0x82000;
+  let nextBackingOffset = 0x100000000n;
+  const mapper = {
+    memory: { buffer },
+    linearBaseGuestAddress: base,
+    mapRegion() {},
+    allocateRuntime(length, alignment, name) {
+      const address = base + nextGuest;
+      nextGuest += BigInt(Math.ceil(length / alignment) * alignment) + 0x10000n;
+      if (name === "reservation-page-table") {
+        hostOffsets.set(address.toString(), BigInt(nextTableOffset));
+        nextTableOffset += Math.ceil(length / 4096) * 4096;
+      } else {
+        hostOffsets.set(address.toString(), nextBackingOffset);
+        nextBackingOffset += BigInt(Math.ceil(length / 65536) * 65536);
+      }
+      return address;
+    },
+    guestToOffset(address) {
+      const offset = hostOffsets.get(BigInt(address).toString());
+      if (offset === undefined) throw new RangeError("Unknown fake allocation");
+      return Number(offset);
+    },
+    freeRuntime() { return true; }
+  };
+  const reservation = createReservationWindow(mapper, { memory64: true });
+  const address = reservation.allocate(128 * 1024, 65536, false);
+  assert.equal(reservation.ensureGuestPage(address), 0x100000000n);
+
+  const pageIndex = Number((address - (base + 0x10000000000n)) / 65536n);
+  const topIndex = Math.floor(pageIndex / 1024);
+  const bottomOffset = new BigUint64Array(buffer, 0x1000, 65536)[topIndex];
+  const bottomTable = new BigUint64Array(buffer, Number(bottomOffset), 1024);
+  assert.equal(bottomTable[pageIndex % 1024], 0x100000000n);
+});
+
 test("AArch64 loads and host accesses agree on sparse and linear guest pages", async () => {
   const memory = new WebAssembly.Memory({ initial: 16, maximum: 64, shared: true });
   const base = 0x6ffff00000n;
@@ -78,7 +180,7 @@ test("AArch64 loads and host accesses agree on sparse and linear guest pages", a
   const regs = [0n,0x1fffff000n,0n,0x22n,-1n,0n];
   const guest = {getX: i => regs[i], setX(i,v) { regs[i] = v; }};
   handlers.mmap(guest);
-  assert.equal(regs[0],0x7100000000n);
+  assert.equal(regs[0],0x70ffff00000n);
   assert.equal(memory.buffer.byteLength,16*65536);
   const high = regs[0]+0xfffe0000n;
   const low = guestMemory.allocateRuntime(4096);

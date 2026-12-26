@@ -167,7 +167,15 @@ export function registerBionicMemoryImports(runtime, importStubs) {
     },
     memmove(guest) {
       const dst = guest.getX(0), src = guest.getX(1), length = lengthArgument(guest.getX(2));
-      if (length) writeBytes(guest, dst, guest.readGuest(src, length));
+      if (length) {
+        try { writeBytes(guest, dst, guest.readGuest(src, length)); }
+        catch (error) {
+          throw new RangeError("memmove failed dst=0x" + dst.toString(16)
+            + " src=0x" + src.toString(16) + " len=" + length
+            + " lr=0x" + guest.getX(30).toString(16)
+            + " pc=0x" + guest.getPc().toString(16) + ": " + error.message);
+        }
+      }
       returnValue(guest, dst);
     },
     memset(guest) {

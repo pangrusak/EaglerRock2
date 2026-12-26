@@ -8,7 +8,8 @@ const port = Number(process.env.PORT ?? 8080);
 const androidWork = path.resolve(process.env.EAGLERROCK_ANDROID_WORK ?? "build/android");
 const payloadRoot = path.join(androidWork, "payload");
 const live = process.argv.includes("--translated")
-  ? await (await import("./translated-payload.mjs")).openTranslatedPayload(androidWork)
+  ? await (await import("./translated-payload.mjs")).openTranslatedPayload(
+      androidWork, process.env.EAGLERROCK_ANDROID_TRANSLATED ?? null)
   : null;
 const types = new Map([
   [".html", "text/html; charset=utf-8"], [".mjs", "text/javascript; charset=utf-8"],
@@ -70,12 +71,17 @@ createServer(async (request, response) => {
   process.stdout.write("EaglerRock 2 web launcher: http://localhost:" + port + "\n");
 });
 if (live) {
-  let seconds = 0;
+  let ticks = 0;
   const timer = setInterval(() => {
-    if (++seconds % 120 === 0) {
+    if (++ticks % 2 === 0) {
       if (globalThis.gc) globalThis.gc();
+      const memory = process.memoryUsage();
       process.stdout.write("[memory] " + JSON.stringify({
-        rss: process.memoryUsage().rss, heap: process.memoryUsage().heapUsed, payload: live.cacheStats()
+        rss: memory.rss,
+        heap: memory.heapUsed,
+        external: memory.external,
+        arrayBuffers: memory.arrayBuffers,
+        payload: live.cacheStats()
       }) + "\n");
     }
   }, 30000);

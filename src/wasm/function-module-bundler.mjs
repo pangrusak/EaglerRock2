@@ -10,7 +10,9 @@
  * while removing hundreds of thousands of WebAssembly.Instance objects.
  */
 
-import { TABLE_OFFSET, WINDOW_START } from "../runtime/reservation-window.mjs";
+import { TABLE_OFFSET, WINDOW_SIZE, WINDOW_START } from "../runtime/reservation-window.mjs";
+
+const MEMORY64_MAX_PAGES = 262144;
 
 function readUleb(bytes, cursor) {
   let value = 0;
@@ -66,6 +68,53 @@ function readName(bytes, cursor) {
   const value = new TextDecoder().decode(bytes.subarray(cursor.offset, cursor.offset + length));
   cursor.offset += length;
   return value;
+}
+
+function extendMemory64Maximum(imports, maximumPages) {
+  const cursor = { offset: 0 };
+  if (readUleb(imports, cursor) !== 1
+      || readName(imports, cursor) !== "env"
+      || readName(imports, cursor) !== "memory"
+      || imports[cursor.offset++] !== 0x02) {
+    throw new TypeError("Cannot extend an unexpected WASM memory import");
+  }
+  const flags = readUleb(imports, cursor);
+  if ((flags & 4) === 0 || (flags & 1) === 0) {
+    throw new TypeError("Expected a bounded memory64 import");
+  }
+  readUleb(imports, cursor); // Minimum pages remain unchanged.
+  const maximumStart = cursor.offset;
+  readUleb(imports, cursor);
+  const suffixStart = cursor.offset;
+  if (suffixStart !== imports.length) throw new TypeError("Unexpected bytes after WASM memory import");
+  const output = [];
+  appendBytes(output, imports.subarray(0, maximumStart));
+  writeUleb(output, maximumPages);
+  appendBytes(output, imports.subarray(suffixStart));
+  return Uint8Array.from(output);
+}
+
+function appendEnsureGuestPageType(typeSection) {
+  const cursor = { offset: 0 };
+  const count = readUleb(typeSection, cursor);
+  const output = [];
+  writeUleb(output, count + 1);
+  appendBytes(output, typeSection.subarray(cursor.offset));
+  output.push(0x60, 1, 0x7e, 1, 0x7e); // (i64) -> i64
+  return Uint8Array.from(output);
+}
+
+function appendEnsureGuestPageImport(imports, typeIndex) {
+  const cursor = { offset: 0 };
+  if (readUleb(imports, cursor) !== 1) throw new TypeError("Expected one WASM memory import");
+  const output = [];
+  writeUleb(output, 2);
+  appendBytes(output, imports.subarray(cursor.offset));
+  writeName(output, "env");
+  writeName(output, "ensureGuestPage");
+  output.push(0x00); // function import
+  writeUleb(output, typeIndex);
+  return Uint8Array.from(output);
 }
 
 function section(out, id, payload) {
@@ -129,7 +178,7 @@ function remapWrapperCalls(body, functionOffset) {
       }
       case 0x05: case 0x0b: case 0x0f: case 0x1a:
       case 0x45: case 0x50: case 0x51: case 0x54: case 0x5a:
-      case 0x6a: case 0x71:
+      case 0x6a: case 0x71: case 0x7c: case 0xad:
         break;
       default:
         throw new TypeError("Unexpected opcode in split-function run wrapper: 0x"
@@ -179,7 +228,7 @@ function parseFunctionModule(input) {
     throw new TypeError("WASM module must import only env.memory");
   }
   const memoryFlags = readUleb(imports, importCursor);
-  if (memoryFlags !== 0 && memoryFlags !== 3) {
+  if (memoryFlags !== 0 && memoryFlags !== 3 && memoryFlags !== 7) {
     throw new TypeError("Unsupported EaglerRock WASM memory limits");
   }
   readUleb(imports, importCursor);
@@ -261,15 +310,21 @@ function emitDispatchTree(out, ranges, start, end) {
   out.push(0x0b); // end if
 }
 
-function makeDispatcherBody(ranges) {
+function makeDispatcherBody(ranges, memory64) {
   const out = [];
   writeUleb(out, 1); // one local declaration group
   writeUleb(out, 1);
   out.push(0x7e); // i64 pc local
 
   out.push(0x20, 0x00); // local.get state pointer
-  out.push(0x41); writeSleb(out, 256);
-  out.push(0x6a); // i32.add
+  if (memory64) {
+    out.push(0xad); // i64.extend_i32_u
+    out.push(0x42); writeSleb(out, 256);
+    out.push(0x7c); // i64.add
+  } else {
+    out.push(0x41); writeSleb(out, 256);
+    out.push(0x6a); // i32.add
+  }
   out.push(0x29, 0x03, 0x00); // i64.load align=8 offset=0
   out.push(0x21, 0x01); // local.set pc
 
@@ -299,8 +354,14 @@ export function combineWasmFunctionModules(modules, { reservationWindow = false 
   const ranges = [];
   let previousEnd = null;
   let helperFunctionCount = 0;
+  let sparseMemory64Window = false;
+  let importedFunctionCount = 0;
   for (const item of modules) {
     const module = parseFunctionModule(item.bytes);
+    if (parsed.length === 0) {
+      sparseMemory64Window = reservationWindow && (module.memoryFlags & 4) !== 0;
+      importedFunctionCount = sparseMemory64Window ? 1 : 0;
+    }
     if (parsed.length > 0
         && (!module.type.every((byte, index) => byte === parsed[0].type[index])
           || !module.imports.every((byte, index) => byte === parsed[0].imports[index])
@@ -318,7 +379,7 @@ export function combineWasmFunctionModules(modules, { reservationWindow = false 
       throw new RangeError("Combined WASM function ranges must be ordered and non-overlapping");
     }
     previousEnd = end;
-    ranges.push({ start, end, functionIndex: parsed.length });
+    ranges.push({ start, end, functionIndex: importedFunctionCount + parsed.length });
     parsed.push(module);
     helperFunctionCount += module.bodies.length - 1;
   }
@@ -332,7 +393,7 @@ export function combineWasmFunctionModules(modules, { reservationWindow = false 
   for (const module of parsed) {
     const helperCount = module.bodies.length - 1;
     const wrapper = helperCount > 0
-      ? remapWrapperCalls(module.bodies[module.runIndex], modules.length + helperOffset)
+      ? remapWrapperCalls(module.bodies[module.runIndex], importedFunctionCount + modules.length + helperOffset)
       : module.bodies[module.runIndex];
     runBodies.push(wrapper);
     helperOffset += helperCount;
@@ -345,9 +406,20 @@ export function combineWasmFunctionModules(modules, { reservationWindow = false 
   }
 
   const totalFunctions = modules.length + helperFunctionCount;
+  const memory64 = (parsed[0].memoryFlags & 4) !== 0;
   const output = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-  section(output, 1, parsed[0].type);
-  section(output, 2, parsed[0].imports);
+  let typeSection = parsed[0].type;
+  let importSection = memory64
+    ? extendMemory64Maximum(parsed[0].imports, MEMORY64_MAX_PAGES)
+    : parsed[0].imports;
+  if (sparseMemory64Window) {
+    const typeCursor = { offset: 0 };
+    const ensurePageTypeIndex = readUleb(typeSection, typeCursor);
+    typeSection = appendEnsureGuestPageType(typeSection);
+    importSection = appendEnsureGuestPageImport(importSection, ensurePageTypeIndex);
+  }
+  section(output, 1, typeSection);
+  section(output, 2, importSection);
 
   const functionSection = [];
   writeUleb(functionSection, totalFunctions + 1);
@@ -361,7 +433,7 @@ export function combineWasmFunctionModules(modules, { reservationWindow = false 
   writeUleb(exportSection, 0);
   writeName(exportSection, "run");
   exportSection.push(0x00);
-  writeUleb(exportSection, totalFunctions);
+  writeUleb(exportSection, importedFunctionCount + totalFunctions);
   section(output, 7, exportSection);
 
   // Keep large bodies in byte buffers. Building two intermediate JS arrays
@@ -370,8 +442,12 @@ export function combineWasmFunctionModules(modules, { reservationWindow = false 
   writeUleb(count, totalFunctions + 1);
   const chunks = [count];
   let codeLength = count.length;
-  for (const original of [...runBodies, ...helperBodies, makeDispatcherBody(ranges)]) {
-    const body = reservationWindow && original instanceof Uint8Array ? relocateAddressLoads(original) : original;
+  for (const original of [...runBodies, ...helperBodies, makeDispatcherBody(ranges, memory64)]) {
+    const body = original instanceof Uint8Array && reservationWindow
+      ? memory64
+        ? relocateMemory64Addresses(original, 0)
+        : relocateAddressLoads(original)
+      : original;
     const length = [];
     writeUleb(length, body.length);
     chunks.push(length, body);
@@ -393,13 +469,20 @@ export function combineWasmFunctionModules(modules, { reservationWindow = false 
 // This lets existing translated modules use a second virtual address range
 // without changing the ABI or regenerating their AArch64 instruction bodies.
 const wrap = Uint8Array.of(0x21,3, 0x20,3, 0x20,0, 0x41,0x90,2, 0x6a, 0x29,3,0, 0x7d,0xa7);
-const relocated = [0x21,3, 0x20,3, 0x42,32, 0x88, 0x42]; // address >> 32
-writeSleb(relocated, WINDOW_START >> 32n);
-relocated.push(0x51, 0x04,0x7f, // i64.eq, if result i32
-  0x20,3, 0xa7, 0x41,16, 0x76, 0x41,2, 0x74, // page index * 4
+const WINDOW_START_LOW32 = BigInt.asIntN(32, WINDOW_START & 0xffffffffn);
+const relocated = [0x21,3, 0x20,3, 0x42];
+writeSleb(relocated, WINDOW_START);
+relocated.push(0x5a, 0x20,3, 0x42); // address >= window start
+writeSleb(relocated, WINDOW_START + BigInt(WINDOW_SIZE));
+relocated.push(0x54, 0x71, 0x04,0x7f, // address < window end; if result i32
+  0x20,3, 0xa7, 0x41);
+writeSleb(relocated, WINDOW_START_LOW32);
+relocated.push(0x6b, 0x41,16, 0x76, 0x41,2, 0x74, // relative page index * 4
   0x28,2);
 writeUleb(relocated, TABLE_OFFSET);
 relocated.push(0x20,3, 0xa7, 0x41);
+writeSleb(relocated, WINDOW_START_LOW32);
+relocated.push(0x6b, 0x41);
 writeSleb(relocated, 65535);
 relocated.push(0x71, 0x6a, 0x05, ...wrap.slice(2), 0x0b); // add in-page offset, else normal translation
 
@@ -422,4 +505,115 @@ function relocateAddressLoads(body) {
   }
   out.set(body.subarray(start), pos);
   return out;
+}
+
+const MEMORY64_WRAP = Uint8Array.of(
+  0x21, 3, 0x20, 3, 0x20, 0, 0xad, 0x42, 0x90, 0x02, 0x7c, 0x29, 3, 0, 0x7d);
+const SPARSE_WINDOW_START = 0x10000000000n;
+const SPARSE_WINDOW_SIZE = 0x40000000000n;
+const SPARSE_TABLE_OFFSET = 0x1000;
+
+function emitMemory64BaseOffset(out) {
+  out.push(0x20, 3, 0x20, 0, 0xad, 0x42);
+  writeSleb(out, 272);
+  out.push(0x7c, 0x29, 3, 0, 0x7d);
+}
+
+function emitMemory64WindowRelative(out) {
+  out.push(0x20, 3, 0x20, 0, 0xad, 0x42);
+  writeSleb(out, 272);
+  out.push(0x7c, 0x29, 3, 0, 0x42);
+  writeSleb(out, SPARSE_WINDOW_START);
+  out.push(0x7c, 0x7d);
+}
+
+function emitMemory64TopTableAddress(out) {
+  emitMemory64WindowRelative(out);
+  out.push(0x42);
+  writeSleb(out, 26);
+  out.push(0x88, 0xa7, 0x41, 3, 0x74, 0x41);
+  writeSleb(out, SPARSE_TABLE_OFFSET);
+  out.push(0x6a);
+}
+
+function emitMemory64BottomTableIndex(out) {
+  emitMemory64WindowRelative(out);
+  out.push(0x42);
+  writeSleb(out, 16);
+  out.push(0x88, 0xa7, 0x41);
+  writeSleb(out, 1023);
+  out.push(0x71, 0x41, 3, 0x74);
+}
+
+function emitMemory64EnsurePageCall(out, functionIndex) {
+  out.push(0x20, 3, 0x10);
+  writeUleb(out, functionIndex);
+}
+
+function emitMemory64PageEntry(out) {
+  emitMemory64TopTableAddress(out);
+  out.push(0xad, 0x29, 3, 0x00); // extend and load second-level table offset
+  emitMemory64BottomTableIndex(out);
+  out.push(0xad, 0x7c, 0x29, 3, 0x00); // add i64 table offset and load physical page offset
+}
+
+function emitMemory64MappedPage(out) {
+  emitMemory64PageEntry(out);
+}
+
+function relocateMemory64Addresses(body, ensurePageFunctionIndex) {
+  const window = [];
+  // MEMORY64_WRAP begins by consuming the original address into local 3.
+  // The replacement must keep that stack effect or every rewritten site
+  // leaves its original address underneath the computed linear-memory offset.
+  window.push(0x21, 3);
+  emitMemory64WindowRelative(window);
+  window.push(0x42);
+  writeSleb(window, SPARSE_WINDOW_SIZE);
+  window.push(0x54, 0x04, 0x7e); // relative < size; if (result i64)
+
+  emitMemory64TopTableAddress(window);
+  window.push(0xad, 0x29, 3, 0x00, 0x42);
+  writeSleb(window, -1);
+  window.push(0x51, 0x04, 0x7e); // missing second-level table
+  emitMemory64EnsurePageCall(window, ensurePageFunctionIndex);
+  window.push(0x05);
+
+  emitMemory64PageEntry(window);
+  window.push(0x42);
+  writeSleb(window, -1);
+  window.push(0x51, 0x04, 0x7e); // missing physical page
+  emitMemory64EnsurePageCall(window, ensurePageFunctionIndex);
+  window.push(0x05);
+  emitMemory64MappedPage(window);
+  window.push(0x0b, 0x0b);
+
+  emitMemory64WindowRelative(window);
+  window.push(0x42);
+  writeSleb(window, 0xffffn);
+  window.push(0x83, 0x7c); // add the within-page offset
+  window.push(0x05);
+  emitMemory64BaseOffset(window);
+  window.push(0x0b);
+  const replacement = Uint8Array.from(window);
+
+  const sites = [];
+  for (let index = body.indexOf(MEMORY64_WRAP[0]); index !== -1;
+    index = body.indexOf(MEMORY64_WRAP[0], index + 1)) {
+    if (!MEMORY64_WRAP.every((byte, offset) => body[index + offset] === byte)) continue;
+    sites.push(index);
+    index += MEMORY64_WRAP.length - 1;
+  }
+  if (!sites.length) return body;
+  const output = new Uint8Array(body.length + sites.length * (replacement.length - MEMORY64_WRAP.length));
+  let source = 0, target = 0;
+  for (const index of sites) {
+    output.set(body.subarray(source, index), target);
+    target += index - source;
+    output.set(replacement, target);
+    target += replacement.length;
+    source = index + MEMORY64_WRAP.length;
+  }
+  output.set(body.subarray(source), target);
+  return output;
 }

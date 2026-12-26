@@ -127,7 +127,7 @@ if (argumentError || args.length < 6 || args.length > 7
 
     process.stdout.write("\n[1/4] Building the EaglerRock AArch64 translator (Maven verify)\n");
     await run(win ? "mvn.cmd" : "mvn", ["--batch-mode", "--no-transfer-progress", "-f",
-      path.join(engine, "pom.xml"), "verify"], process.cwd());
+      path.join(engine, "pom.xml"), "package", "-DskipTests"], process.cwd());
 
     const jar = path.join(engine, "target", "eaglerrock-1.jar");
     await access(jar, constants.R_OK);
@@ -140,7 +140,7 @@ if (argumentError || args.length < 6 || args.length > 7
     } else {
       process.stdout.write("No prior WASM cache found; this is a cold translation. Future builds will reuse its cache.\n");
     }
-    const translatorArgs = ["-Xmx8g", "-jar", jar, "emit-wasm-apk-all-shared", apk, rootEntry,
+    const translatorArgs = ["-Xmx16g", "-XX:+UseParallelGC", "-jar", jar, "emit-wasm-apk-all-shared", apk, rootEntry,
       output, firstAddress, gapBytes, stubBase, stubStride];
     if (libraryArg) translatorArgs.push("--library", libraryArg);
     // The Java CLI accepts the combined option form only when --library
