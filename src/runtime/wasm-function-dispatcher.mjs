@@ -71,7 +71,9 @@ export function createWasmFunctionDispatcher({
   }
   const cache = new Map();
   let cachedSourceBytes = 0;
-  const maxSourceBytes = 16 * 1024 * 1024;
+  // Keep enough source modules hot to avoid recompiling on every scheduler
+  // revisit, while placing a firm bound on retained WASM bytes.
+  const maxSourceBytes = 8 * 1024 * 1024;
   const inflight = new Map();
   const functionOverrides = new Map();
   let cacheHits = 0;
@@ -107,7 +109,8 @@ export function createWasmFunctionDispatcher({
       const bytes = source instanceof Uint8Array ? source
         : source instanceof ArrayBuffer ? new Uint8Array(source) : null;
       if (!bytes || bytes.length < 8) throw new TypeError("WASM loader returned invalid bytes for " + batch.file);
-      const module = await WebAssembly.compile(bytes);
+      let module;
+      module = await WebAssembly.compile(bytes);
       if (LC_ENV.LC_SCHED_TRACE) globalThis.__dispStage = "instantiate " + batch.file;
       const instance = await WebAssembly.instantiate(module, { env: { memory } });
       if (instance.exports.memory !== memory || typeof instance.exports.run !== "function") {
@@ -879,7 +882,7 @@ export function createWasmFunctionDispatcher({
     run,
     registerFunctionOverride,
     clear() { cache.clear(); cachedSourceBytes = 0; },
-    stats() { return { cachedBatches: cache.size, loadingBatches: inflight.size, cacheHits, loads, functionOverrides: functionOverrides.size, trapRecoveries, stalledSyntheticTotal }; },
+    stats() { return { cachedBatches: cache.size, cachedSourceBytes, maxSourceBytes, loadingBatches: inflight.size, cacheHits, loads, functionOverrides: functionOverrides.size, trapRecoveries, stalledSyntheticTotal }; },
     batchCount: batches.length
   });
 }

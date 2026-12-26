@@ -23,12 +23,15 @@ function dumpThreadState(pkgRuntime, label) {
   }
 }
 
+let pixelReadback = null;
 function hashCanvasPixels(glCtx) {
   if (!glCtx) return null;
   const w = glCtx.drawingBufferWidth;
   const h = glCtx.drawingBufferHeight;
   if (w === 0 || h === 0) return null;
-  const pixels = new Uint8Array(w * h * 4);
+  const byteLength = w * h * 4;
+  if (!pixelReadback || pixelReadback.byteLength !== byteLength) pixelReadback = new Uint8Array(byteLength);
+  const pixels = pixelReadback;
   // A guest may leave a texture framebuffer or a pack buffer bound at swap.
   // Only the default framebuffer is actually presented to the canvas.
   const fbo = glCtx.getParameter(glCtx.READ_FRAMEBUFFER_BINDING);
@@ -126,6 +129,15 @@ async function main() {
   };
 
   globalThis.__runtime = runtime;
+  setInterval(() => {
+    if (typeof globalThis.gc === "function") globalThis.gc();
+    const heap = performance.memory ? {
+      usedBytes: performance.memory.usedJSHeapSize,
+      totalBytes: performance.memory.totalJSHeapSize,
+      limitBytes: performance.memory.jsHeapSizeLimit
+    } : null;
+    log("Runtime heartbeat: " + JSON.stringify({ runtime: runtime.stats(), heap }));
+  }, 30000);
   const query = new URLSearchParams(location.search);
   globalThis.__glesTrace = query.has("gles") || query.has("trace");
   log("Runtime created. stats: " + JSON.stringify(runtime.stats()));
@@ -163,10 +175,10 @@ async function main() {
     requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
-  await runtime.launchGameActivity({ width: 960, height: 540, format: 1, focused: true, options: { emulateAppCommands: false } });
+  await runtime.launchGameActivity({ width: 960, height: 540, format: 1, focused: true, options: { emulateAppCommands: true } });
   log("GameActivity launched.");
 
-  await runtime.androidGameActivityRuntime.onSurfaceRedrawNeededAsync({ threadId: 1, emulateAppCommands: false });
+  log("GameActivity surface callbacks completed; entering guest scheduler.");
   dumpThreadState(runtime, "before scheduler");
   let ticks = 0;
   while (true) {

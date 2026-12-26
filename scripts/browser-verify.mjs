@@ -5,7 +5,11 @@ const port = Number(process.env.PORT ?? 8080);
 const timeout = Number(process.env.VERIFY_TIMEOUT_MS ?? 1200000);
 if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new RangeError("Invalid VERIFY_TIMEOUT_MS");
 
-const browser = await chromium.launch({ headless: true, args: ["--enable-unsafe-swiftshader"] });
+const browser = await chromium.launch({
+  headless: true,
+  args: ["--enable-unsafe-swiftshader", "--renderer-process-limit=1",
+    "--js-flags=--expose-gc --max-old-space-size=512"]
+});
 const page = await browser.newPage();
 
 if (process.env.VERIFY_THREADS === "1") {

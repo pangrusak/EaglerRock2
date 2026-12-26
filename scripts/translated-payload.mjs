@@ -36,6 +36,7 @@ export async function openTranslatedPayload(work = "build/android") {
   const cache = new Map();
   let cacheBytes = 0;
   const maxBytes = 24 * 1024 * 1024;
+  let manifestReads = 0;
   async function readTranslated(name) {
     name = name.replace(/^code\//, "");
     if (json.has(name)) return Buffer.from(JSON.stringify(json.get(name)));
@@ -43,6 +44,7 @@ export async function openTranslatedPayload(work = "build/android") {
     if (!groups.has(name)) throw Object.assign(new Error("Unknown payload file " + name), { code: "ENOENT" });
     if (cache.has(name)) return cache.get(name);
     const { offset, length } = groups.get(name);
+    manifestReads++;
     const buffer = Buffer.allocUnsafe(length);
     let cursor = 0;
     while (cursor < length) {
@@ -58,7 +60,7 @@ export async function openTranslatedPayload(work = "build/android") {
       return { start, end: start + BigInt(fn.size), bytes: await readFile(source) };
     }));
     const bytes = combineWasmFunctionModules(parts, { reservationWindow });
-    if (!cache.has(name) && bytes.length <= maxBytes) {
+    if (!cache.has(name) && bytes.length <= maxBytes && manifestReads < 64) {
       while (cacheBytes + bytes.length > maxBytes) {
         const oldest = cache.keys().next().value;
         cacheBytes -= cache.get(oldest).length;
@@ -69,6 +71,7 @@ export async function openTranslatedPayload(work = "build/android") {
     }
     return bytes;
   }
+  readTranslated.cacheStats = () => ({ entries: cache.size, bytes: cacheBytes, served: manifestReads });
   readTranslated.localFile = name => files.get(name.replace(/^code\//, ""));
   readTranslated.close = () => manifest.close();
   return readTranslated;

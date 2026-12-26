@@ -67,3 +67,15 @@ createServer(async (request, response) => {
 }).listen(port, live ? "127.0.0.1" : "0.0.0.0", () => {
   process.stdout.write("EaglerRock 2 web launcher: http://localhost:" + port + "\n");
 });
+if (live) {
+  let seconds = 0;
+  const timer = setInterval(() => {
+    if (++seconds % 120 === 0) {
+      if (globalThis.gc) globalThis.gc();
+      process.stdout.write("[memory] " + JSON.stringify({
+        rss: process.memoryUsage().rss, heap: process.memoryUsage().heapUsed, payload: live.cacheStats()
+      }) + "\n");
+    }
+  }, 30000);
+  timer.unref();
+}
